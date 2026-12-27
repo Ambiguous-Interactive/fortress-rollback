@@ -1,105 +1,17 @@
-//! # Sync Layer - Rollback Networking Core
+//! The sync layer: saved states, input queues, and rollback.
 //!
-//! The sync layer manages game state synchronization for rollback-based netcode.
-//! It handles state saving, input prediction, and rollback/re-simulation.
+//! 1. Local inputs go to the player's [`InputQueue`] at once, and remote ones when they arrive.
+//! 2. For a frame without a player's input, the queue predicts one ([`PredictionStrategy`]). All
+//!    peers must predict the same from the same confirmed input.
+//! 3. [`SavedStates`] keeps the last `max_prediction + 1` states, each in a [`GameStateCell`].
+//! 4. If an input differs from its prediction, the session loads the state before it
+//!    ([`FortressRequest::LoadGameState`]) and simulates again
+//!    ([`FortressRequest::AdvanceFrame`]).
 //!
-//! ## How Rollback Works
-//!
-//! Rollback networking allows games to run smoothly despite network latency by
-//! predicting remote player inputs and correcting mistakes when actual inputs arrive.
-//!
-//! ### Step 1: State Saving
-//!
-//! Each frame, the game state is saved to a circular buffer managed by [`SavedStates`].
-//! The buffer holds `max_prediction + 1` frames, allowing rollback up to `max_prediction`
-//! frames into the past. States are stored in [`GameStateCell`] containers for thread-safe
-//! access. When the buffer is full, the oldest state is overwritten.
-//!
-//! ### Step 2: Input Handling
-//!
-//! - **Local inputs**: Added immediately via `SyncLayer::add_local_input`
-//! - **Remote inputs**: Arrive over the network with variable latency
-//! - Each player has a dedicated [`InputQueue`] tracking confirmed and predicted inputs
-//! - The `input_delay` setting adds buffer frames to smooth network jitter
-//!
-//! ### Step 3: Prediction
-//!
-//! When remote inputs haven't arrived for a frame, the sync layer uses the
-//! [`PredictionStrategy`] to guess what
-//! the remote player will do:
-//!
-//! - **`RepeatLastConfirmed`** (default): Use the last known input - works well
-//!   for most games since players typically hold inputs for multiple frames
-//! - **`BlankPrediction`**: Use a neutral/default input
-//!
-//! **Critical**: Predictions must be deterministic. Given the same game state and
-//! last confirmed input, all peers must predict the same value.
-//!
-//! ### Step 4: Rollback
-//!
-//! When actual remote inputs arrive and differ from predictions:
-//!
-//! 1. **Detection**: The input queue detects the misprediction
-//! 2. **Load State**: Load the saved state from before the misprediction via
-//!    [`FortressRequest::LoadGameState`]
-//! 3. **Re-simulation**: Advance forward with correct inputs, generating
-//!    [`FortressRequest::AdvanceFrame`] requests
-//! 4. **Bounds**: Rollback is bounded by `max_prediction` frames
-//!
-//! ### Step 5: Desync Detection
-//!
-//! Checksums are compared between peers to detect when game states have diverged.
-//! Desyncs typically indicate non-determinism bugs and cannot be automatically
-//! recovered - the game must be restarted or resynchronized.
-//!
-//! ## Data Flow
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────┐
-//! │                      Game Loop (per frame)                   │
-//! ├─────────────────────────────────────────────────────────────┤
-//! │  1. Add local inputs    ──►  InputQueue (local player)      │
-//! │  2. Receive network     ──►  InputQueue (remote players)    │
-//! │  3. Check for rollback  ──►  If misprediction detected:     │
-//! │                              └─► LoadGameState request      │
-//! │                              └─► Re-simulate frames         │
-//! │  4. Get synchronized    ──►  All players' inputs for frame  │
-//! │     inputs                                                   │
-//! │  5. Save state          ──►  SavedStates circular buffer    │
-//! │  6. Advance simulation  ──►  AdvanceFrame request           │
-//! └─────────────────────────────────────────────────────────────┘
-//! ```
-//!
-//! ## Bounds and Limits
-//!
-//! - **`max_prediction`**: Maximum frames of prediction (default: 8, typical: 7-15)
-//!   - Higher = more latency tolerance, more memory, longer rollbacks
-//!   - At 60 FPS: 8 frames ≈ 133ms, 15 frames ≈ 250ms
-//! - **State buffer size**: `max_prediction + 1` slots in circular buffer
-//! - **Input queue length**: Configurable, default 128 frames (~2.1s at 60 FPS)
-//!
-//! ## Determinism Requirement
-//!
-//! **Critical**: The game simulation MUST be deterministic. Given the same inputs,
-//! every peer must produce identical game states. Non-determinism causes desyncs.
-//!
-//! Common sources of non-determinism to avoid:
-//! - **Floating-point**: Use fixed-point or integers for physics/positions
-//! - **HashMap iteration**: Use `BTreeMap` or sort keys before iterating
-//! - **System time**: Use frame counter, not wall clock
-//! - **Random numbers**: Use the provided deterministic [`Rng`]
-//! - **Uninitialized memory**: Always initialize all fields
-//! - **Multithreading**: Run simulation on a single thread
-//! - **External I/O**: Only read inputs from the input queue
-//!
-//! ## Module Structure
-//!
-//! - [`GameStateCell`] and [`GameStateAccessor`] - Types for saving/loading game states
-//! - [`SavedStates`] - Circular buffer holding saved game states
-//! - [`SyncLayer`] - The main synchronization layer managing state and inputs
+//! The simulation must be deterministic: the same inputs must give the same state on every peer.
+//! The user guide lists what breaks that.
 //!
 //! [`PredictionStrategy`]: crate::input_queue::PredictionStrategy
-//! [`Rng`]: crate::rng::Rng
 
 mod game_state_cell;
 mod saved_states;
@@ -117,9 +29,7 @@ use crate::sessions::config::SaveMode;
 use crate::telemetry::{InvariantChecker, InvariantViolation, ViolationKind, ViolationSeverity};
 use crate::{report_violation, safe_frame_add};
 use smallvec::SmallVec;
-// `safe_frame_sub!` is invoked from the confirmed-frame discard pass (compiled
-// out under Kani; see `set_last_confirmed_frame`) and, under the `hot-join`
-// feature, from `seek_to_frame`. Import it whenever either consumer is present.
+// Kani compiles out one of its users, and the other needs `hot-join`.
 #[cfg(any(not(kani), feature = "hot-join"))]
 use crate::safe_frame_sub;
 #[cfg(feature = "hot-join")]
@@ -129,14 +39,11 @@ use crate::{
     InternalErrorKind, InvalidFrameReason, PlayerHandle,
 };
 
-/// Per-slot inputs in ascending [`PlayerHandle`] order, indexed by handle.
-///
-/// The inline capacity covers the common 1-4 player session so the spectator
-/// confirmation/send path does not allocate per frame; larger sessions reserve
-/// once through the fallible path in [`SyncLayer::confirmed_inputs`].
+/// The inputs of all players, in the order of their handles. Up to four players need no
+/// allocation.
 pub(crate) type PlayerInputVec<I> = SmallVec<[PlayerInput<I>; 4]>;
 
-/// A retained-history transaction failed before commit.
+/// Why a change to the retained history was refused. Nothing was changed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TransactionalHistoryError {
     TooManyHandles {
@@ -159,8 +66,7 @@ pub(crate) enum TransactionalHistoryError {
     },
 }
 
-/// The sync-layer state a rollback mutates before its replay can fail. See
-/// [`SyncLayer::rollback_checkpoint`].
+/// What a rollback changes before its replay can fail. See [`SyncLayer::rollback_checkpoint`].
 pub(crate) struct RollbackCheckpoint<I: Copy + Eq> {
     current_frame: Frame,
     last_saved_frame: Frame,
@@ -168,8 +74,7 @@ pub(crate) struct RollbackCheckpoint<I: Copy + Eq> {
 }
 
 impl<I: Copy + Eq> RollbackCheckpoint<I> {
-    /// An empty checkpoint, for [`SyncLayer::rollback_checkpoint_into`] to
-    /// fill.
+    /// An empty one, for [`SyncLayer::rollback_checkpoint_into`] to fill.
     pub(crate) fn new() -> Self {
         Self {
             current_frame: Frame::NULL,
@@ -179,128 +84,65 @@ impl<I: Copy + Eq> RollbackCheckpoint<I> {
     }
 }
 
-/// The synchronization layer manages game state, input queues, and rollback operations.
+/// The game's states, input queues and frame counters. `specs/tla/Rollback.tla` models it, and
+/// INV-1, 2, 6, 7 and 8 in `docs/specs/formal-spec.md` are about it.
 ///
-/// # Note
-///
-/// This type is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
-/// It is not part of the stable public API.
-///
-/// # Formal Specification Alignment
-/// - **TLA+**: `SyncLayer` state in `specs/tla/Rollback.tla`
-/// - **Invariants verified**:
-///   - INV-1: Frame monotonicity (except during rollback)
-///   - INV-2: Rollback bounded by `max_prediction`
-///   - INV-6: State availability for rollback frames
-///   - INV-7: `last_confirmed_frame <= current_frame`
-///   - INV-8: `last_saved_frame <= current_frame`
-/// - **Kani proofs**: 14 proofs in `sync_layer.rs` verify bounds and state transitions
-/// - **Loom tests**: `GameStateCell` concurrent access verified in `loom-tests/`
+/// Re-exported in [`__internal`](crate::__internal) for tests and fuzzing. Not part of the
+/// stable public API.
 pub struct SyncLayer<T>
 where
     T: Config,
 {
     num_players: usize,
-    /// Maximum frames of prediction allowed before rollback is required.
-    ///
-    /// # Formal Specification Alignment
-    /// - **TLA+**: `MAX_PREDICTION` in `specs/tla/Rollback.tla`
-    /// - **Z3**: `MAX_PREDICTION` in `tests/test_z3_verification.rs`
-    /// - **formal-spec.md**: INV-2 requires `rollback_depth <= max_prediction`
+    /// The deepest rollback (INV-2). A P2P session passes its rollback window, which can be
+    /// twice the configured `max_prediction` (#1244).
     max_prediction: usize,
     saved_states: SavedStates<T::State>,
-    /// The last frame where all player inputs are confirmed.
-    ///
-    /// # Formal Specification Alignment
-    /// - **TLA+**: `lastConfirmedFrame` in `specs/tla/Rollback.tla`
-    /// - **formal-spec.md**: INV-7 requires `last_confirmed_frame <= current_frame`
+    /// The last frame for which every player's input is confirmed (INV-7).
     last_confirmed_frame: Frame,
-    /// The most recently saved frame.
-    ///
-    /// # Formal Specification Alignment
-    /// - **TLA+**: `lastSavedFrame` in `specs/tla/Rollback.tla`
-    /// - **formal-spec.md**: INV-8 requires `last_saved_frame <= current_frame`
+    /// The frame that was saved or loaded last (INV-8).
     last_saved_frame: Frame,
-    /// The current simulation frame.
-    ///
-    /// # Formal Specification Alignment
-    /// - **TLA+**: `currentFrame` in `specs/tla/Rollback.tla`
-    /// - **formal-spec.md**: INV-1 requires monotonic increase (except rollback)
+    /// The frame to simulate next. It only falls in a rollback (INV-1).
     current_frame: Frame,
     input_queues: ProofVec<InputQueue<T>>,
-    /// Per-player pre-activation serving floors for reactivated slots
-    /// (N-peer hot-join). `None` until
-    /// [`Self::set_reactivation_floor`] arms a slot; see there for the full
-    /// contract. Never read for 2-peer hot-join or non-hot-join sessions
-    /// (nothing arms it), so their behavior is byte-identical.
+    /// What a reopened slot shows before its activation frame. Only an N-peer hot-join sets one,
+    /// with [`Self::set_reactivation_floor`].
     #[cfg(feature = "hot-join")]
     reactivation_floors: Vec<Option<ReactivationFloor<T::Input>>>,
-    /// Test-only fault injection (#918): when `Some(n)`, the next `n` calls to
-    /// `synchronized_inputs` succeed and every later call fails, so a test can
-    /// let a rollback's replay complete and fail a later step of the same
-    /// advance.
+    /// For tests (#918): `synchronized_inputs` succeeds this many times and fails from then on.
     #[cfg(test)]
     synchronized_inputs_budget_for_test: Option<usize>,
 }
 
-/// Pre-activation serving floor for a reactivated slot (N-peer hot-join).
+/// What a reopened slot shows for the frames before its activation frame `F` (N-peer hot-join).
 ///
-/// [`InputQueue::reset_to_frame`] blanks the ring below the activation frame
-/// `F`, but a SURVIVOR (unlike the wait-gated coordinator) can still be asked
-/// for frames `< F` after its reopen: a late-arriving misprediction below `F`
-/// rolls the simulation back across them, and a lagging spectator/replay
-/// flush requests their confirmed inputs. Those frames must present EXACTLY
-/// as the original pre-reopen simulation presented them — the agreed frozen
-/// value with `Disconnected` status for frames in `(frozen_bound, F)` — or
-/// fail closed where even that is impossible (frames at or below
-/// `frozen_bound` belonged to the slot's live era, whose real ring history
-/// the reset discarded). The one exception is frame `frozen_bound` itself
-/// when the window is empty (`frozen_bound == F - 1`, a serve whose snapshot
-/// sits at the slot's freeze frame): the floor records how that frame was
-/// presented when it was armed and serves exactly that (#968). Without the
-/// floor, a sub-`F` request either leaks
-/// `InputStatus::Predicted` where every non-rolling-back peer simulated
-/// `Disconnected` (silent status divergence) or fails deep inside the queue
-/// (`SynchronizedInputsFailed` / `NoConfirmedInput`) once the joiner's real
-/// inputs occupy the ring.
+/// [`InputQueue::reset_to_frame`] empties the ring, but a survivor may still need earlier
+/// frames, for a late misprediction, a slow spectator or a replay. They must look exactly as
+/// they did before the reopen, or the peers differ. So frames in `(frozen_bound, F)` show the
+/// frozen value as `Disconnected`. Frame `frozen_bound` itself is known only if that window is
+/// empty (#968).
 ///
-/// **Reachability of the `f <= frozen_bound` fail-closed arm (session-33
-/// round-2 review): plain packet loss suffices — it is not adversarial-only.**
-/// A lost-and-mispredicted third-slot input at a frame `<= f0`, still
-/// outstanding when a prompt rejoin reopens the slot, rolls the simulation
-/// back across the discarded live-era window and lands here, producing a
-/// permanent `SynchronizedInputsFailed` halt on that survivor. That is the
-/// intended fail-closed trade (pre-floor this was a silent value
-/// divergence); the longer-term fix is gating the reopen on
-/// `confirmed >= f0` with no pending sub-`f0` misprediction, so the window
-/// can never be rolled across.
+/// Anything lower belonged to the previous player, whose inputs are gone, so the session fails
+/// closed. Plain packet loss can cause that: another player's input from before the removal is
+/// still missing when the slot reopens. To prevent it, reopen only once
+/// `confirmed >= frozen_bound` and no misprediction up to there is pending (#1282).
 #[cfg(feature = "hot-join")]
 #[derive(Copy, Clone)]
 struct ReactivationFloor<I> {
-    /// The activation frame `F`: frames `< F` take the pre-activation path.
+    /// The activation frame `F`.
     activation_frame: Frame,
-    /// The pre-reactivation frozen bound (the slot's agreed freeze frame
-    /// `f0`): frames in `(f0, F)` are served with the frozen value +
-    /// `Disconnected`; frames `< f0` are unservable (fail closed), and so is
-    /// `f0` itself unless `bound` records it.
+    /// The frame at which the slot was frozen.
     frozen_bound: Frame,
-    /// The frozen value, captured when the floor is armed — the reopened
-    /// queue's own tracked value is later overwritten by the joiner's real
-    /// confirms, so it cannot be read lazily.
+    /// The frozen value. Kept here, because the joiner's inputs replace the queue's own.
     frozen_input: Option<I>,
-    /// How frame `frozen_bound` was presented when the floor was armed, kept
-    /// only when the window `(frozen_bound, F)` is empty. A certified drop of
-    /// the slot then cuts at `F - 1 == frozen_bound` and re-simulates that
-    /// frame, which must present exactly as it first did (#968). `None` when
-    /// the window is non-empty or the presentation is unknown.
+    /// How frame `frozen_bound` looked, if the window `(frozen_bound, F)` is empty. A drop of
+    /// the slot then cuts at that frame and simulates it again (#968).
     bound: Option<(I, InputStatus)>,
 }
 
 #[cfg(feature = "hot-join")]
 impl<I: Copy + Default> ReactivationFloor<I> {
-    /// How this floor presents `frame`: the frozen value with `Disconnected`
-    /// inside the window `(frozen_bound, F)`, the recorded presentation at
-    /// `frozen_bound`, and `None` (unservable) anywhere else below `F`.
+    /// What `frame` shows, or `None` if it cannot be known.
     fn presentation(&self, frame: Frame) -> Option<(I, InputStatus)> {
         if self.frozen_bound < frame && frame < self.activation_frame {
             Some((
@@ -315,10 +157,7 @@ impl<I: Copy + Default> ReactivationFloor<I> {
     }
 }
 
-/// Builds an `InternalErrorStructured`/`IndexOutOfBounds` error tagged with
-/// the literal collection name `"input_queues"`. Concentrating the literal
-/// in one place avoids drift between callsites and removes the structured-
-/// error ceremony from the surrounding control flow.
+/// The error for a missing input queue.
 #[inline]
 fn input_queue_oob(index: usize, length: usize) -> FortressError {
     FortressError::InternalErrorStructured {
@@ -330,29 +169,17 @@ fn input_queue_oob(index: usize, length: usize) -> FortressError {
     }
 }
 
-/// Freeze and reactivation state for [`SyncLayer`].
-///
-/// Extracted from `sync_layer/mod.rs` as a behavior-preserving module split
-/// (#593). These remain inherent methods on [`SyncLayer`].
+/// Freezing and reopening of slots.
 mod freeze;
 
-/// Input ingestion, synchronization, and confirmation for [`SyncLayer`].
-///
-/// Extracted from `sync_layer/mod.rs` as a behavior-preserving module split
-/// (#593). These remain inherent methods on [`SyncLayer`].
+/// Adding, reading and confirming inputs.
 mod inputs;
 
-/// Seek and snapshot transfer for [`SyncLayer`].
-///
-/// Extracted from `sync_layer/mod.rs` as a behavior-preserving module split
-/// (#593). These remain inherent methods on [`SyncLayer`].
+/// Moving to another frame, and snapshots.
 mod snapshot;
 
 impl<T: Config> SyncLayer<T> {
-    /// Creates a new `SyncLayer` instance with given values and default queue length.
-    ///
-    /// Note: This function exists for backward compatibility and testing.
-    /// The main construction path uses `with_queue_length` via `SessionBuilder`.
+    /// A layer with queues of the default length, for tests.
     #[must_use]
     pub fn new(num_players: usize, max_prediction: usize) -> Self {
         Self::with_queue_length(
@@ -362,29 +189,11 @@ impl<T: Config> SyncLayer<T> {
         )
     }
 
-    /// Creates a new `SyncLayer` instance with a custom input queue length.
+    /// A layer with queues of `queue_length` slots, for tests. Sessions use
+    /// `Self::try_with_queue_length` or `Self::try_for_p2p`, which return the error.
     ///
-    /// # Arguments
-    /// * `num_players` - The number of players in the session
-    /// * `max_prediction` - Maximum frames of prediction allowed
-    /// * `queue_length` - The size of the input queue circular buffer per player
-    ///
-    /// Production construction uses `Self::try_with_queue_length` so invalid
-    /// configuration and failed reservations can be returned as structured
-    /// errors. This compatibility wrapper reports the error and returns an
-    /// empty internal layer rather than panicking or allocating unchecked.
-    ///
-    /// # Degraded fallback
-    ///
-    /// On error this returns a layer with `num_players == 0`, `max_prediction
-    /// == 0`, and no input queues — a valid-but-inert object that cannot
-    /// advance frames. This wrapper exists only for backward compatibility and
-    /// internal testing (`SyncLayer` is re-exported under
-    /// [`__internal`](crate::__internal) with no stability guarantees); the
-    /// production session path never hits this fallback because it constructs
-    /// via the fallible `Self::try_with_queue_length` and propagates the
-    /// structured error. Callers that need to distinguish or recover from
-    /// construction failures must use the fallible constructor directly.
+    /// If it cannot be built, this reports the error and returns a layer without players, which
+    /// cannot advance.
     #[must_use]
     pub fn with_queue_length(
         num_players: usize,
@@ -417,8 +226,6 @@ impl<T: Config> SyncLayer<T> {
         }
     }
 
-    /// Creates a new `SyncLayer`, returning a structured error if any backing
-    /// buffer cannot be reserved.
     pub(crate) fn try_with_queue_length(
         num_players: usize,
         max_prediction: usize,
@@ -462,31 +269,24 @@ impl<T: Config> SyncLayer<T> {
         })
     }
 
-    /// Creates the `SyncLayer` of a P2P session: input delays are limited by
-    /// `queue_length`, but every ring holds `2 * queue_length` frames (#894).
+    /// The layer of a P2P session: `queue_length` limits the input delays, but every ring holds
+    /// twice as many frames (#894).
     ///
-    /// The handshake carries neither peer's delay, so a remote peer may run
-    /// at any delay its own builder accepts. A's ring for B must hold every
-    /// frame from the oldest one A may not reclaim to B's newest input. With
-    /// `P` for `max_prediction` and `d` for a delay, that span is at most
-    /// `P_A + d_A + max(P_B, 1) + d_B`: A may be held at its own prediction
-    /// cap with its current frame's input already sent, and B predicts past
-    /// what it confirmed of A's input (one frame in lockstep) before adding
-    /// its delay. Each builder enforces `P + d <= queue_length - 1`, so the
-    /// span is at most `2 * queue_length - 1` when both peers share an
-    /// `InputQueueConfig`. Peers with different `queue_length` values are not
-    /// covered (#912). A ring of `queue_length + max_prediction` overflows
-    /// once both peers use a delay. Retained occupancy can exceed this span by
-    /// one input: the tightest legal case (lockstep, both delays
-    /// `queue_length - 1`) fills all `2 * queue_length` slots, which
-    /// `asymmetric_legal_input_delays_survive_a_stalled_peer` pins.
+    /// The handshake does not carry the delay, so a peer may use any that its own builder
+    /// accepts. A's ring for B must hold everything from the oldest frame that A still needs to
+    /// B's newest input. With `P` for the rollback window and `d` for the delay, that is at most
+    /// `P_A + d_A + max(P_B, 1) + d_B`: A stands at its limit with its input sent, and B
+    /// predicts beyond what it has of A, by one frame even in lockstep. Each builder enforces
+    /// `P + d <= queue_length - 1`, so it is at most `2 * queue_length - 1`. A ring of
+    /// `queue_length` plus the window is too short once both peers use a delay. One more input
+    /// can be held, so `asymmetric_legal_input_delays_survive_a_stalled_peer` fills all
+    /// `2 * queue_length` slots. Peers with different `queue_length` are not covered (#912).
     pub(crate) fn try_for_p2p(
         num_players: usize,
         max_prediction: usize,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
-        // An unrepresentable length saturates and fails as an allocation,
-        // like any other ring the platform cannot reserve.
+        // A length that overflows saturates, and then fails as an allocation.
         Self::try_with_ring_capacity(
             num_players,
             max_prediction,
@@ -495,30 +295,20 @@ impl<T: Config> SyncLayer<T> {
         )
     }
 
-    /// Returns the current simulation frame.
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// The frame to simulate next. Public only through `__internal`, not stable API.
     #[must_use]
     pub fn current_frame(&self) -> Frame {
         self.current_frame
     }
 
-    /// Advances the simulation by one frame.
-    ///
-    /// Uses safe arithmetic that reports a violation if overflow would occur.
-    /// In practice, at 60 FPS, it would take over a year to reach `i32::MAX`,
-    /// but we detect and report it gracefully rather than panicking.
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// Moves on by one frame. Reports an overflow. Public only through `__internal`, not stable
+    /// API.
     pub fn advance_frame(&mut self) {
         self.current_frame = safe_frame_add!(self.current_frame, 1, "SyncLayer::advance_frame");
     }
 
-    /// Earliest input frame that any in-window rollback may still request.
-    /// Frames strictly before this floor are outside the saved-state window and
-    /// may be reclaimed from a full input ring.
+    /// The oldest frame that a rollback may still ask for. A full ring may drop anything before
+    /// it.
     fn rollback_window_floor(&self) -> Frame {
         let prediction = i32::try_from(self.max_prediction).unwrap_or(i32::MAX);
         Frame::new(
@@ -529,18 +319,9 @@ impl<T: Config> SyncLayer<T> {
         )
     }
 
-    /// Oldest frame every live queue can actually serve, including
-    /// pre-activation frames provided by a hot-join reactivation floor.
-    ///
-    /// `oldest_retained_input_frame` reports the oldest ring entry. A reopened
-    /// slot's ring begins at its activation frame, but its
-    /// [`ReactivationFloor`] can still serve the frozen
-    /// `(frozen_bound, activation_frame)` window, or the bound frame of an
-    /// empty one, exactly as the pre-reopen simulation did. A rollback target
-    /// there is servable and must not be raised merely because the ring's
-    /// oldest entry is newer. Queues with no retained range (empty/frozen) impose no
-    /// constraint here; `synchronized_inputs` serves them from frozen/default
-    /// semantics. `Frame::NULL` means no live queue constrains the target.
+    /// The oldest frame that every live queue can serve, with what a [`ReactivationFloor`] adds.
+    /// A rollback may go there even if a reopened ring starts later. An empty or frozen queue
+    /// sets no limit. `Frame::NULL` if none does.
     pub(crate) fn oldest_servable_input_frame(&self, connect_status: &[ConnectionStatus]) -> Frame {
         let mut oldest: Option<Frame> = None;
         for (index, queue) in self.input_queues.iter().enumerate() {
@@ -553,26 +334,18 @@ impl<T: Config> SyncLayer<T> {
             let mut first = range.first;
             if let Some(status) = connect_status.get(index) {
                 if status.disconnected {
-                    // `synchronized_inputs` serves a disconnected slot from
-                    // its frozen value for every frame strictly above
-                    // `last_frame`, independent of the ring. Frames at or
-                    // below `last_frame` still need the retained ring. The
-                    // minimum servable frame is therefore whichever of those
-                    // two windows starts earlier.
+                    // Above `last_frame` a disconnected slot shows its frozen value, without the
+                    // ring.
                     let frozen_first = status.last_frame.saturating_add(1);
                     first = first.min(frozen_first);
                 }
             }
             #[cfg(feature = "hot-join")]
             if let Some(floor) = self.reactivation_floors.get(index).and_then(Option::as_ref) {
-                // The floor serves frames in `(frozen_bound, activation_frame)`
-                // with the agreed frozen value, so a rollback target below the
-                // activation frame can still be servable even when the reopened
-                // ring begins at the activation frame.
                 if floor.frozen_bound < floor.activation_frame {
                     first = first.min(floor.frozen_bound.saturating_add(1));
                 }
-                // With an empty window it also serves `frozen_bound` (#968).
+                // With an empty window the floor serves this frame too (#968).
                 if floor.bound.is_some() {
                     first = first.min(floor.frozen_bound);
                 }
@@ -582,24 +355,14 @@ impl<T: Config> SyncLayer<T> {
         oldest.unwrap_or(Frame::NULL)
     }
 
-    /// Saves the current game state.
-    ///
-    /// This method relies on the invariant that `current_frame` is always valid
-    /// (`>= 0`). Construction initializes it to `0`; frame-advance increments it;
-    /// rollback and hot-join seek paths validate their target frames before
-    /// assigning it.
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// Asks the game to save the current frame. Public only through `__internal`, not stable
+    /// API.
     pub fn save_current_state(&mut self) -> FortressRequest<T> {
         self.last_saved_frame = self.current_frame;
-        // Use match to handle the theoretical error case gracefully instead of panicking.
-        // In the impossible case of an invalid frame, create a default cell.
         let cell = match self.saved_states.get_cell(self.current_frame) {
             Ok(cell) => cell,
             Err(_) => {
-                // This should never happen due to our invariants, but if it does,
-                // report it and return a default cell to avoid panicking.
+                // Cannot happen, because `current_frame` is never negative.
                 report_violation!(
                     ViolationSeverity::Critical,
                     ViolationKind::InternalError,
@@ -615,56 +378,25 @@ impl<T: Config> SyncLayer<T> {
         }
     }
 
-    /// Restores `last_saved_frame` after an advance returned `Err` without a
-    /// rollback. That `Err` drops the advance's `SaveGameState` requests, so
-    /// the application never saved the frames `save_current_state` recorded;
-    /// the retry must see the last save it did perform (#933).
+    /// Restores `last_saved_frame` after an advance failed without a rollback. Its save requests
+    /// were dropped, so the game never saved those frames (#933).
     pub(crate) fn forget_dropped_saves(&mut self, last_saved_frame: Frame) {
-        // The advance did not move `current_frame`, so the entry value still
-        // satisfies INV-8 (`last_saved_frame <= current_frame`). In Sparse
-        // mode the failed advance may already have confirmed, and discarded
-        // inputs, up to the dropped save, so `last_confirmed_frame` can sit
-        // above the restored frame until the retry. Those frames are
-        // confirmed, so the retry saves the current frame again before
-        // confirming further. A retry whose confirmed frame was gossiped
-        // lower in the meantime is handled as before this fix: its rollback
-        // target is raised to the oldest input still kept.
+        // The advance did not move `current_frame`, so INV-8 holds. With sparse saving
+        // `last_confirmed_frame` may now be above this frame. The retry then saves the current
+        // frame before it confirms more. If gossip lowered the confirmed frame meanwhile, the
+        // rollback for the next save may start later, at an input that is still held. That skips
+        // only frames that are already right. The session fails closed only if a frame known to
+        // be wrong is out of reach (#1176).
         self.last_saved_frame = last_saved_frame;
     }
 
-    /// Sets the frame delay for a player.
+    /// Sets the input delay of a player. Public only through `__internal`, not stable API.
     ///
     /// # Errors
-    /// - Returns [`FortressError::InvalidPlayerHandle`] if `player_handle >= num_players`.
-    /// - Returns [`FortressError::InternalErrorStructured`] with
-    ///   [`InternalErrorKind::IndexOutOfBounds`] (name `"input_queues"`) if
-    ///   the input-queue entry for `player_handle` is missing. This indicates
-    ///   an internal-invariant violation and should not occur in correct code.
-    /// - Surfaces every error variant that
-    ///   [`InputQueue::set_frame_delay`](crate::__internal::InputQueue::set_frame_delay)
-    ///   can return:
-    ///   - [`FortressError::InvalidRequestStructured`] with
-    ///     [`InvalidRequestKind::FrameDelayTooLarge`] if `delay` exceeds the
-    ///     queue's `max_frame_delay()`.
-    ///   - [`FortressError::InvalidRequestStructured`] with
-    ///     [`InvalidRequestKind::InputDelayDecreaseUnsupported`] if `delay`
-    ///     is strictly less than the current frame delay and inputs have
-    ///     already been added (mid-session decreases are unsupported).
-    ///   - [`FortressError::InternalErrorStructured`] with
-    ///     [`InternalErrorKind::IndexOutOfBounds`] (name `"inputs"`) if the
-    ///     queue's most-recent input slot cannot be located while computing
-    ///     the gap-fill source — an internal-invariant violation.
-    ///   - [`FortressError::InternalErrorStructured`] with
-    ///     [`InternalErrorKind::InputQueueGapFillFailed`] if a replicated
-    ///     gap-fill frame cannot be appended (queue overflow or
-    ///     prediction-frame collision) — an internal-invariant violation.
-    ///
-    /// [`InvalidRequestKind::FrameDelayTooLarge`]: crate::error::InvalidRequestKind::FrameDelayTooLarge
-    /// [`InvalidRequestKind::InputDelayDecreaseUnsupported`]: crate::error::InvalidRequestKind::InputDelayDecreaseUnsupported
-    /// [`InternalErrorKind::InputQueueGapFillFailed`]: crate::error::InternalErrorKind::InputQueueGapFillFailed
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// [`FortressError::InvalidPlayerHandle`], or what
+    /// [`InputQueue::set_frame_delay`](crate::__internal::InputQueue::set_frame_delay) returns:
+    /// the delay is too large, or lower than now although inputs were added, or the frames that
+    /// a longer delay skips cannot be filled. A frozen queue ignores the call.
     pub fn set_frame_delay(
         &mut self,
         player_handle: PlayerHandle,
@@ -685,14 +417,10 @@ impl<T: Config> SyncLayer<T> {
         Ok(())
     }
 
-    /// Returns the current frame delay for a player.
+    /// The input delay of a player.
     ///
     /// # Errors
-    /// - Returns [`FortressError::InvalidPlayerHandle`] if `player_handle >= num_players`.
-    /// - Returns [`FortressError::InternalErrorStructured`] with
-    ///   [`InternalErrorKind::IndexOutOfBounds`] (name `"input_queues"`) if
-    ///   the input-queue entry for `player_handle` is missing. This indicates
-    ///   an internal-invariant violation and should not occur in correct code.
+    /// [`FortressError::InvalidPlayerHandle`] if there is no such player.
     pub fn frame_delay(&self, player_handle: PlayerHandle) -> Result<usize, FortressError> {
         if !player_handle.is_valid_player_for(self.num_players) {
             return Err(FortressError::InvalidPlayerHandle {
@@ -708,12 +436,7 @@ impl<T: Config> SyncLayer<T> {
         Ok(queue.frame_delay())
     }
 
-    /// Returns the maximum allowed frame delay for any player in this `SyncLayer`.
-    ///
-    /// All input queues share the same configured `queue_length`, so this is
-    /// the same value for every player, even where the rings hold more frames
-    /// (see `Self::try_for_p2p`). Returns `0` when no input queues are
-    /// present, which only occurs in degenerate sessions with zero players.
+    /// The largest input delay of any player: all queues have the same limit. 0 without players.
     #[must_use]
     pub fn max_frame_delay(&self) -> usize {
         self.input_queues
@@ -721,11 +444,7 @@ impl<T: Config> SyncLayer<T> {
             .map_or(0, InputQueue::max_frame_delay)
     }
 
-    /// Returns the most recently added input frame for the given player, or
-    /// [`Frame::NULL`] if no inputs have been added yet.
-    ///
-    /// # Errors
-    /// Returns a [`FortressError`] if `player_handle >= num_players`.
+    /// The frame of a player's newest input, or [`Frame::NULL`].
     pub(crate) fn last_added_frame(
         &self,
         player_handle: PlayerHandle,
@@ -744,13 +463,7 @@ impl<T: Config> SyncLayer<T> {
         Ok(queue.last_added_frame())
     }
 
-    /// Returns the confirmed input for the given player at the given frame.
-    /// Used by the session layer to retrieve the replicated gap-fill bytes
-    /// after a mid-session frame-delay increase.
-    ///
-    /// # Errors
-    /// Returns a [`FortressError`] if `player_handle >= num_players`, the
-    /// queue's slot does not contain `frame`, or the queue is missing.
+    /// A player's confirmed input for `frame`. An error if the queue does not hold it.
     pub(crate) fn confirmed_input(
         &self,
         player_handle: PlayerHandle,
@@ -770,23 +483,8 @@ impl<T: Config> SyncLayer<T> {
         queue.confirmed_input(frame)
     }
 
-    /// Pre-validates that a subsequent call to [`Self::freeze_player`] for
-    /// `player_handle` would succeed.
-    ///
-    /// Returns the exact same error variant ([`FortressError::InvalidPlayerHandle`]
-    /// or [`InternalErrorKind::IndexOutOfBounds`]) that [`Self::freeze_player`]
-    /// would produce for the same handle. This lets callers pre-validate every
-    /// handle in a multi-handle endpoint before performing any state-mutating
-    /// work, so the freeze step can be made transactional (all-or-nothing) —
-    /// the application-level graceful-drop contract is honored for every
-    /// handle, or no handle.
-    ///
-    /// # Errors
-    /// - Returns [`FortressError::InvalidPlayerHandle`] if `player_handle` is
-    ///   out of range for this sync layer.
-    /// - Returns [`FortressError::InternalErrorStructured`] with
-    ///   [`InternalErrorKind::IndexOutOfBounds`] if no input queue exists for
-    ///   `player_handle` (an internal-invariant violation).
+    /// Whether [`Self::freeze_player`] would succeed, with the same errors. So a caller can
+    /// check all players of a machine first, and then freeze all or none.
     pub(crate) fn validate_freeze_player(
         &self,
         player_handle: PlayerHandle,
@@ -821,8 +519,7 @@ impl<T: Config> SyncLayer<T> {
             .ok_or(TransactionalHistoryError::MissingQueue { handle })
     }
 
-    /// Returns the exact contiguous confirmed-input interval retained for one
-    /// player queue.
+    /// The confirmed inputs that a player's queue still holds.
     pub(crate) fn retained_input_range(
         &self,
         handle: PlayerHandle,
@@ -831,25 +528,23 @@ impl<T: Config> SyncLayer<T> {
             .map(InputQueue::retained_input_range)
     }
 
-    /// Returns whether any player queue has ever retained one slot less than
-    /// its configured queue length.
+    /// Whether any ring ever held one input less than the configured length.
     pub(crate) fn input_ring_within_one_slot_of_capacity_seen(&self) -> bool {
         self.input_queues
             .iter()
             .any(InputQueue::within_one_slot_of_capacity_seen)
     }
 
-    /// Returns whether any player queue has ever retained one slot less than
-    /// its physical ring capacity, which is twice the configured length for
-    /// P2P sessions (#894).
+    /// Whether any ring ever held one input less than it has slots: twice the configured length
+    /// in P2P (#894).
     pub(crate) fn input_ring_within_one_slot_of_physical_capacity_seen(&self) -> bool {
         self.input_queues
             .iter()
             .any(InputQueue::within_one_slot_of_physical_capacity_seen)
     }
 
-    /// Validates retained overlaps and installs only a sequential missing
-    /// suffix for `handle`, bounded by that queue's fixed capacity.
+    /// Checks `inputs` against what the queue of `handle` holds, and adds the ones that follow.
+    /// An error changes nothing.
     pub(crate) fn install_missing_backfill(
         &mut self,
         handle: PlayerHandle,
@@ -871,12 +566,8 @@ impl<T: Config> SyncLayer<T> {
             .map_err(|source| TransactionalHistoryError::Queue { handle, source })
     }
 
-    /// Atomically freezes every named player queue at its retained cut.
-    ///
-    /// All handles, duplicates, and cut inputs are checked before the first
-    /// queue mutation. With the exclusive layer borrow held, the commit pass is
-    /// therefore infallible and cannot leave a multi-handle endpoint partially
-    /// frozen.
+    /// Freezes the named queues at their cuts: all of them or none. Everything is checked before
+    /// the first change.
     pub(crate) fn freeze_players_at_cuts(
         &mut self,
         cuts: &[(PlayerHandle, Frame)],
@@ -896,9 +587,8 @@ impl<T: Config> SyncLayer<T> {
             }
             let queue = self.history_queue(handle)?;
             if let Err(source) = queue.validate_freeze_at_cut(cut) {
-                // A cut inside a reactivated slot's floor window freezes with
-                // the floor's value: the reopen blanked the ring there, and
-                // the floor is the history every participant agrees on (#964).
+                // The reopen emptied the ring here, but all participants agree on the floor's
+                // value (#964).
                 #[cfg(feature = "hot-join")]
                 if matches!(source, RetainedHistoryError::MissingRetainedInput { .. })
                     && self.reactivation_floor_input(handle, cut).is_some()
@@ -915,7 +605,7 @@ impl<T: Config> SyncLayer<T> {
             if let Some(queue) = self.input_queues.get_mut(handle.as_usize()) {
                 #[cfg(feature = "hot-join")]
                 if queue.validate_freeze_at_cut(cut).is_err() {
-                    // Validated above: the floor serves this cut.
+                    // Checked above.
                     queue.refreeze_with_value(floor_value);
                     continue;
                 }
@@ -925,19 +615,15 @@ impl<T: Config> SyncLayer<T> {
         Ok(())
     }
 
-    /// Resets the prediction state for all input queues.
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// Ends every open prediction. Public only through `__internal`, not stable API.
     pub fn reset_prediction(&mut self) {
         for queue in self.input_queues.iter_mut() {
             queue.reset_prediction();
         }
     }
 
-    /// Resets the prediction state of every queue with a detected misprediction.
-    /// Any other queue keeps its open prediction, so a real input that arrives
-    /// later is still compared with the value the session simulated.
+    /// Ends the predictions that were wrong. The others stay open, so a later input is still
+    /// compared with what was simulated.
     pub(crate) fn reset_detected_mispredictions(&mut self) {
         for queue in self.input_queues.iter_mut() {
             if !queue.first_incorrect_frame().is_null() {
@@ -946,9 +632,8 @@ impl<T: Config> SyncLayer<T> {
         }
     }
 
-    /// Captures the state a rollback mutates before its replay can fail: the
-    /// frame cursors and every queue's prediction state (#900). Fails, before
-    /// anything is mutated, only if the checkpoint buffer cannot be reserved.
+    /// Captures what a rollback changes before its replay can fail (#900). Fails only if the
+    /// memory cannot be reserved.
     pub(crate) fn rollback_checkpoint(
         &self,
     ) -> Result<RollbackCheckpoint<T::Input>, FortressError> {
@@ -957,12 +642,8 @@ impl<T: Config> SyncLayer<T> {
         Ok(checkpoint)
     }
 
-    /// [`Self::rollback_checkpoint`] into a reused buffer: once `checkpoint`
-    /// has held this layer's queues, capturing again allocates nothing. A
-    /// caller that checkpoints every frame (`SyncTestSession`, #918) keeps one.
-    /// On failure the layer is unchanged, but `checkpoint` is not a valid
-    /// capture (its queue list is cleared): return the error rather than
-    /// restoring it.
+    /// [`Self::rollback_checkpoint`] into a buffer that is used again, so that it does not
+    /// allocate each frame (#918). After an error, `checkpoint` must not be restored.
     pub(crate) fn rollback_checkpoint_into(
         &self,
         checkpoint: &mut RollbackCheckpoint<T::Input>,
@@ -991,9 +672,7 @@ impl<T: Config> SyncLayer<T> {
         Ok(())
     }
 
-    /// Puts back the state [`Self::rollback_checkpoint`] or
-    /// [`Self::rollback_checkpoint_into`] captured from this layer, undoing a
-    /// rollback's `load_frame`, `reset_prediction`, and partial replay.
+    /// Undoes a rollback, up to the captured checkpoint.
     pub(crate) fn restore_rollback_checkpoint(
         &mut self,
         checkpoint: &RollbackCheckpoint<T::Input>,
@@ -1005,25 +684,12 @@ impl<T: Config> SyncLayer<T> {
         }
     }
 
-    /// Finds the newest saved frame in the circular buffer that is loadable as a
-    /// rollback target within `[lower_bound, upper_bound]` AND strictly before
-    /// `current_frame`, returning [`Frame::NULL`] when no such state is present.
+    /// The newest saved frame within the bounds (both included) and before `current_frame`, or
+    /// [`Frame::NULL`]. [`Self::load_frame`] can load it if it lies in the prediction window.
     ///
-    /// Both bounds are inclusive. The result is additionally constrained to lie
-    /// strictly in the past (`< current_frame`), since a rollback can only load a
-    /// frame that has already been advanced past. The returned frame, when
-    /// non-NULL, is guaranteed to satisfy [`Self::load_frame`]'s preconditions
-    /// (its cell's stamped frame equals the returned frame), so a subsequent
-    /// `load_frame` call cannot fail with `WrongSavedFrame`.
-    ///
-    /// This is used by sparse-save rollback to locate an *earlier* checkpoint
-    /// when the sole tracked `last_saved_frame` sits ABOVE the rollback target a
-    /// gossip-lowered disconnect demands: the contaminated `last_saved_frame`
-    /// state embeds the dropped peer's pre-convergence inputs, so re-simulating
-    /// from it cannot reproduce the agreed history. The circular buffer often
-    /// still holds the previous sparse checkpoint (taken at or below the agreed
-    /// freeze frame, where the dropped slot's value is identical across
-    /// survivors), and loading that one lets re-simulation converge.
+    /// For sparse saving: the last save can lie above the frame to which a removal goes back,
+    /// and then contains inputs that nobody agreed on. The ring often still holds the save
+    /// before it.
     pub(crate) fn newest_saved_frame_in_range(
         &self,
         lower_bound: Frame,
@@ -1048,22 +714,15 @@ impl<T: Config> SyncLayer<T> {
         best
     }
 
-    /// Loads the gamestate indicated by `frame_to_load`.
+    /// Asks the game to load `frame_to_load`. Public only through `__internal`, not stable API.
     ///
     /// # Errors
-    /// Returns `FortressError::InvalidFrameStructured` if:
-    /// - `frame_to_load` is `NULL_FRAME`
-    /// - `frame_to_load` is not in the past (>= current_frame)
-    /// - `frame_to_load` is outside the prediction window
-    /// - The saved state for `frame_to_load` doesn't exist or has wrong frame
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// `FortressError::InvalidFrameStructured` if the frame is NULL, not in the past, outside
+    /// the prediction window, or not saved.
     pub fn load_frame(
         &mut self,
         frame_to_load: Frame,
     ) -> Result<FortressRequest<T>, FortressError> {
-        // The state should not be the current state or the state should not be in the future or too far away in the past
         if frame_to_load.is_null() {
             return Err(FortressError::InvalidFrameStructured {
                 frame: frame_to_load,
@@ -1113,8 +772,7 @@ impl<T: Config> SyncLayer<T> {
             });
         }
         self.current_frame = frame_to_load;
-        // Update last_saved_frame to maintain invariant: last_saved_frame <= current_frame
-        // After rollback, we're working from the loaded state, which is now our reference point
+        // `last_saved_frame` must not be above `current_frame`.
         self.last_saved_frame = frame_to_load;
 
         Ok(FortressRequest::LoadGameState {
@@ -1123,7 +781,7 @@ impl<T: Config> SyncLayer<T> {
         })
     }
 
-    /// Finds the earliest incorrect frame detected by the individual input queues
+    /// The earliest wrong prediction of all queues, or `first_incorrect` if that is earlier.
     pub(crate) fn check_simulation_consistency(&self, mut first_incorrect: Frame) -> Frame {
         for queue in self.input_queues.iter() {
             let incorrect = queue.first_incorrect_frame();
@@ -1134,8 +792,8 @@ impl<T: Config> SyncLayer<T> {
         first_incorrect
     }
 
-    /// Returns the number of players that have incorrect predictions at or before
-    /// `disconnect_frame`, without allocating. Used by always-on metrics counters.
+    /// How many players were predicted wrongly up to `disconnect_frame`, or at all if it is
+    /// NULL. For the metrics, so without allocating.
     pub(crate) fn count_players_with_incorrect_predictions(&self, disconnect_frame: Frame) -> u64 {
         let mut count: u64 = 0;
         for queue in self.input_queues.iter() {
@@ -1148,8 +806,8 @@ impl<T: Config> SyncLayer<T> {
         count
     }
 
-    /// Returns the player handles that have incorrect predictions at or before `disconnect_frame`.
-    /// Used by telemetry to identify which players' inputs were mispredicted.
+    /// The players that were predicted wrongly up to `disconnect_frame`, or at all if it is
+    /// NULL, each with its first wrong frame.
     pub(crate) fn players_with_incorrect_predictions(
         &self,
         disconnect_frame: Frame,
@@ -1165,7 +823,7 @@ impl<T: Config> SyncLayer<T> {
         result
     }
 
-    /// Returns a gamestate through given frame
+    /// The saved state of `frame`, if the ring still holds it.
     pub(crate) fn saved_state_by_frame(&self, frame: Frame) -> Option<GameStateCell<T::State>> {
         let cell = self.saved_states.get_cell(frame).ok()?;
 
@@ -1179,51 +837,28 @@ impl<T: Config> SyncLayer<T> {
         (cell_frame == frame && cell.has_data()).then_some(cell)
     }
 
-    /// Returns the latest saved frame.
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// The frame that was saved or loaded last. Public only through `__internal`, not stable
+    /// API.
     #[must_use]
     pub fn last_saved_frame(&self) -> Frame {
         self.last_saved_frame
     }
 
-    /// Returns the latest confirmed frame.
-    ///
-    /// # Note
-    /// This method is exposed via `__internal` for testing. It is not part of the stable public API.
+    /// The last confirmed frame. Public only through `__internal`, not stable API.
     #[must_use]
     pub fn last_confirmed_frame(&self) -> Frame {
         self.last_confirmed_frame
     }
 }
 
-/// Compile-time guarantee that the fallback inside
-/// [`SyncLayer::with_queue_length`] is sound: the library constant
-/// the fallback hands to `InputQueue::with_queue_length` must satisfy
-/// that function's `>= 2` precondition. Evaluated in every build —
-/// not only `#[cfg(test)]` — so the compiler refuses any future
-/// regression that violates it (e.g., a new feature gate that
-/// accidentally reduces `INPUT_QUEUE_LENGTH` below 2).
+/// [`SyncLayer::new`] needs at least 2.
 const _INPUT_QUEUE_LENGTH_IS_VALID: () = {
     assert!(crate::input_queue::INPUT_QUEUE_LENGTH >= 2);
 };
 
 impl<T: Config> InvariantChecker for SyncLayer<T> {
-    /// Checks the invariants of the SyncLayer.
-    ///
-    /// # Invariants
-    ///
-    /// 1. `num_players` must be > 0
-    /// 2. `max_prediction` must be > 0
-    /// 3. `current_frame` must be >= 0
-    /// 4. `last_confirmed_frame` must be <= `current_frame`
-    /// 5. `last_saved_frame` must be <= `current_frame`
-    /// 6. Input queues count must match `num_players`
-    /// 7. Saved states count must be `max_prediction + 1`
-    /// 8. All input queues must pass their invariant checks
+    /// Checks the counts, the frame order (INV-7, INV-8) and every queue.
     fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        // Invariant 1: num_players > 0
         if self.num_players == 0 {
             return Err(InvariantViolation::new(
                 "SyncLayer",
@@ -1231,7 +866,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        // Invariant 2: max_prediction > 0
         if self.max_prediction == 0 {
             return Err(InvariantViolation::new(
                 "SyncLayer",
@@ -1239,7 +873,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        // Invariant 3: current_frame >= 0
         if self.current_frame.as_i32() < 0 {
             return Err(
                 InvariantViolation::new("SyncLayer", "current_frame must be non-negative")
@@ -1247,7 +880,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             );
         }
 
-        // Invariant 4: last_confirmed_frame <= current_frame
         if !self.last_confirmed_frame.is_null() && self.last_confirmed_frame > self.current_frame {
             return Err(InvariantViolation::new(
                 "SyncLayer",
@@ -1261,7 +893,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        // Invariant 5: last_saved_frame <= current_frame
         if !self.last_saved_frame.is_null() && self.last_saved_frame > self.current_frame {
             return Err(InvariantViolation::new(
                 "SyncLayer",
@@ -1275,7 +906,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        // Invariant 6: input queues count matches num_players
         if self.input_queues.len() != self.num_players {
             return Err(InvariantViolation::new(
                 "SyncLayer",
@@ -1289,7 +919,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        // Invariant 7: saved states count is max_prediction + 1
         let expected_states = self.max_prediction.saturating_add(1);
         if self.saved_states.states.len() != expected_states {
             return Err(
@@ -1303,7 +932,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             );
         }
 
-        // Invariant 8: all input queues pass their invariant checks
         for (i, queue) in self.input_queues.iter().enumerate() {
             if let Err(violation) = queue.check_invariants() {
                 return Err(
