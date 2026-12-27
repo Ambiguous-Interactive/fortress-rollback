@@ -592,6 +592,24 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 ---
 
+### `paced_frame_time(&self, frame_time: Duration) -> Duration`
+
+```rust
+/// Get how long the next frame should take, so that this session stays level with the others.
+```
+
+**Pre:** None
+
+**Post:** Returns `frame_time` while the session is at most half a frame ahead of the middle between
+the first and the last of the other players. Beyond that, the result is 2% longer for every frame
+ahead, and 5% longer at most. It is never shorter.
+
+**Errors:** None
+
+**Panics:** Never
+
+---
+
 ### `network_stats(&self, handle: PlayerHandle) -> Result<NetworkStats, FortressError>`
 
 ```rust

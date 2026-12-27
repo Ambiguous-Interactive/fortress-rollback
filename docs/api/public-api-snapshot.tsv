@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1726
-# textual-paths=1722
+# symbols=1728
+# textual-paths=1724
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -521,6 +521,7 @@ fortress_rollback::P2PSession::num_local_players	function	no-default+all-feature
 fortress_rollback::P2PSession::num_players	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::num_remote_players	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::num_spectators	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
+fortress_rollback::P2PSession::paced_frame_time	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::peer_checksum_mismatch_count	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::peer_metrics	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::player_type	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
@@ -1386,6 +1387,7 @@ fortress_rollback::prelude::P2PSession::num_local_players	function	no-default+al
 fortress_rollback::prelude::P2PSession::num_players	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::num_players	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::num_remote_players	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::num_remote_players	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::num_spectators	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::num_spectators	src/sessions/p2p_session.rs
+fortress_rollback::prelude::P2PSession::paced_frame_time	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::paced_frame_time	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::peer_checksum_mismatch_count	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::peer_checksum_mismatch_count	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::peer_metrics	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::peer_metrics	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::player_type	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::player_type	src/sessions/p2p_session/handles.rs

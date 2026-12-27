@@ -222,13 +222,19 @@ impl TimeSync {
     /// FPU rounding modes, or platform-specific implementations.
     #[must_use]
     pub fn average_frame_advantage(&self) -> i32 {
+        self.scaled_frame_advantage(1)
+    }
+
+    /// [`average_frame_advantage`](Self::average_frame_advantage) in units of `1 / scale` frames.
+    pub(crate) fn scaled_frame_advantage(&self, scale: i32) -> i32 {
         // `usize` is at most 64 bits on supported Rust targets, so this conversion
         // cannot fail. Keep the fallback defensive for hypothetical wider targets.
         let count = i128::try_from(self.local.len()).unwrap_or(i128::MAX / 2);
 
-        // Integer division: (remote_sum - local_sum) / (2 * count)
+        // Integer division: (remote_sum - local_sum) * scale / (2 * count)
         // This avoids floating-point non-determinism while producing equivalent results.
-        let average = (self.remote_sum - self.local_sum) / (2 * count);
+        let difference = (self.remote_sum - self.local_sum).saturating_mul(i128::from(scale));
+        let average = difference / (2 * count);
         i32::try_from(average).unwrap_or(if average.is_negative() {
             i32::MIN
         } else {

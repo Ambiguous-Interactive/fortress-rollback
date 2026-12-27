@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `P2PSession::paced_frame_time` returns the frame time to use, up to 5% longer while this player runs ahead. A game that uses it needs no `WaitRecommendation`, which freezes the game for 3 or more frames at once (#1247).
+
 ### Fixed
 
 - **Pre-existing:** under `ContinueWithout`, one player can no longer stop another one by reporting that somebody was removed. The report is ignored after 0.2 s if that player is still heard. Real removals take as long as before (#1283).

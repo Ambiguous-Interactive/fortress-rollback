@@ -1623,7 +1623,7 @@ where
         addr: T::Address,
     },
     /// This session runs ahead. Consider skipping `skip_frames` frames, so that the others can
-    /// catch up.
+    /// catch up. A game that uses [`P2PSession::paced_frame_time`] ignores this.
     WaitRecommendation {
         /// The number of frames to skip.
         skip_frames: u32,

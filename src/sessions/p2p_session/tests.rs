@@ -28680,6 +28680,82 @@ fn max_frame_advantage_multi_handle_endpoint_is_idempotent_not_additive() {
     );
 }
 
+#[test]
+fn paced_frame_time_grows_with_the_lead_up_to_five_percent() {
+    let mut session = create_multi_handle_remote_session();
+    use std::time::Duration;
+    let frame = Duration::from_millis(16);
+    for (milliframes, micros) in [
+        (i32::MIN, 16_000),
+        (-3000, 16_000),
+        (0, 16_000),
+        (500, 16_000),
+        (501, 16_160),
+        (1000, 16_320),
+        (2499, 16_799),
+        (2500, 16_800),
+        (i32::MAX, 16_800),
+    ] {
+        session.milliframes_ahead = milliframes;
+        let paced = session.paced_frame_time(frame);
+        assert_eq!(paced.as_micros(), micros, "{milliframes}");
+        assert_eq!(session.paced_frame_time(Duration::ZERO), Duration::ZERO);
+    }
+    let huge = Duration::from_secs(1_000_000_000_000_000);
+    assert_eq!(session.paced_frame_time(huge), huge / 20 * 21);
+    assert_eq!(session.paced_frame_time(Duration::MAX), Duration::MAX);
+}
+
+/// The pace sees a lead of less than one frame, which `frames_ahead` rounds away.
+#[test]
+fn the_pace_sees_less_than_one_frame() {
+    let mut session = create_multi_handle_remote_session();
+    let addr = test_addr(8080);
+    let endpoint = session.player_reg.remotes.get_mut(&addr).unwrap();
+    endpoint.force_running_for_tests();
+    endpoint.seed_half_a_frame_advantage_for_tests();
+    session.check_wait_recommendation();
+    assert_eq!(session.milliframes_ahead, 500);
+    assert_eq!(session.frames_ahead(), 0);
+}
+
+/// Players that lead each other in a ring must not all slow down. A player that left counts for
+/// nothing.
+#[test]
+fn the_pace_follows_the_middle_between_the_first_and_the_last_player() {
+    let mut session = create_three_endpoint_session();
+    let addrs: Vec<_> = session.player_reg.remotes.keys().copied().collect();
+    let mut lead = |leads: [i32; 2], gone: Option<usize>| {
+        for (addr, lead) in addrs.iter().zip(leads) {
+            let endpoint = session.player_reg.remotes.get_mut(addr).unwrap();
+            endpoint.force_running_for_tests();
+            endpoint.seed_frame_advantage_for_tests(lead);
+        }
+        for status in &mut session.local_connect_status {
+            status.disconnected = false;
+        }
+        if let Some(gone) = gone {
+            let endpoint = &session.player_reg.remotes[&addrs[gone]];
+            let handle = endpoint.handle_slice()[0];
+            session.local_connect_status[handle.as_usize()].disconnected = true;
+        }
+        session.check_wait_recommendation();
+        (session.milliframes_ahead, session.frames_ahead())
+    };
+    assert_eq!(lead([2, -2], None), (0, 2));
+    assert_eq!(lead([2, 4], None), (3000, 4));
+    assert_eq!(lead([-4, 1], None), (-1500, 1));
+    assert_eq!(lead([2, -9], Some(1)), (2000, 2));
+    assert_eq!(lead([-9, 2], Some(0)), (2000, 2));
+
+    // No thousandth gets lost when both leads are odd.
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.seed_just_over_half_a_frame_advantage_for_tests();
+    }
+    session.check_wait_recommendation();
+    assert_eq!(session.milliframes_ahead, 533);
+}
+
 /// Exclusion gate: a draining multi-handle endpoint whose handles are marked
 /// `disconnected` in `local_connect_status` is EXCLUDED (contributes
 /// nothing), while a connected+running endpoint with a seeded advantage IS

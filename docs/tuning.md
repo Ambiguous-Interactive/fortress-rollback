@@ -389,6 +389,60 @@ That row demonstrates transport/prediction asymmetry without the hypothesized ch
 correction. Jitter, `N>2`, and other asymmetry ratios remain outside that result, so qualify them
 separately instead of treating timestamp-based one-way estimation as implemented.
 
+## Smooth pacing, measured
+
+`paced_frame_time` makes each frame up to 5% longer while this player runs ahead (#1247).
+`WaitRecommendation` waits for a lead of 3 frames and then asks for all of them at once. The table
+compares them: one minute, 6 seeds, 60 ms RTT, 1% loss, 10 ms of jitter, and held inputs.
+
+| Match | Pacing | Waits/min | Stalls/min | Longest freeze (frames) | Rollbacks/min | Re-simulated frames/s, most and fewest |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2 players, equal clocks | event | 0.0 | 0.0 | 0 | 234 | 10.2 and 4.5 |
+| 2 players, equal clocks | paced | 0.7 | 0.0 | 1 | 261 | 7.4 and 7.3 |
+| 2 players, 60 and 59.94 Hz | event | 1.5 | 0.0 | 3 | 200 | 12.1 and 3.1 |
+| 2 players, 60 and 59.94 Hz | paced | 4.4 | 0.0 | 1 | 252 | 7.6 and 6.9 |
+| 2 players, 60 and 59.7 Hz | event | 8.8 | 0.0 | 3 | 182 | 13.4 and 2.2 |
+| 2 players, 60 and 59.7 Hz | paced | 9.3 | 0.0 | 1 | 248 | 8.8 and 5.6 |
+| 2 players, 60 and 59 Hz | event | 30.0 | 0.0 | 3 | 165 | 14.9 and 1.4 |
+| 2 players, 60 and 59 Hz | paced | 30.5 | 0.0 | 1 | 216 | 11.1 and 3.2 |
+| 2 players, 10 ms there and 90 ms back | event | 0.8 | 0.0 | 3 | 263 | 12.9 and 11.5 |
+| 2 players, 10 ms there and 90 ms back | paced | 8.5 | 0.0 | 1 | 263 | 12.3 and 11.8 |
+| 2 players, a 0.1 s hang every 10 s | event | 7.5 | 0.4 | 3 | 191 | 9.0 and 6.6 |
+| 2 players, a 0.1 s hang every 10 s | paced | 12.5 | 2.6 | 1 | 244 | 8.1 and 7.5 |
+| 3 players, 20 ms one way round and 50 ms the other | event | 2.2 | 0.0 | 3 | 475 | 17.8 and 15.9 |
+| 3 players, 20 ms one way round and 50 ms the other | paced | 0.3 | 0.0 | 1 | 497 | 16.9 and 16.5 |
+| 4 players, equal clocks | event | 0.1 | 0.0 | 3 | 644 | 22.9 and 17.6 |
+| 4 players, equal clocks | paced | 0.5 | 0.0 | 1 | 723 | 20.7 and 20.5 |
+| 4 players, clocks up to 0.2% apart | event | 3.0 | 0.0 | 3 | 573 | 28.5 and 10.5 |
+| 4 players, clocks up to 0.2% apart | paced | 4.2 | 0.0 | 1 | 693 | 21.9 and 17.2 |
+| 4 players, the last one far away and 0.1% faster | event | 0.0 | 0.8 | 2 | 698 | 60.0 and 24.7 |
+| 4 players, the last one far away and 0.1% faster | paced | 1.7 | 0.0 | 1 | 727 | 52.5 and 31.5 |
+| 4 players, a 0.1 s hang every 10 s | event | 11.2 | 1.8 | 4 | 580 | 23.0 and 18.9 |
+| 4 players, a 0.1 s hang every 10 s | paced | 18.5 | 3.9 | 1 | 664 | 22.0 and 19.7 |
+| 8 players, equal clocks | event | 0.0 | 0.0 | 0 | 1320 | 54.4 and 31.9 |
+| 8 players, equal clocks | paced | 0.6 | 0.0 | 1 | 1446 | 42.4 and 41.3 |
+| 8 players, one 0.5% slower | event | 14.2 | 0.0 | 3 | 1233 | 50.3 and 15.4 |
+| 8 players, one 0.5% slower | paced | 14.6 | 0.0 | 1 | 1357 | 46.9 and 15.9 |
+
+- **Freezes:** a correction with the event stops the game for 50 ms. A correction with the pace is one
+  frame that shows twice, or nothing at all in a game that can draw at any rate.
+- **Rollbacks:** the event never corrects a lead below 3 frames, so the player ahead re-simulates up
+  to 11 times as much as the other. The pace shares the work better, and the busiest player has less in
+  every row.
+- **The price:** up to 40% more rollbacks in total, because fewer players run so far behind that they
+  never have to predict. Most rows have more waits, each one frame long.
+- **After a hang:** the table drops the time that a hang cost. The loop in the
+  [user guide](user-guide.md#the-game-loop) catches up instead, so its players stall less than here.
+- **Three or more players:** unequal delays can make each player look ahead of some other one. So the
+  pace follows the middle between the first and the last of the others. With the largest lead, as in
+  `frames_ahead`, three equal players waited 63 times per minute for each other.
+- **Many players and one that is far too slow:** the others see only half of their lead over it. With 8
+  players and one that is 5% slower, the others stalled 27 times per minute, against 1 with the event.
+  With 3% there were no stalls.
+- **A lying player** can slow another one down by 5% at most through the pace, or make it run unpaced.
+
+`cargo test --release --test simulation pacing_table -- --ignored --nocapture` prints the table.
+
 ## Measurement loop
 
 1. Record RTT, loss bursts, jitter, player count, serialized input width, and simulation cost.
@@ -403,5 +457,6 @@ separately instead of treating timestamp-based one-way estimation as implemented
    and confirmation work grow with peer count.
 6. Bless a new ledger only after explaining every material change.
 
-`WaitRecommendation` is a runtime correction signal, not a replacement for tuning. Continue
-network polling while obeying it so slowing simulation does not also delay packet processing.
+`paced_frame_time` and `WaitRecommendation` correct a lead at runtime. They do not replace
+tuning. Continue network polling while obeying them, so slowing simulation does not also delay packet
+processing.

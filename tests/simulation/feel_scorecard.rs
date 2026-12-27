@@ -98,7 +98,8 @@ impl FeelRow {
             seed,
         }
         .schedule();
-        // The user guide tells the game to wait when the session asks for it.
+        // A game that waits when the session asks for it. `super::pacing` compares this with
+        // `paced_frame_time`.
         schedule.config.app_model = AppModel::Obey;
         schedule
     }

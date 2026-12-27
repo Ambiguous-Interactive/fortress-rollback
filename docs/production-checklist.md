@@ -71,12 +71,14 @@ The [threat model](threat-model.md) records the complete single-dishonest-peer c
   average RTT. Test them under the worst supported network preset.
 - Handle `NetworkInterrupted`, `NetworkResumed`, `PeerDropped`, and `Disconnected` as distinct
   lifecycle signals. See the [reconnect playbook](reconnect-playbook.md).
-- Treat `WaitRecommendation` as bounded backpressure: skip the requested number of application
+- Pace the game with `paced_frame_time`, which slows it by 5% at most while this player runs ahead.
+  Or treat `WaitRecommendation` as bounded backpressure: skip the requested number of application
   simulation opportunities while continuing to poll the network and drain events.
 
 ## Application misuse surface
 
-- **U1 — ignored pacing:** handle every `WaitRecommendation` as bounded simulation backpressure.
+- **U1 — ignored pacing:** use `paced_frame_time` for every frame, and ignore `WaitRecommendation`.
+  Or handle every `WaitRecommendation` as bounded simulation backpressure.
   Smear the skipped opportunities when appropriate, but keep polling the network and draining
   events while the simulation slows.
 - **U2 — slow event draining:** drain `events()` after every network poll. Alert on the event-queue

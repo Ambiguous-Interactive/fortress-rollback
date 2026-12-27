@@ -835,6 +835,9 @@ remote endpoints. A positive public value means the local session is ahead and m
 means it is behind. The packet-age `RTT/2` assumes symmetric one-way delay and is distinct from
 the controller's later division by two.
 
+`paced_frame_time()` uses the middle between the smallest and the largest estimate, in thousandths of
+a frame, and makes each frame up to 5% longer while the session is ahead of it.
+
 ---
 
 ## Rollback Mechanics

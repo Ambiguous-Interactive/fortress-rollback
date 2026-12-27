@@ -2100,8 +2100,35 @@ impl<T: Config> P2PSession<T> {
         interval
     }
 
+    /// How far this session is ahead of the middle between the first and the last of the others, in
+    /// thousandths of a frame.
+    ///
+    /// Not the largest lead: with three or more players, unequal delays can make each player look
+    /// ahead of some other one. Then all would slow down for each other, for good (#1247).
+    fn milliframes_ahead_of_the_middle(&self) -> i32 {
+        let connected = |handle: &PlayerHandle| {
+            (self.local_connect_status.get(handle.as_usize()))
+                .is_some_and(|status| !status.disconnected)
+        };
+        let mut least = i32::MAX;
+        let mut most = i32::MIN;
+        for endpoint in self.player_reg.remotes.values() {
+            if endpoint.handle_slice().iter().any(connected) {
+                let lead = endpoint.scaled_frame_advantage(1000);
+                least = least.min(lead);
+                most = most.max(lead);
+            }
+        }
+        if least > most {
+            return 0;
+        }
+        // The middle of two `i32` is an `i32`.
+        ((i64::from(least) + i64::from(most)) / 2) as i32
+    }
+
     pub(super) fn check_wait_recommendation(&mut self) {
         self.frames_ahead = self.max_frame_advantage();
+        self.milliframes_ahead = self.milliframes_ahead_of_the_middle();
         if self.sync_layer.current_frame() > self.next_recommended_sleep
             && self.frames_ahead >= MIN_RECOMMENDATION as i32
         {

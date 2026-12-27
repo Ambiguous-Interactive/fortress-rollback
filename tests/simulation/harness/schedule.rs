@@ -88,6 +88,8 @@ pub enum AppModel {
     /// advance) so the ahead peer lets the others catch up — closing the
     /// time-sync loop the H-OSC hypothesis probes.
     Obey,
+    /// Use `paced_frame_time` for every frame, as the user guide says (#1247).
+    Pace,
 }
 
 /// How an obeying application applies `WaitRecommendation` events.
@@ -852,7 +854,7 @@ pub fn validate_schedule(schedule: &Schedule) -> Result<(), String> {
     if wait_policy.max_skip_frames == Some(0) {
         return Err("wait_recommendation_policy.max_skip_frames must be >= 1 when set".to_owned());
     }
-    if schedule.config.app_model == AppModel::Ignore && !wait_policy.is_default() {
+    if schedule.config.app_model != AppModel::Obey && !wait_policy.is_default() {
         return Err("non-default wait_recommendation_policy requires app_model Obey".to_owned());
     }
     if let Some(policy) = schedule.config.cpu_feedback_policy {

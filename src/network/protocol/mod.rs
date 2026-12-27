@@ -1862,6 +1862,11 @@ impl<T: Config> UdpProtocol<T> {
         self.time_sync_layer.average_frame_advantage()
     }
 
+    /// [`average_frame_advantage`](Self::average_frame_advantage) in units of `1 / scale` frames.
+    pub(crate) fn scaled_frame_advantage(&self, scale: i32) -> i32 {
+        self.time_sync_layer.scaled_frame_advantage(scale)
+    }
+
     /// The newest local input frame this peer has acknowledged, or [`Frame::NULL`]. Exposed
     /// only through the hidden ack-exposure diagnostic (#388).
     pub(crate) fn last_acked_input_frame(&self) -> Frame {
