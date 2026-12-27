@@ -5176,12 +5176,11 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     // A game that catches up after a hang refuses fewer frames than this one, which
                     // drops the lost time.
                     let second = Duration::from_secs(1);
-                    if app_model == AppModel::Pace {
-                        pace_debt[i] += slot.session.paced_frame_time(second) - second;
-                    }
                     let paced = pace_debt[i] >= second;
                     if paced {
                         pace_debt[i] -= second;
+                    } else if app_model == AppModel::Pace {
+                        pace_debt[i] += slot.session.paced_frame_time(second) - second;
                     }
                     if paced || wait_actuators[i].should_skip(frame_opportunities[i]) {
                         // Obeying a WaitRecommendation: poll/receive this step

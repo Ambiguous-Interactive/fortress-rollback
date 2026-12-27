@@ -398,31 +398,31 @@ compares them: one minute, 6 seeds, 60 ms RTT, 1% loss, 10 ms of jitter, and hel
 | Match | Pacing | Waits/min | Stalls/min | Longest freeze (frames) | Rollbacks/min | Re-simulated frames/s, most and fewest |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | 2 players, equal clocks | event | 0.0 | 0.0 | 0 | 234 | 10.2 and 4.5 |
-| 2 players, equal clocks | paced | 0.5 | 0.0 | 1 | 262 | 7.4 and 7.3 |
+| 2 players, equal clocks | paced | 0.7 | 0.0 | 1 | 261 | 7.4 and 7.3 |
 | 2 players, 60 and 59.94 Hz | event | 1.5 | 0.0 | 3 | 200 | 12.1 and 3.1 |
-| 2 players, 60 and 59.94 Hz | paced | 4.3 | 0.0 | 1 | 251 | 7.5 and 6.9 |
+| 2 players, 60 and 59.94 Hz | paced | 4.4 | 0.0 | 1 | 252 | 7.6 and 6.9 |
 | 2 players, 60 and 59.7 Hz | event | 8.8 | 0.0 | 3 | 182 | 13.4 and 2.2 |
-| 2 players, 60 and 59.7 Hz | paced | 9.2 | 0.0 | 1 | 248 | 8.9 and 5.7 |
+| 2 players, 60 and 59.7 Hz | paced | 9.3 | 0.0 | 1 | 248 | 8.8 and 5.6 |
 | 2 players, 60 and 59 Hz | event | 30.0 | 0.0 | 3 | 165 | 14.9 and 1.4 |
-| 2 players, 60 and 59 Hz | paced | 30.4 | 0.0 | 1 | 216 | 10.9 and 3.2 |
+| 2 players, 60 and 59 Hz | paced | 30.5 | 0.0 | 1 | 216 | 11.1 and 3.2 |
 | 2 players, 10 ms there and 90 ms back | event | 0.8 | 0.0 | 3 | 263 | 12.9 and 11.5 |
-| 2 players, 10 ms there and 90 ms back | paced | 8.8 | 0.0 | 1 | 263 | 12.4 and 11.7 |
+| 2 players, 10 ms there and 90 ms back | paced | 8.5 | 0.0 | 1 | 263 | 12.3 and 11.8 |
 | 2 players, a 0.1 s hang every 10 s | event | 7.5 | 0.4 | 3 | 191 | 9.0 and 6.6 |
-| 2 players, a 0.1 s hang every 10 s | paced | 12.3 | 2.6 | 1 | 244 | 7.9 and 7.4 |
+| 2 players, a 0.1 s hang every 10 s | paced | 12.5 | 2.6 | 1 | 244 | 8.1 and 7.5 |
 | 3 players, 20 ms one way round and 50 ms the other | event | 2.2 | 0.0 | 3 | 475 | 17.8 and 15.9 |
 | 3 players, 20 ms one way round and 50 ms the other | paced | 0.3 | 0.0 | 1 | 497 | 16.9 and 16.5 |
 | 4 players, equal clocks | event | 0.1 | 0.0 | 3 | 644 | 22.9 and 17.6 |
-| 4 players, equal clocks | paced | 0.5 | 0.0 | 1 | 724 | 20.6 and 20.5 |
+| 4 players, equal clocks | paced | 0.5 | 0.0 | 1 | 723 | 20.7 and 20.5 |
 | 4 players, clocks up to 0.2% apart | event | 3.0 | 0.0 | 3 | 573 | 28.5 and 10.5 |
-| 4 players, clocks up to 0.2% apart | paced | 4.2 | 0.0 | 1 | 693 | 22.3 and 17.0 |
+| 4 players, clocks up to 0.2% apart | paced | 4.2 | 0.0 | 1 | 693 | 21.9 and 17.2 |
 | 4 players, the last one far away and 0.1% faster | event | 0.0 | 0.8 | 2 | 698 | 60.0 and 24.7 |
-| 4 players, the last one far away and 0.1% faster | paced | 1.7 | 0.0 | 1 | 727 | 52.3 and 31.7 |
+| 4 players, the last one far away and 0.1% faster | paced | 1.7 | 0.0 | 1 | 727 | 52.5 and 31.5 |
 | 4 players, a 0.1 s hang every 10 s | event | 11.2 | 1.8 | 4 | 580 | 23.0 and 18.9 |
-| 4 players, a 0.1 s hang every 10 s | paced | 18.4 | 3.9 | 1 | 667 | 21.9 and 19.8 |
+| 4 players, a 0.1 s hang every 10 s | paced | 18.5 | 3.9 | 1 | 664 | 22.0 and 19.7 |
 | 8 players, equal clocks | event | 0.0 | 0.0 | 0 | 1320 | 54.4 and 31.9 |
-| 8 players, equal clocks | paced | 0.6 | 0.0 | 1 | 1447 | 42.7 and 41.2 |
+| 8 players, equal clocks | paced | 0.6 | 0.0 | 1 | 1446 | 42.4 and 41.3 |
 | 8 players, one 0.5% slower | event | 14.2 | 0.0 | 3 | 1233 | 50.3 and 15.4 |
-| 8 players, one 0.5% slower | paced | 14.6 | 0.0 | 1 | 1357 | 46.6 and 16.1 |
+| 8 players, one 0.5% slower | paced | 14.6 | 0.0 | 1 | 1357 | 46.9 and 15.9 |
 
 - **Freezes:** a correction with the event stops the game for 50 ms. A correction with the pace is one
   frame that shows twice, or nothing at all in a game that can draw at any rate.

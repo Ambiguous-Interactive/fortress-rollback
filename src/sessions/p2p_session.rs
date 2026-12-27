@@ -3019,8 +3019,11 @@ impl<T: Config> P2PSession<T> {
         }
         // 2% per frame is 20 parts per million for each thousandth of a frame.
         let slower_ppm = self.milliframes_ahead.saturating_mul(20).min(50_000);
-        let extra = frame_time.saturating_mul(slower_ppm.unsigned_abs()) / 1_000_000;
-        frame_time.saturating_add(extra)
+        let extra = frame_time.as_nanos() * u128::from(slower_ppm.unsigned_abs()) / 1_000_000;
+        // The extra time of anything that a game uses fits. If not, the frame lasts for good anyway.
+        frame_time.saturating_add(Duration::from_nanos(
+            u64::try_from(extra).unwrap_or(u64::MAX),
+        ))
     }
 
     /// Sets the input delay of this session's local players.

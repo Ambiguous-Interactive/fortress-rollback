@@ -28701,7 +28701,9 @@ fn paced_frame_time_grows_with_the_lead_up_to_five_percent() {
         assert_eq!(paced.as_micros(), micros, "{milliframes}");
         assert_eq!(session.paced_frame_time(Duration::ZERO), Duration::ZERO);
     }
-    assert_eq!(session.paced_frame_time(Duration::MAX), Duration::MAX);
+    let century = Duration::from_secs(100 * 365 * 86_400);
+    assert_eq!(session.paced_frame_time(century), century / 20 * 21);
+    assert!(session.paced_frame_time(Duration::MAX) == Duration::MAX);
 }
 
 /// The pace sees a lead of less than one frame, which `frames_ahead` rounds away.
