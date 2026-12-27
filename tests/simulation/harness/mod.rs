@@ -297,6 +297,12 @@ pub enum Withheld {
     Reports,
     /// Never reports that a player was removed.
     Removals,
+    /// Withholds nothing, but reports that this healthy player was removed (#1283).
+    NothingButClaimsRemoved(usize),
+    /// Reports that this player was removed as early as frame 3. It was removed, but later.
+    NothingButClaimsRemovedEarly(usize),
+    /// Withholds nothing, but reports that every other player was removed.
+    NothingButClaimsAllRemoved,
 }
 
 /// One [`FortressEvent::InputMismatch`] that a peer received.
@@ -2498,6 +2504,7 @@ struct PendingHotJoin<I: SimInput> {
 struct HotJoinRuntime<'a, I: SimInput> {
     schedule: &'a Schedule,
     options: &'a RunOptions,
+    current_step: &'a Arc<AtomicU32>,
     clock: &'a TestClock,
     net: &'a SimNet<Message>,
     addrs: &'a [SocketAddr],
@@ -2588,7 +2595,16 @@ fn start_hot_join_for_slot<I: SimInput>(slot: usize, step: u32, ctx: &mut HotJoi
             .expect("valid hot-join player registration");
     }
 
-    let replacement = match builder.start_hot_join_session(socket, ctx.addrs[host]) {
+    let withhold = ctx.options.withhold.clone().filter(|it| it.liar == slot);
+    let started = if let Some(withhold) = withhold {
+        let addrs = ctx.addrs.to_vec();
+        let step = Arc::clone(ctx.current_step);
+        let socket = WithholdSocket::new(socket, withhold, slot, addrs, step);
+        builder.start_hot_join_session(socket, ctx.addrs[host])
+    } else {
+        builder.start_hot_join_session(socket, ctx.addrs[host])
+    };
+    let replacement = match started {
         Ok(session) => session,
         Err(error) => {
             ctx.oracle
@@ -4876,6 +4892,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     // of the live oracle set and must end Running/confirming
                     // after reactivation.
                     let mut ctx = HotJoinRuntime {
+                        current_step: &hostile_current_step,
                         schedule,
                         options,
                         clock: &clock,
@@ -7390,6 +7407,7 @@ mod tests {
 
         {
             let mut ctx = HotJoinRuntime {
+                current_step: &Arc::new(AtomicU32::new(0)),
                 schedule: &schedule,
                 options: &options,
                 clock: &clock,

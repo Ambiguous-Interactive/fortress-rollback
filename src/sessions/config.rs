@@ -1191,9 +1191,9 @@ pub enum DisconnectBehavior {
     /// or more members, the removal itself still needs a strict majority to agree, or the session
     /// fails closed.
     ///
-    /// Under either behavior, the session also fails closed if it learns of a disconnect only from
-    /// another peer's status, without an agreed removal, as after that peer's
-    /// [`P2PSession::halt_and_disconnect`] (#1003).
+    /// The session also fails closed if two other peers report a removal that it took no part in.
+    /// The word of one peer is not enough: it is ignored while the named player is still heard
+    /// (#1283). Under [`Self::Halt`], one report is enough.
     ///
     /// [`P2PSession::halt_and_disconnect`]: crate::P2PSession::halt_and_disconnect
     /// [`P2PSession::remove_player`]: crate::P2PSession::remove_player

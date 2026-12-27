@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pre-existing:** under `ContinueWithout`, one player can no longer stop another one by reporting that somebody was removed. The report is ignored after 0.2 s if that player is still heard. Real removals take as long as before (#1283).
+
 ## [0.17.0] - 2026-12-27
 
 ### Changed

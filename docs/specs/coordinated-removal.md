@@ -271,6 +271,76 @@ removal counts on it (see the next sections).
 
 This only delays a request. The votes and the certificate are unchanged.
 
+## False reports of a removal
+
+Source: `P2PSession::judge_removal_reports` in `src/sessions/p2p_session/removal_reports.rs`.
+
+Every input packet says which players its sender counts as removed. A session that heard of a removal
+only this way used to halt at once, because it held no certificate. So one player could stop another
+one with a false report, and the others then removed the victim (#1283).
+
+Under `ContinueWithout`, each report now stays out of the peer's view until the session has judged it:
+
+1. **Accepted at once** if this session removed the player itself, if a second peer reports the same,
+   or if the slot is reserved or reopens for a joiner. Then everything goes on as before. A session
+   that took no part in a removal which two peers report still fails closed.
+2. **Doubted** otherwise. The peer's last report about that player stays as it was, so the frame that
+   it confirms cannot rise for a moment. The certificate takes the same way as the report, and is
+   sent again on every poll.
+3. **Refuted** once the named player is heard 200 ms after the report arrived. From then on the peer
+   says nothing about that player, and holds no frame back. If the player is not heard, nothing is
+   refuted, and the usual timeout decides.
+
+A report about this session itself is refuted at once.
+
+**Why one report cannot be a real removal.** A certificate needs a strict majority of the members
+before the removal, and the removed player cannot vote.
+
+| Members | Votes needed | Who else must have voted |
+| ---: | ---: | --- |
+| 3 | 2 | This session |
+| 4 | 3 | This session, and the third player |
+| 5 | 3 | This session, or two others |
+
+If this session voted, it has the attempt and gets the certificate. If it did not, two others know of
+the removal, and each of them reports it: then rule 1 applies. The same holds with more members.
+Three things cover the time until both reports are here:
+
+- The coordinator waits for the vote of every member that it still hears, except for that of a
+  coordinator from which it took over. So usually a removal without this session's vote means that the
+  coordinator has not heard this session for a while.
+- The removed player halts when it learns of the removal, and is not heard any more. Then nothing is
+  refuted.
+- The members send the certificate again on every poll while the removal goes on.
+
+The confirmed frame stays at the last honest report until then. A voter goes on receiving inputs from
+the removed player after its vote, so its reports alone do not stop a session at the cut.
+
+**If the proof still comes too late,** this session has refuted a true report, and may have confirmed
+frames past the cut. Then it halts as soon as a second member reports the removal, or the certificate
+arrives. It would have halted on the first report before, so it never plays on with inputs that the
+others do not have. Waiting for the proof instead would let a liar stop the match.
+
+**An accepted report takes nothing back.** The frame that the peer stands for does not fall below what
+it reported before. While a slot reopens for a joiner, it may: a join that was given up brings the old
+last frame back, and a higher one would look like a join that succeeded.
+
+A player that joined can count one member more than a survivor whose certificate needs no second vote
+("Membership epochs during a reactivation"). There the removed player halts as soon as it learns of the
+removal. The word of a player that has just joined counts like that of any other.
+
+**An agreed cut is final.** A report that names an earlier last frame for a player that was removed is
+corrected to the cut. Otherwise it would block the next join in that slot. The same holds for a player
+that joined later, which gets the cut with the game state. Before, one wrong frame stopped it.
+
+The simulations let one of 3 to 5 players lie to one or to all others, with 0 to 150 ms RTT and 0 to 5%
+loss, alone, with a crash, or with a join: 3,024 matches with a lie. Before, the victim halted. Now all
+go on. The lie costs a freeze of 0.2 s at most, and next to a join 0.8 s instead of 0.5 s. Matches
+without a lie send the same bytes at the same time as before.
+
+Two liars can still halt a session. An explicit `remove_player` of one player is still carried out by
+the others without a check of their own.
+
 ## A halted player
 
 Source: `P2PSession::prepare_timeouts` in `src/sessions/p2p_session/lifecycle.rs` and

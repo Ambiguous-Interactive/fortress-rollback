@@ -15,7 +15,7 @@ const EVERY_WAY: [Withheld; 4] = [
     Withheld::Reports,
 ];
 
-fn schedule(n_players: usize, rtt_ms: u64, loss_pct: f64, seed: u64) -> Schedule {
+pub(super) fn schedule(n_players: usize, rtt_ms: u64, loss_pct: f64, seed: u64) -> Schedule {
     let mut schedule = CellParams {
         label: "withhold",
         n_players,
@@ -32,7 +32,7 @@ fn schedule(n_players: usize, rtt_ms: u64, loss_pct: f64, seed: u64) -> Schedule
     schedule
 }
 
-fn withhold(
+pub(super) fn withhold(
     schedule: &Schedule,
     liar: usize,
     victims: &[usize],
@@ -57,7 +57,7 @@ fn withhold(
 
 /// Everybody plays to the end, and nobody is removed.
 #[track_caller]
-fn assert_match_continues(report: &RunReport, context: &str) {
+pub(super) fn assert_match_continues(report: &RunReport, context: &str) {
     let last = i32::try_from(STEPS).unwrap() - 120;
     assert!(
         report.final_confirmed.iter().all(|frame| *frame > last),
@@ -78,7 +78,7 @@ fn assert_match_continues(report: &RunReport, context: &str) {
 }
 
 /// The longest freeze in steps of 16 ms.
-fn longest_freeze(report: &RunReport) -> u64 {
+pub(super) fn longest_freeze(report: &RunReport) -> u64 {
     let longest = report.freezes.iter().map(|log| log.play.longest);
     longest.max().unwrap_or(0)
 }

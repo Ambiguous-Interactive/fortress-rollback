@@ -243,6 +243,11 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
                 .iter()
                 .filter_map(|&victim| remap_index(victim, removed))
                 .collect();
+            if let super::Withheld::NothingButClaimsRemoved(target)
+            | super::Withheld::NothingButClaimsRemovedEarly(target) = &mut withhold.what
+            {
+                *target = remap_index(*target, removed)?;
+            }
             (!withhold.victims.is_empty()).then_some(withhold)
         }),
         ignored_history: options

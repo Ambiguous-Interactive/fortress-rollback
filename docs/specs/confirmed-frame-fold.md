@@ -321,7 +321,9 @@ A certified drop never needs this, for any number of players:
   and inputs are kept from the frame before it.
 
 So the rollback to the cut starts at the window floor at the lowest. Uncertified
-gossip about a connected player fails closed on its own (#1003). What is left is
+gossip about a connected player freezes nothing: from one peer it is
+[doubted](coordinated-removal.md#false-reports-of-a-removal), from two it fails
+closed (#1003). What is left is
 a freeze lowered without a certificate: the hot-join corners in
 [Pending-reactivation clamp](#pending-reactivation-clamp) and
 [Reactivation shield](#reactivation-shield), which need a mesh of 4 or more and
@@ -382,8 +384,8 @@ joiner) are neither a prune nor a relay, so they are excluded from both.
 **Caveat (#1003):** that model freezes locally, with no certificate, and
 with this gate added it violates `NoConfirmedDivergence` at N=4.
 Production reached the same divergence through uncertified gossip
-adoption, which now fails closed, so a running session no longer newly
-freezes a live slot from gossip alone. The model does not describe that
+adoption. Now such a report is doubted, or fails closed if two peers send it,
+so a running session no longer newly freezes a live slot from gossip alone. The model does not describe that
 regime yet; a certificate-aware model is tracked with #995.
 
 ### Leaving the fold

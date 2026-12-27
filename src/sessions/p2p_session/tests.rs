@@ -17228,6 +17228,108 @@ fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
     );
 }
 
+/// X reopened the slot, got the joiner's inputs, and then heard the abort that S missed.
+#[cfg(feature = "hot-join")]
+#[test]
+fn an_aborted_join_is_not_taken_for_a_committed_one() {
+    let mut survivor = n_player_majority_session(PlayerHandle::new(1), 4);
+    let slot = PlayerHandle::new(3);
+    let f0 = Frame::new(10);
+    survivor.coordinated_drop.certified_dropped.insert(slot);
+    let frozen = ConnectionStatus {
+        disconnected: true,
+        last_frame: f0,
+        epoch: 0,
+    };
+    survivor.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: slot,
+        frame: Frame::new(12),
+        coordinator_addr: majority_session_addr(0),
+        joiner_addr: majority_session_addr(3),
+        pre_freeze_status: frozen,
+        pre_freeze_input: Some(0),
+        reopened: true,
+        backfill_refused: false,
+    });
+    survivor.disconnect_behavior = DisconnectBehavior::ContinueWithout;
+    survivor.hold_removal_reports();
+    let x = survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(2))
+        .unwrap();
+    x.set_peer_connect_status_for_tests(
+        slot,
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(14),
+            epoch: 0,
+        },
+    );
+    // The abort reached X, so it reports the old freeze again.
+    x.report_removal_for_tests(slot, f0);
+    survivor.judge_removal_reports();
+    survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(0))
+        .unwrap()
+        .disconnect();
+    survivor.close_reopened_pending_after_coordinator_loss();
+    assert!(survivor.hot_join.pending_reactivation.is_none());
+    assert!(
+        survivor.coordinated_drop.certified_dropped.contains(&slot),
+        "closed as committed: {:?}",
+        survivor.local_connect_status[3]
+    );
+}
+
+/// A joiner's slot is open, and a liar reports that it was removed at frame 3. Then the join is given
+/// up in the same poll, which closes the slot at the agreed frame again.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_wrong_frame_before_an_aborted_join_does_not_move_the_agreed_cut() {
+    let slot = PlayerHandle::new(3);
+    let agreed = Frame::new(10);
+    let status = |disconnected, last_frame| ConnectionStatus {
+        disconnected,
+        last_frame,
+        epoch: 0,
+    };
+    for claimed in [agreed, Frame::new(3)] {
+        let mut survivor = n_player_majority_session(PlayerHandle::new(1), 4);
+        survivor.coordinated_drop.certified_dropped.insert(slot);
+        survivor.disconnect_behavior = DisconnectBehavior::ContinueWithout;
+        survivor.hold_removal_reports();
+        for peer in [0, 2] {
+            let endpoint = (survivor.player_reg.remotes)
+                .get_mut(&majority_session_addr(peer))
+                .unwrap();
+            endpoint.set_peer_connect_status_for_tests(slot, status(false, Frame::new(11)));
+        }
+        survivor.hot_join.pending_reactivation = Some(PendingReactivation {
+            handle: slot,
+            frame: Frame::new(12),
+            coordinator_addr: majority_session_addr(0),
+            joiner_addr: majority_session_addr(3),
+            pre_freeze_status: status(true, agreed),
+            pre_freeze_input: Some(0),
+            reopened: true,
+            backfill_refused: false,
+        });
+        let liar = (survivor.player_reg.remotes)
+            .get_mut(&majority_session_addr(2))
+            .unwrap();
+        liar.report_removal_for_tests(slot, claimed);
+        survivor.judge_removal_reports();
+        survivor.close_unheard_reopened_attempt(false);
+        survivor.update_player_disconnects();
+        let after = survivor.local_connect_status[3];
+        assert!(after.disconnected);
+        assert_eq!(after.last_frame, agreed, "{claimed}");
+    }
+}
+
 /// #1022 mutation follow-up: only a one-member participant set waits for an
 /// in-flight rejoin or a reserved slot's first join. With three or more
 /// members in the view, the two sides of the window differ by one slot, and a
@@ -35547,7 +35649,12 @@ mod npeer_mesh {
         );
 
         // The relay image lands POST-capture: B's claim for slot 2
-        // re-gossips one frame lower than the agreed freeze.
+        // re-gossips one frame lower than the agreed freeze. An agreed cut
+        // corrects such a claim (#1283), so the slot has none here.
+        duo.a
+            .coordinated_drop
+            .certified_dropped
+            .remove(&PlayerHandle::new(2));
         duo.a
             .player_reg
             .remotes
@@ -43988,7 +44095,12 @@ mod npeer_mesh {
 
         // Inject the relay/echo claim into the joiner's B-endpoint cache
         // — the exact bytes an N>=5 fold-pruning relay (or an S32 stale
-        // echo) would deliver; the sticky-disconnected merge keeps it.
+        // echo) would deliver; the sticky-disconnected merge keeps it. An
+        // agreed cut corrects such a claim (#1283), so the slot has none here.
+        c2.session
+            .coordinated_drop
+            .certified_dropped
+            .remove(&PlayerHandle::new(3));
         c2.session
             .player_reg
             .remotes
