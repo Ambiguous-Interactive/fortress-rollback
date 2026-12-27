@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798332383243,
+  "lastUpdate": 1798338986430,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "985d1d63b54896e00691bfe8cd6de95b76c1f11e",
-          "message": "fix(sessions): a drop awaits a participant still synchronizing (#1128) (#1146)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** #1128 asked whether any path puts a connected participant's\nendpoint in `Synchronizing` while a coordinated-drop attempt is open.\n`coordinated_drop_participant_unresponsive` excuses such a participant\nfrom a bare-quorum Report or Ready. One such path exists, and it wedges\nthe mesh. This PR adds the red tests and the fix.\n\n**Path.** `remove_player` is admitted during initial synchronization,\nand the membership epoch (`coordinated_drop_membership_epoch`) has no\n`Running` filter. In the staging, the link between the coordinator (peer\n0) and the last peer is blocked both ways, and every other link is up.\nPeer 0 and the last peer stay `Synchronizing` with each other, and the\nrest are `Running`. Peer 0 then calls `remove_player(1)`. Two checks\ntreated \"not `Running`\" as gone:\n\n- **Witness excusal** (`coordinated_drop_participant_unresponsive`):\nwith five players, the participants are {0, 2, 3, 4} and the quorum is\n3. Peer 0 excused peer 4 and committed with peers 2 and 3 at step 2.\nPeer 4 held no certificate. Once its link synced, it failed closed: \"a\npeer's gossip reports player 1 disconnected with no committed drop\ncertificate\". Peers 0, 2 and 3 then sat at frame 8 with confirmed frame\n−1 for the rest of the run, waiting for peer 4's inputs.\n- **ParticipantLost** (in `drive_coordinated_drop`): with four players,\nthe participants are {0, 2, 3} and the quorum is all three. Peer 3\ncounted as lost, so peer 0 failed the removal closed at once.\n\n| Five players, link blocked 3 s (past the 2 s deadline) | before |\nafter |\n| --- | --- | --- |\n| `PeerDropped(1)` at peers 0, 2, 3 | step 2 | step 24 |\n| `PeerDropped(1)` at peer 4 | never | step 24 |\n| peer 4 after the heal | failed closed, `Synchronizing` | `Running` |\n| survivors after 120 more frames | frame 8, confirmed −1 | frame 120,\nconfirmed 118 |\n\nThe excusal is consistent only for a participant that is itself leaving:\npruned, stopped, or past a disconnect verdict (a silence timeout or a\ngoodbye). A synchronizing participant stays a member whose inputs every\nsurvivor needs.\n\n**Fix.** Both checks now treat a participant as gone only once its\nendpoint has stopped (`has_stopped()`: `Disconnected` or `Shutdown`).\nThe #1125 re-queue guard already uses that test. A participant still\ninitializing or synchronizing is awaited. In both stagings, its Report\nand Ready reach the coordinator through the other survivors' relays\nbefore the link heals. If nothing reaches the coordinator, the attempt\nfails closed at its 2 s operation deadline, because\n`coordinated_drop_deadline` does not extend for a participant that is\nnot running.\n\nDonor selection keeps the old test in a separate predicate,\n`coordinated_drop_donor_unreachable`, because a link that is not running\ncannot carry backfill chunks yet. Its behavior is unchanged at both call\nsites, in `drive_coordinated_drop` and in\n`coordinated_drop_accept_backfill`.\n\n`automatic_drop_survivor_quorum_met` is deliberately unchanged. It is\nthe documented partition gate for automatic timeouts and counts only\n`Running`, not-timed-out endpoints as reachable. That is more\nconservative, not a split-view risk.\n\nClassification: product bug, a liveness wedge plus a membership split\nview in a supported configuration. Approved as P3 in `PLAN.md` (#903).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR. `coordinated-barrier` now maps\n`coordinated_drop_participant_unresponsive`,\n`coordinated_drop_donor_unreachable`,\n`coordinated_drop_remote_endpoint_is` and the three new tests.\n`model-impact.py affected --base origin/main` reports \"verification\nupdate: present\", and `check` is OK (12 components, 118 symbols, 127\nartifacts). `CoordinatedPeerDrop.tla` models two fixed survivors and no\nexcusal, and its scope leaves that composition to Rust tests, so the\nspec is unchanged.\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: both integration rows are red on `origin/main`, and two hand\nmutants fail the unit test (see Testing)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::peer_drop::p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordinator`\n(five players) and\n`sessions::peer_drop::p2p_remove_player_does_not_count_a_synchronizing_participant_as_lost`\n(four players) share one helper. It runs the staging above with\n`TestClock` over a filtered channel mesh, asserting the staging first.\nThe link stays blocked for 60 polls, past the 2 s operation deadline, so\nthe certificate cannot depend on the heal. The test then asserts:\n  - one `PeerDropped(1)` at each survivor;\n  - every survivor `Running` after the heal;\n  - confirmed frames ≥ 100 after 120 frames;\n  - no `DesyncDetected` and no `NetworkProtocol` violation.\n\n**Red on `origin/main`:** the five-player row fails with `survivor 4\nmust commit the one certificate while the link is still blocked` and the\nfour-player row with `survivor 0 …`, both `left: [] right:\n[PlayerHandle(1)]`. With only the ParticipantLost hunk reverted, the\nfour-player row still fails at survivor 0.\n-\n`sessions::p2p_session::tests::synchronizing_participant_is_awaited_but_skipped_as_a_donor`:\na table over Running, Synchronizing, Running-after-goodbye and Stopped\nendpoints. It checks witness excusal, the missing-Ready excusal and\ndonor reachability, plus the local and unregistered handle arms. Two\nhand mutants are both killed: the excusal back to `!is_running()`, and\nthe donor predicate switched to `has_stopped()`.\n\n**Validation (f4a844de, local devcontainer):**\n\n- `cargo tf`: 3,262 passed. `cargo tfull` (tokio,json): 4,155 passed, 78\nskipped. `cargo nextest run --features hot-join`: 4,105 passed, 78\nskipped.\n- `cargo test --doc`: 160 passed. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--no-deps --features hot-join,tokio,json,sync-send\n--document-private-items`: clean.\n- `cargo clippy --workspace --all-targets -- -D warnings` (no features)\nand `cargo c`: clean. `cargo check --target wasm32-unknown-unknown\n--lib`: clean.\n- **Nightly simulation lane** (not run by PR CI), seed base 50579325281,\nfresh census dir: the full workflow filter (8 seed shards plus 5\ntargeted probes, including\n`nightly_ci_2026_12_synchronizing_requester_seed_holds_invariants`)\npasses 13/13 in 278 s, and `merge_nightly_sometimes_state_census`\npasses.\n- `pytest scripts/tests`: 3,535 passed, 2 skipped. `public_api_census.py\n--check`: matches (2,983). `check-changelog-release-ready.py`: 1 entry,\nmax 267 characters. `agent-preflight.py --full --auto-fix`: 34 PASS, no\nchanges.\n\na8e499f2 only retires #1128 from `PLAN.md` (`check-plan-hygiene.py`\npasses); the code and tests are as validated at f4a844de, where the\nfirst CI round passed 44/44.\n\n**Cross-platform:** this touches session membership (the\nsessions/hot-join gate). The change swaps one endpoint-state predicate\nand has no float, width or time dependence. The wasm32 check ran\nlocally. The Godot and wasm-browser lanes run in this PR's CI and the\nmerge queue.\n\n## Risks\n\n- **Availability:** a participant whose link never synchronizes is no\nlonger excused or counted as lost. A coordinated drop during initial\nsynchronization that cannot reach it, directly or through relays, now\nfails closed at the 2 s deadline. Before, the drop committed without it:\nthat participant failed closed later while the survivors waited on it\nforever. With four players, it failed closed at once.\n- **CAP/PACELC:** membership/confirmation (PC/EC). The posture is\nunchanged: the quorum is the same, fewer participants can be excused,\nand ParticipantLost is only an early abort.\n- **Not pinned by a test:** switching the donor call sites back to the\nexcusal predicate. Their behavior is unchanged here.\n\n## Rollback\n\nRevert the squash commit. The production change is the two predicates in\n`coordinated_drop.rs`, plus a split-out donor predicate with the old\nsemantics. No wire, API or config change is involved.\n\n## Review\n\nA fresh-context reviewer read the diff and the explain-back without\nbuilding; it took two rounds and found nothing Critical or Major. In\nround 1 they confirmed:\n\n- the new excusal is a strict subset of the old one under the same\nquorum, so it cannot certify anything the old code would not;\n- the hot-join paths cannot un-reserve a slot whose endpoint is not\nrunning, except the defensive reopen, where waiting is bounded;\n- the deadline does not extend for a non-running participant.\n\nTheir Minors are addressed in f4a844de:\n\n- the ParticipantLost gap, fixed here with the four-player row;\n- the failure-mechanism wording (\"held no certificate\", which matches\nthe violation the red run logged);\n- the predicate test's missing arms;\n- the goodbye verdict and the donor fallback in the docs;\n- the manifest mapping of the new helpers.\n\nRound 2 checked that delta. The ParticipantLost change is bounded by the\nbase deadline, and the 3-player test\n`p2p_continue_without_drop_during_synchronizing_fails_closed` now fails\nclosed on Timeout instead of ParticipantLost, as its comment allows. Two\nMinors are left as is: the donor call-site swap is not pinned, and the\nintegration test counts protocol warnings as failures on purpose, for a\nclean scenario.\n\n## Related Issues\n\nFixes #1128.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T19:00:53Z",
-          "tree_id": "3f279585c8b48ee243a336771f4b272091ea23a9",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/985d1d63b54896e00691bfe8cd6de95b76c1f11e"
-        },
-        "date": 1797794201153,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39802,
-            "range": "± 257",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 22774,
-            "range": "± 155",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2786,
-            "range": "± 183",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3133,
             "range": "± 186",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "5d7ae70f2b0ac5986e7abd78827b385b30b4b684",
+          "message": "fix(sessions): an outage of about the disconnect timeout no longer ends the match for everybody (#1255) (#1277)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nPart of #1255. Before I could compare shorter timeouts, I measured\noutages, and found that an outage about as long as the disconnect\ntimeout often ended the match for **everybody**.\n\nWith three or more players, `ContinueWithout`, and an outage equal to\nthe timeout, 22 to 30% of the runs ended for all (timeouts of 0.7, 1 and\n2 s; 8% at 1.5 s).\n\n**Two causes**\n\n1. The cut-off player's timeouts fire a few milliseconds apart. After\nthe first one it still believed that it was in the majority, and asked\nfor the removal of a healthy player. If its network came back just then,\nthat request replaced the right one.\n2. A session that had halted still answered keepalives, so nobody timed\nit out and the others waited for its inputs forever.\n\n**Change**\n\n- A timeout waits while the majority depends on players that are silent\nas well. If they speak, the timeout counts. If they time out too, this\nsession is the one that is cut off. The wait is bounded, it asks silent\nplayers for a reply on every frame, and it never applies during a\nrunning removal.\n- A halted session repeats its goodbye, and the others remove it by the\nordinary vote. The votes and the certificate are unchanged.\n\n`docs/specs/coordinated-removal.md` has the reasoning (\"Who is cut off\",\n\"A halted player\").\n\n**Measured** (simulation, 1 s timeout, 90 runs for each of 3, 4 and 5\nplayers; \"stopped\" means that healthy players stopped too)\n\n| Trouble | Stopped before | Stopped now |\n| --- | ---: | ---: |\n| One player cut off | 38 of 270 | 0 |\n| One player hears nobody | 205 of 270 | 0 |\n| A second player also has a short outage | 37 of 270 | 0 |\n| Repeated short outages | 20 of 270 | 10 |\n| A crash, and a short outage of another player | 0 of 1,350 | 0 of\n1,350 |\n\n- Remaining players never disagreed with each other in the raw histories\nof the 66 runs of the new test. A removed player can have confirmed last\ninputs of its own that nobody received, as before.\n- 1,080 crash runs passed on the first version of this change. The\nlongest freeze after a crash is unchanged.\n\n**Other behaviour that changes**\n\n- **Two players:** if only one side timed out before the link returned,\nthe other used to wait forever. Now it hears the goodbye and plays on\nalone. That cannot split the match, because the halted side never plays\nagain.\n- **A liar that sends one player another last input:** that player halts\nand the others play on, if they are a majority with the coordinator.\nBefore, all halted.\n- **`halt_and_disconnect`** under `ContinueWithout`: the other players\nremove the caller and play on. Before, some of them halted too.\n\nA fresh reviewer tried to break the change twice and found two\nregressions and two gaps (a crash plus a short outage, a double loss\nwith 5 players, a player who had joined by hot-join, a network that\nreturns in one direction only). All are fixed, and their scenarios are\ntests now. Each rule was removed once to see a test fail.\n\nThe default timeout stays at 2 s. `docs/specs/protocol-review.md` has\nthe table for choosing another one.\n\n**Packed size:** 562,976 → 564,772 bytes (+1,796).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T02:19:51Z",
+          "tree_id": "5974eaf8856d3ac6885dab3a0283f8856c1bc882",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5d7ae70f2b0ac5986e7abd78827b385b30b4b684"
+        },
+        "date": 1798338984134,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40064,
+            "range": "± 342",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25957,
+            "range": "± 212",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3113,
+            "range": "± 414",
             "unit": "ns/iter"
           }
         ]
