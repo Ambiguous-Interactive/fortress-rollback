@@ -60,7 +60,7 @@ _ACTION_REFERENCE = re.compile(
 _INTERPRETER = r"(?:(?:ba|da|z|k)?sh|python3?|perl|ruby|node|eval|source|\.)"
 _DOWNLOADED_SCRIPT = re.compile(
     rf"""\b(?:curl|wget)\b(?:'[^']*'|"[^"]*"|[^;&'"\n])*\|&?\s*
-        (?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:/\S*/)?{_INTERPRETER}(?=[\s;)"']|$)
+        (?:sudo\s+(?:-\S+\s+)*)?(?:(?:/\S*/)?env\s+)?(?:/\S*/)?{_INTERPRETER}(?=[\s;)"']|$)
       | (?:^|[\s/;&|(]){_INTERPRETER}\s[^;&|\n]*?(?:<\(|\$\(|`)\s*(?:curl|wget)\b""",
     re.VERBOSE | re.MULTILINE,
 )
@@ -363,6 +363,7 @@ def test_nothing_runs_a_script_straight_from_a_download() -> None:
         "curl -sSf https://example.com/x.sh | sh",
         "curl -sSf 'https://example.com/x.sh?a&b' | sudo -E bash -s -- -y",
         "curl -sSf https://example.com/x.sh \\\n  | bash",
+        "curl -sSf https://example.com/x.sh | /usr/bin/env bash",
         "curl -sSf https://example.com/x.sh |\n  /usr/bin/python3 -",
         "wget -qO- https://example.com/x.sh | tee log | bash",
         'bash -c "$(curl -fsSL https://example.com/x.sh)"',

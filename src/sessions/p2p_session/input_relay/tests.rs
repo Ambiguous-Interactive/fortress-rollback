@@ -254,6 +254,20 @@ fn a_flood_does_not_use_up_the_answers_for_others() {
     assert!(sent(&mut session, other).contains(&relayed));
 }
 
+/// Before the author's first input there is no answer, and the request costs the asker nothing.
+#[test]
+fn only_answers_count_for_the_limit() {
+    let mut session = session(8);
+    let mut ask_for = |frame| {
+        let endpoint = session.endpoint_of_mut(ASKER).unwrap();
+        endpoint.request_input_for_tests(ask(frame));
+        session.answer_input_requests();
+        session.input_relay.limits.len()
+    };
+    assert_eq!(ask_for(Frame::NULL.as_i32()), 0);
+    assert_eq!(ask_for(0), 1);
+}
+
 #[test]
 fn a_session_that_does_not_run_answers_nobody() {
     for (state, waiting) in [(SessionState::Running, 0), (SessionState::Synchronizing, 1)] {

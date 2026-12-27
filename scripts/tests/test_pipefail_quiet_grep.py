@@ -3,7 +3,7 @@
 
 ``grep -q`` exits at the first match. If the writer is still writing, it dies of
 SIGPIPE, and ``pipefail`` turns the match into "no match" (#1254). GNU grep does
-the same without ``-q`` when its output is ``/dev/null``. Read a here-string
+the same with ``-m 1``, and without ``-q`` when its output is ``/dev/null``. Read a here-string
 instead: ``grep -q PATTERN <<<"$text"``.
 """
 
@@ -24,7 +24,8 @@ _PIPED_GREP = re.compile(
 )
 _QUOTED = re.compile(r"""'[^']*'|"[^"]*"|\\.""")
 _STOPS_EARLY = re.compile(
-    r"\s(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?=[\s)]|$)|(?<![0-9])1?>\s*/dev/null"
+    r"\s(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?=[\s)]|$)"
+    r"|\s(?:-[A-Za-z]*m|--max-count)[\s=]*[0-9]|(?<![0-9])1?>\s*/dev/null"
 )
 
 
@@ -113,6 +114,9 @@ def test_no_pipefail_script_pipes_into_a_quiet_grep() -> None:
         "cmd |\n  grep -Fxq foo; then",
         'check "cmd | grep -Eq \'x\'"',
         "cmd | rg -q foo",
+        "cmd | grep -m1 foo",
+        "cmd | grep -m 1 foo",
+        "cmd | grep --max-count=1 foo",
         'found="$(cmd | grep -q)"',
     ],
 )

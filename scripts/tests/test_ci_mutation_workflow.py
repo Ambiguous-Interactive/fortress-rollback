@@ -445,6 +445,12 @@ def test_every_skip_marker_is_the_one_that_works() -> None:
             count += 1
             if line.strip() != SKIP_MARKER:
                 wrong.append(f"{source.relative_to(REPO_ROOT)}:{number}: {line.strip()}")
+        # Without its marker, each item must be one that only loom or Kani compiles.
+        items = len(unskipped_items(text))
+        for marker in re.finditer(re.escape(SKIP_MARKER), text):
+            if len(unskipped_items(text[: marker.start()] + text[marker.end() :])) == items:
+                number = text.count("\n", 0, marker.start()) + 1
+                wrong.append(f"{source.relative_to(REPO_ROOT)}:{number}: on code of every build")
     assert count > 0
     assert not wrong, f"cargo-mutants ignores these; use {SKIP_MARKER}:\n" + "\n".join(wrong)
 

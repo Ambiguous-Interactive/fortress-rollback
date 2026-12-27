@@ -164,15 +164,15 @@ impl<T: Config> P2PSession<T> {
             let Some(&author) = author.handle_slice().first() else {
                 continue;
             };
-            let limits = &mut self.input_relay.limits;
-            let unused = Limit { paid_until: now };
-            let limit = limits.entry((peer, author)).or_insert(unused);
+            let limit = self.input_relay.limits.get(&(peer, author));
+            let mut limit = limit.copied().unwrap_or(Limit { paid_until: now });
             if !limit.allows(now, interval) {
                 continue;
             }
             let Some(answer) = self.relayed_input(peer, request) else {
                 continue;
             };
+            self.input_relay.limits.insert((peer, author), limit);
             if let Some(endpoint) = self.endpoint_of_mut(peer) {
                 endpoint.send_relayed_input(answer);
             }

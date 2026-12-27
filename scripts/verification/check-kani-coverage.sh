@@ -291,9 +291,12 @@ check_unwind_attributes() {
                 end_line=$total_lines
             fi
 
-            fn_name=$(sed -n "${line_num},${end_line}p" "$rs_file" \
-                | grep -m1 'fn ' \
-                | sed 's/.*fn \([a-zA-Z_][a-zA-Z0-9_]*\).*/\1/' || true)
+            fn_name=$(sed -n "${line_num},${end_line}{
+                /fn /{
+                    s/.*fn \\([a-zA-Z_][a-zA-Z0-9_]*\\).*/\\1/p
+                    q
+                }
+            }" "$rs_file")
 
             if [[ -z "$fn_name" ]]; then
                 continue
