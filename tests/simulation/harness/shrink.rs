@@ -233,6 +233,18 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
             lie.victim = remap_index(lie.victim, removed)?;
             Some(lie)
         }),
+        withhold: options.withhold.clone().and_then(|mut withhold| {
+            withhold.liar = remap_index(withhold.liar, removed)?;
+            withhold.bad_helper = withhold
+                .bad_helper
+                .and_then(|(helper, how)| Some((remap_index(helper, removed)?, how)));
+            withhold.victims = withhold
+                .victims
+                .iter()
+                .filter_map(|&victim| remap_index(victim, removed))
+                .collect();
+            (!withhold.victims.is_empty()).then_some(withhold)
+        }),
         ignored_history: options
             .ignored_history
             .and_then(|peer| remap_index(peer, removed)),
@@ -1318,6 +1330,14 @@ mod tests {
                 min_steps: 2,
                 max_steps: 5,
             }),
+            withhold: Some(super::super::WithholdOptions {
+                liar: 3,
+                victims: vec![1, 2],
+                from_step: 5,
+                until_step: 90,
+                what: super::super::Withheld::Inputs,
+                bad_helper: Some((0, super::super::BadHelper::Refuses)),
+            }),
             ignored_history: Some(3),
         };
         let (candidate, mapped) = remove_peer(&schedule, &options, 1).expect("can remove peer");
@@ -1344,6 +1364,10 @@ mod tests {
             })
         );
         assert_eq!(remap_options(&options, 0, 100).input_lie, None);
+        let withhold = mapped.withhold.expect("the liar and one victim remain");
+        assert_eq!((withhold.liar, withhold.victims), (2, vec![1]));
+        assert_eq!(withhold.bad_helper.map(|(helper, _)| helper), Some(0));
+        assert_eq!(remap_options(&options, 3, 100).withhold, None);
         assert_eq!(mapped.pending_output_probe_link, Some((2, 0)));
         assert_eq!(mapped.receipt_range_probe_target, Some(1));
         assert_eq!(

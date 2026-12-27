@@ -5,9 +5,9 @@
 
 use super::*;
 use crate::network::messages::{
-    ChecksumReport, ConnectionStatus, FloorReply, FloorRequest, Input, InputAck, Message,
-    MessageBody, MessageHeader, QualityReply, QualityReport, SessionConfigBlock, SlotClaim,
-    SyncReply, SyncRequest,
+    ChecksumReport, ConnectionStatus, FloorReply, FloorRequest, Input, InputAck, InputRequest,
+    Message, MessageBody, MessageHeader, QualityReply, QualityReport, RelayedInput,
+    SessionConfigBlock, SlotClaim, SyncReply, SyncRequest,
 };
 
 fn wire_prefix(conn_id: u32, variant: u8) -> Vec<u8> {
@@ -1170,6 +1170,25 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
         (any::<u32>(), pvec(any::<i32>().prop_map(Frame::new), 0..8))
             .prop_map(|(round_seq, floors)| {
                 MessageBody::FloorReply(FloorReply { round_seq, floors })
+            })
+            .boxed(),
+        (any::<u16>(), any::<i32>().prop_map(Frame::new))
+            .prop_map(|(player, frame)| MessageBody::InputRequest(InputRequest { player, frame }))
+            .boxed(),
+        (
+            any::<u16>(),
+            pvec(arb_connection_status(), 0..8),
+            any::<i32>().prop_map(Frame::new),
+            pvec(any::<u8>(), 0..64),
+        )
+            .prop_map(|(player, peer_connect_status, start_frame, bytes)| {
+                let input = Input {
+                    peer_connect_status,
+                    start_frame,
+                    bytes,
+                    ..Input::default()
+                };
+                MessageBody::RelayedInput(RelayedInput { player, input })
             })
             .boxed(),
         any::<u8>()

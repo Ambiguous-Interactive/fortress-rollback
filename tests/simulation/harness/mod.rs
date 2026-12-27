@@ -257,6 +257,42 @@ pub struct InputLieOptions {
     pub frame: Option<i32>,
 }
 
+/// One player keeps something from some of the others, on links that stay alive (#1256).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithholdOptions {
+    pub liar: usize,
+    pub victims: Vec<usize>,
+    pub from_step: u32,
+    /// Exclusive.
+    pub until_step: u32,
+    pub what: Withheld,
+    /// Somebody else who gives the victims no help either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bad_helper: Option<(usize, BadHelper)>,
+}
+
+/// What a bad helper does when a victim asks it for another player's inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BadHelper {
+    /// Changes every input in its answer.
+    Forges,
+    Refuses,
+}
+
+/// What the liar does to its messages to a victim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Withheld {
+    /// Drops every input packet, and with it the reports and most acks.
+    InputPackets,
+    /// Lets one input packet through in this many steps.
+    MostInputPackets(u32),
+    /// Repeats the inputs of the last honest packet, with true reports and acks.
+    Inputs,
+    /// Sends its own inputs, but freezes what it reports about the others.
+    Reports,
+}
+
 /// One [`FortressEvent::InputMismatch`] that a peer received.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputMismatchObservation {
@@ -461,6 +497,9 @@ pub struct RunOptions {
     /// reports a mismatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_lie: Option<InputLieOptions>,
+    /// Let one player withhold its inputs from others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withhold: Option<WithholdOptions>,
     /// Leave this peer's history out of the comparison. A peer that is cut off may confirm last
     /// inputs of its own that nobody else received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2088,6 +2127,170 @@ impl NonBlockingSocket<SocketAddr> for InputLieSocket {
             self.first_step.fetch_min(step, Ordering::Relaxed);
         }
         self.inner.send_to(&message, addr);
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+        self.inner.receive_all_messages()
+    }
+}
+
+struct WithholdSocket {
+    inner: SimSocket<Message>,
+    options: WithholdOptions,
+    /// This is the bad helper, not the liar.
+    is_helper: bool,
+    addrs: Vec<SocketAddr>,
+    current_step: Arc<AtomicU32>,
+    /// Each victim's start frame, flags and input bytes from its last honest packet.
+    kept: BTreeMap<SocketAddr, InputPacket>,
+}
+
+/// An encoded `Input`, split so that its inputs can be exchanged.
+#[derive(Clone)]
+struct InputPacket {
+    header: [u8; 9],
+    start_frame: [u8; 4],
+    ack_frame: [u8; 4],
+    flags: u8,
+    reports: Vec<u8>,
+    inputs: Vec<u8>,
+}
+
+impl InputPacket {
+    const INPUT: u8 = 2;
+    const RELAYED_INPUT: u8 = 24;
+
+    fn split(message: &Message) -> Option<Self> {
+        let bytes = fortress_rollback::codec::encode(message).expect("a message encodes");
+        (bytes[8] == Self::INPUT).then(|| Self::parse(&bytes))
+    }
+
+    fn parse(bytes: &[u8]) -> Self {
+        let flags = bytes[17];
+        let mut at = 18 + if flags & 2 != 0 { 4 } else { 0 } + if flags & 4 != 0 { 4 } else { 0 };
+        // Fewer than 128 players, so the count takes one byte.
+        let players = bytes[at];
+        at += 1;
+        for _ in 0..players {
+            at += if bytes[at] == 0x80 { 8 } else { 1 };
+        }
+        Self {
+            header: bytes[..9].try_into().expect("nine bytes"),
+            start_frame: bytes[9..13].try_into().expect("four bytes"),
+            ack_frame: bytes[13..17].try_into().expect("four bytes"),
+            flags,
+            reports: bytes[18..at].to_vec(),
+            inputs: bytes[at..].to_vec(),
+        }
+    }
+
+    fn join(&self) -> Message {
+        fortress_rollback::codec::decode_message(&self.bytes())
+            .expect("a valid message")
+            .0
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes = self.header.to_vec();
+        bytes.extend(self.start_frame);
+        bytes.extend(self.ack_frame);
+        bytes.push(self.flags);
+        bytes.extend(&self.reports);
+        bytes.extend(&self.inputs);
+        bytes
+    }
+}
+
+impl BadHelper {
+    /// `None` keeps the message back.
+    fn change(self, message: &Message) -> Option<Message> {
+        let bytes = fortress_rollback::codec::encode(message).expect("a message encodes");
+        match self {
+            _ if bytes[8] != InputPacket::RELAYED_INPUT => Some(message.clone()),
+            Self::Forges => Some(Self::forge_copy(bytes)),
+            Self::Refuses => None,
+        }
+    }
+
+    /// Changes every input of a relayed packet.
+    fn forge_copy(mut bytes: Vec<u8>) -> Message {
+        const PLAYER: std::ops::Range<usize> = 9..11;
+        let len = bytes.len();
+        // After the player, the packet is the same as one with inputs.
+        let player: Vec<u8> = bytes.drain(PLAYER).collect();
+        let mut packet = InputPacket::parse(&bytes);
+        // The length comes first, in one byte or two.
+        let first = if packet.inputs[0] < 0x80 { 1 } else { 2 };
+        for low_byte in packet.inputs[first..]
+            .iter_mut()
+            .step_by(StubInput::WIDTH_BYTES as usize)
+        {
+            *low_byte ^= 1;
+        }
+        let mut bytes = packet.bytes();
+        bytes.splice(PLAYER.start..PLAYER.start, player);
+        let (forged, _) = fortress_rollback::codec::decode_message(&bytes).expect("a valid copy");
+        assert_eq!(bytes.len(), len);
+        forged
+    }
+}
+
+impl NonBlockingSocket<SocketAddr> for WithholdSocket {
+    fn send_to(&mut self, message: &Message, addr: &SocketAddr) {
+        let to_victim = self
+            .options
+            .victims
+            .iter()
+            .any(|&it| self.addrs[it] == *addr);
+        if let Some((_, helper)) = self.options.bad_helper.filter(|_| self.is_helper) {
+            if !to_victim {
+                self.inner.send_to(message, addr);
+            } else if let Some(message) = helper.change(message) {
+                self.inner.send_to(&message, addr);
+            }
+            return;
+        }
+        let packet = InputPacket::split(message).filter(|_| to_victim);
+        let Some(mut packet) = packet else {
+            self.inner.send_to(message, addr);
+            return;
+        };
+        let step = self.current_step.load(Ordering::Relaxed);
+        let active = (self.options.from_step..self.options.until_step).contains(&step);
+        // The statuses count from the ack frame, or without one from the start frame.
+        let splits = !matches!(self.options.what, Withheld::Inputs | Withheld::Reports)
+            || packet.ack_frame != [0xFF; 4];
+        if !active || !splits {
+            if splits {
+                self.kept.insert(*addr, packet);
+            }
+            self.inner.send_to(message, addr);
+            return;
+        }
+        match self.options.what {
+            Withheld::Reports => {
+                let kept = self.kept.entry(*addr).or_insert_with(|| packet.clone());
+                if packet.flags & 6 == kept.flags & 6 {
+                    // The statuses count from the ack frame, so it stays the same too.
+                    packet.ack_frame = kept.ack_frame;
+                    packet.reports.clone_from(&kept.reports);
+                    self.inner.send_to(&packet.join(), addr);
+                }
+            },
+            Withheld::InputPackets => {},
+            Withheld::MostInputPackets(steps) => {
+                if step % steps == 0 {
+                    self.inner.send_to(message, addr);
+                }
+            },
+            Withheld::Inputs => {
+                let kept = self.kept.entry(*addr).or_insert_with(|| packet.clone());
+                packet.start_frame = kept.start_frame;
+                packet.flags = packet.flags & !1 | kept.flags & 1;
+                packet.inputs.clone_from(&kept.inputs);
+                self.inner.send_to(&packet.join(), addr);
+            },
+        }
     }
 
     fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
@@ -4036,34 +4239,48 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     .add_player(PlayerType::Spectator(spectator_addr), spectator_handle)
                     .expect("valid spectator registration");
             }
-            let session = if options
-                .hostile_gossip
-                .is_some_and(|hostile| hostile.liar == i)
-            {
-                let hostile = options.hostile_gossip.expect("checked above");
-                builder
-                    .start_p2p_session(HostileGossipSocket {
-                        inner: socket,
-                        options: hostile,
-                        observer_addr: addrs[hostile.observer],
-                        current_step: Arc::clone(&hostile_current_step),
-                        counters: Arc::clone(&hostile_counters),
-                    })
-                    .expect("session starts")
-            } else if let Some(lie) = options.input_lie.filter(|lie| lie.liar == i) {
-                builder
-                    .start_p2p_session(InputLieSocket {
-                        inner: socket,
-                        options: lie,
-                        victim_addr: addrs[lie.victim],
-                        input_len: I::WIDTH_BYTES as usize,
-                        current_step: Arc::clone(&hostile_current_step),
-                        first_step: Arc::clone(&input_lie_step),
-                    })
-                    .expect("session starts")
-            } else {
-                builder.start_p2p_session(socket).expect("session starts")
-            };
+            let session =
+                if options
+                    .hostile_gossip
+                    .is_some_and(|hostile| hostile.liar == i)
+                {
+                    let hostile = options.hostile_gossip.expect("checked above");
+                    builder
+                        .start_p2p_session(HostileGossipSocket {
+                            inner: socket,
+                            options: hostile,
+                            observer_addr: addrs[hostile.observer],
+                            current_step: Arc::clone(&hostile_current_step),
+                            counters: Arc::clone(&hostile_counters),
+                        })
+                        .expect("session starts")
+                } else if let Some(lie) = options.input_lie.filter(|lie| lie.liar == i) {
+                    builder
+                        .start_p2p_session(InputLieSocket {
+                            inner: socket,
+                            options: lie,
+                            victim_addr: addrs[lie.victim],
+                            input_len: I::WIDTH_BYTES as usize,
+                            current_step: Arc::clone(&hostile_current_step),
+                            first_step: Arc::clone(&input_lie_step),
+                        })
+                        .expect("session starts")
+                } else if let Some(withhold) = options.withhold.clone().filter(|it| {
+                    it.liar == i || it.bad_helper.is_some_and(|(helper, _)| helper == i)
+                }) {
+                    builder
+                        .start_p2p_session(WithholdSocket {
+                            inner: socket,
+                            is_helper: withhold.liar != i,
+                            options: withhold,
+                            addrs: addrs.clone(),
+                            current_step: Arc::clone(&hostile_current_step),
+                            kept: BTreeMap::new(),
+                        })
+                        .expect("session starts")
+                } else {
+                    builder.start_p2p_session(socket).expect("session starts")
+                };
 
             let mut game = SimGameStub::<I>::new();
             if let Some((peer, from)) = options.corrupt_state_from {

@@ -8,9 +8,10 @@ use crate::network::input_fingerprint::Claim;
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit,
     DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, FloorReply,
-    FloorRequest, Goodbye, Input, InputAck, JoinAborted, JoinCommitted, JoinRequest, Message,
-    MessageBody, MessageHeader, QualityReply, QualityReport, ReactivateSlot, ReactivateSlotAck,
-    SessionConfigBlock, SlotClaim, StateSnapshot, StateSnapshotAck, SyncReply, SyncRequest,
+    FloorRequest, Goodbye, Input, InputAck, InputRequest, JoinAborted, JoinCommitted, JoinRequest,
+    Message, MessageBody, MessageHeader, QualityReply, QualityReport, ReactivateSlot,
+    ReactivateSlotAck, RelayedInput, SessionConfigBlock, SlotClaim, StateSnapshot,
+    StateSnapshotAck, SyncReply, SyncRequest,
 };
 use crate::Frame;
 
@@ -126,6 +127,13 @@ const DROP_ABORT: &[u8] = &[
     0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12,
     0x11, 0x88, 0x77, 0x66, 0x55, 0x02, 0x00, 0x00, 0x00, 0xCC, 0xBB, 0xAA, 0x99, 0x02, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x09, 0x00, 0x05, 0x00, 0x09, 0x00,
+];
+const INPUT_REQUEST: &[u8] = &[
+    0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x17, 0x03, 0x00, 0x64, 0x00, 0x00, 0x00,
+];
+const RELAYED_INPUT: &[u8] = &[
+    0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x18, 0x03, 0x00, 0x64, 0x00, 0x00, 0x00, 0xFF,
+    0xFF, 0xFF, 0xFF, 0x01, 0x02, 0x20, 0x56, 0x04, 0xAA, 0xBB, 0xCC, 0xDD,
 ];
 
 fn operation() -> DropOperationId {
@@ -325,6 +333,32 @@ pub(super) fn fixtures() -> Vec<(&'static str, Message)> {
                 },
             ],
         }),
+        MessageBody::InputRequest(InputRequest {
+            player: 3,
+            frame: Frame::new(100),
+        }),
+        MessageBody::RelayedInput(RelayedInput {
+            player: 3,
+            input: Input {
+                peer_connect_status: vec![
+                    ConnectionStatus {
+                        disconnected: false,
+                        last_frame: Frame::new(100),
+                        epoch: 0,
+                    },
+                    ConnectionStatus {
+                        disconnected: true,
+                        last_frame: Frame::new(90),
+                        epoch: 0,
+                    },
+                ],
+                start_frame: Frame::new(100),
+                ack_frame: Frame::NULL,
+                blank_reference: true,
+                fingerprint: None,
+                bytes: vec![0xAA, 0xBB, 0xCC, 0xDD],
+            },
+        }),
     ];
     bodies
         .into_iter()
@@ -365,6 +399,8 @@ fn name(body: &MessageBody) -> &'static str {
         MessageBody::DropBackfill(_) => "DropBackfill",
         MessageBody::DropCommit(_) => "DropCommit",
         MessageBody::DropAbort(_) => "DropAbort",
+        MessageBody::InputRequest(_) => "InputRequest",
+        MessageBody::RelayedInput(_) => "RelayedInput",
     }
 }
 
@@ -393,6 +429,8 @@ pub(super) fn expected(body: &MessageBody) -> &'static [u8] {
         MessageBody::DropBackfill(_) => DROP_BACKFILL,
         MessageBody::DropCommit(_) => DROP_COMMIT,
         MessageBody::DropAbort(_) => DROP_ABORT,
+        MessageBody::InputRequest(_) => INPUT_REQUEST,
+        MessageBody::RelayedInput(_) => RELAYED_INPUT,
     }
 }
 

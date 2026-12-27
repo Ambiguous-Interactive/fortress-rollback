@@ -605,6 +605,8 @@ MessageBody =
     | KeepAlive
     | FloorRequest { round_seq: u32 }                    -- floor-round protocol (N>=4 double-failure-relay convergence)
     | FloorReply { round_seq: u32, floors: Vec<Frame> }  -- relay's per-slot pessimistic floors
+    | InputRequest { player: u16, frame: Frame }         -- tag 23: asks for inputs that `player` withholds
+    | RelayedInput { player: u16, input: Input }         -- tag 24: the copy, with `player`'s last reports
     -- Tags 10-16 are reserved in every build; their bodies are handled only with
     -- cfg(feature = "hot-join"):
     | JoinRequest { player_handle: usize }

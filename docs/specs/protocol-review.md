@@ -294,8 +294,10 @@ themselves, a liar could give each player a different key. #1261 tracks this.
 | Different inputs, three machines | Detected; the match goes on, with different states. **Open** until inputs are signed (#1261) |
 | Different inputs, then leaving | The survivors cut back to the last frame they agree on; one lying survivor can stop the match until the model shows otherwise |
 | A survivor invents last inputs of a player who left | **Open**, as today: the cut is the highest frame any voter claims |
-| Withholding inputs from one player only | **Open** (#1256): everyone stalls, and the victim looks guilty |
-| Reports that never advance | **Open:** everyone stalls at 16 frames instead of 8 |
+| Withholding inputs from one player only | The others [pass them on](#withheld-inputs) (#1256): one short freeze, and nobody is removed |
+| Withholding inputs from all, or from all but one of four or more machines | **Open:** everyone stalls. No other player can help |
+| Reports that never advance, for some players | The same, because the others pass on the true reports |
+| Reports that never advance, for all | **Open:** everyone stalls at 16 frames instead of 8 |
 | Values that never match | A warning only. If a repair is built that waits for them: **open** |
 | Slow or late packets on purpose | **Open:** the same as a bad link |
 | False claim that another player left | Unchanged: a removal needs a majority of votes |
@@ -305,9 +307,49 @@ themselves, a liar could give each player a different key. #1261 tracks this.
 | Two liars together | **Open** |
 
 So the design makes a single lie about inputs visible, and repairable if the model confirms the rule. But
-**one bad player can still stop a match**, most easily by withholding inputs or reports. No rule can remove the right player from a
-frozen report alone, because it does not show which end of the link is at fault. That needs a design of
-its own, for example passing inputs on through the other players, so that nobody can withhold them.
+**one bad player can still stop a match**, by withholding inputs or reports from everybody.
+
+### Withheld inputs
+
+A player can keep its inputs from one other player on a link that stays alive (#1256). Then nobody can
+confirm a frame and no timeout fires. The victim looks guilty, because its reports are the ones that
+stop. No rule can remove the right player: a frozen report does not show which end of the link is at
+fault. So nobody is blamed or removed. Instead, the others pass the inputs on:
+
+1. A player is late with something if its packets arrive, but for 100 ms longer than a round trip they
+   lack an input that others report, or a report about inputs that this session holds.
+2. The session then asks all other machines for a copy (`InputRequest`). They answer with the inputs and
+   with the last reports of that player (`RelayedInput`).
+3. With four or more machines, a copy counts only if two machines send the same one. So one liar can
+   never forge an input, whatever is lost or crashes.
+4. With three machines, only one other can answer. Its copy counts after 250 ms on top of the round trip.
+5. A copy about a removed player counts only if this session has agreed to the same removal. So copies
+   can complete a removal, but never cause one.
+6. For the next 10 seconds the session asks as soon as that player is silent for 50 ms.
+
+| Machines | One withholds from one | One forges copies | One crashes as well |
+| ---: | --- | --- | --- |
+| 2 | Nobody can help: as a player who sends nothing | - | - |
+| 3 | Goes on | Possible while an honest player is late: see below | As with 2 |
+| 4 | Goes on | Impossible | Goes on, as with 3 |
+| 5 or more | Goes on, also with several victims if two others have the inputs | Impossible | Goes on |
+
+**Three machines cannot have both.** If the author withholds its input, the victim sees a silent author
+and one copy. If the author is merely slow and the third player invents an input, it sees exactly the
+same. A rule must take the copy in both cases or in none. The match goes on, as decided for lies with
+three players. A forged copy then shows as different checksums. Only signed inputs solve it (#1261).
+
+The simulations hold back inputs, all input packets, all but one in 40, or only the reports, with 3 to 5
+players, 0 to 150 ms RTT and 0 to 5% loss, from the start or in the middle: 576 matches. Before, the match
+stopped for good. Now all go on, with a longest freeze of 0.67 s in play. At 60 ms and 1% loss:
+
+| Machines | Longest freeze | Traffic of all | Traffic to the victim |
+| ---: | ---: | ---: | ---: |
+| 3 | 0.43 s | +12 to 19% | -10 to +24% |
+| 4 | 0.32 s | +11 to 16% | +12 to 35% |
+| 5 | 0.34 s | +9 to 13% | +21 to 39% |
+
+Without a liar, a match at 1% loss sends no request at all.
 
 ## The other parts
 

@@ -398,6 +398,7 @@ where
     exposed_confirmed_high_water: AtomicI32,
     sometimes_state_seen: AtomicU8,
     coordinated_drop: CoordinatedDropState<T::Address>,
+    input_relay: input_relay::InputRelay,
     /// Boxed so the feature does not grow every session.
     #[cfg(feature = "trace-validation")]
     coordinated_drop_trace: Option<Box<CoordinatedDropTraceRecorder>>,
@@ -934,6 +935,7 @@ enum FrameDriveMode {
 
 mod coordinated_drop;
 mod coordinated_drop_transfer;
+mod input_relay;
 
 #[cfg(feature = "hot-join")]
 mod hot_join;
@@ -1185,6 +1187,7 @@ impl<T: Config> P2PSession<T> {
             exposed_confirmed_high_water: AtomicI32::new(Frame::NULL.as_i32()),
             sometimes_state_seen: AtomicU8::new(0),
             coordinated_drop: CoordinatedDropState::default(),
+            input_relay: input_relay::InputRelay::default(),
             #[cfg(feature = "trace-validation")]
             coordinated_drop_trace: None,
             coordinated_drop_donor_announcements: 0,
@@ -1736,10 +1739,13 @@ impl<T: Config> P2PSession<T> {
     /// Whether a live coordinated drop may change what [`Self::confirmed_frame`] folds, so a fold
     /// cached earlier in the poll must not be reused.
     fn coordinated_drop_may_change_confirmation(&self) -> bool {
+        self.coordinated_drop_is_running() || !self.coordinated_drop.committed.is_empty()
+    }
+
+    fn coordinated_drop_is_running(&self) -> bool {
         self.coordinated_drop.active.is_some()
             || !self.coordinated_drop.queued.is_empty()
             || !self.coordinated_drop.deferred_prepares.is_empty()
-            || !self.coordinated_drop.committed.is_empty()
     }
 
     /// Receives and sends network messages and processes the events they cause. Call it regularly,
@@ -1810,6 +1816,8 @@ impl<T: Config> P2PSession<T> {
         self.drive_floor_round();
 
         self.prepare_timeouts();
+        // Before the endpoint poll, which emits the inputs that this recovers.
+        self.drive_input_relay();
         self.pending_events.clear();
         let mut connect_status_nudge_sent = false;
         let mut staging_failed = false;

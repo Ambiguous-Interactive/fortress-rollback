@@ -398,6 +398,20 @@ fn message_body_kind_maps_every_variant() {
             }),
             MessageKind::DropAbort,
         ),
+        (
+            MessageBody::InputRequest(InputRequest {
+                player: 0,
+                frame: Frame::NULL,
+            }),
+            MessageKind::InputRequest,
+        ),
+        (
+            MessageBody::RelayedInput(RelayedInput {
+                player: 0,
+                input: Input::default(),
+            }),
+            MessageKind::RelayedInput,
+        ),
     ];
     for (body, expected) in cases {
         assert_eq!(body.kind(), *expected, "body.kind() for {body:?}");

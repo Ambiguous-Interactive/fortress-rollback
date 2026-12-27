@@ -10596,3 +10596,98 @@ impl<T: Config> UdpProtocol<T> {
         self.pending_output.len()
     }
 }
+
+// ==========================================
+// Copies of the peer's inputs (#1256)
+// ==========================================
+
+fn copy_of(player: u16, start_frame: i32) -> RelayedInput {
+    RelayedInput {
+        player,
+        input: Input {
+            start_frame: Frame::new(start_frame),
+            ..Input::default()
+        },
+    }
+}
+
+#[test]
+fn a_peer_can_leave_one_request_and_one_copy_for_each_player() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    for frame in 0..5 {
+        for player in 0..100 {
+            let frame = Frame::new(frame);
+            protocol.on_input_request(InputRequest { player, frame });
+            protocol.on_relayed_input(&copy_of(player, frame.as_i32()));
+        }
+    }
+    let requests: Vec<_> = protocol.take_input_requests().collect();
+    let newest = |player| InputRequest {
+        player,
+        frame: Frame::new(4),
+    };
+    assert_eq!(requests, [newest(0), newest(1), newest(2)]);
+    let copies: Vec<_> = protocol.take_relayed_inputs().collect();
+    assert_eq!(copies, [copy_of(0, 4), copy_of(1, 4), copy_of(2, 4)]);
+    assert_eq!(protocol.take_input_requests().count(), 0);
+    assert_eq!(protocol.take_relayed_inputs().count(), 0);
+}
+
+#[test]
+fn a_copy_of_the_wrong_size_is_refused() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    let width = protocol.input_frame_width();
+    assert!(!protocol.accept_relayed_input(Frame::new(0), &vec![0; width + 1]));
+    assert_eq!(protocol.next_input_frame(), None);
+    assert!(protocol.event_queue.is_empty());
+
+    assert!(protocol.accept_relayed_input(Frame::new(0), &vec![0; width]));
+    assert_eq!(protocol.next_input_frame(), Some(Frame::new(1)));
+    assert_eq!(protocol.first_input(), Some(Frame::new(0)));
+    assert_eq!(protocol.event_queue.len(), 1);
+    // It is not from the peer, so it does not show that the peer sends inputs.
+    assert_eq!(protocol.last_new_input(), None);
+}
+
+#[test]
+fn relayed_reports_only_rise_and_never_remove_a_player() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    let frame = |frame| Some(Frame::new(frame));
+    assert!(protocol.accept_relayed_reports(&[frame(5), None, frame(7)]));
+    assert!(!protocol.accept_relayed_reports(&[frame(5), None, frame(6)]));
+    let report = |protocol: &UdpProtocol<TestConfig>, player| {
+        let status = protocol.peer_connect_status(PlayerHandle::new(player));
+        (status.disconnected, status.last_frame.as_i32())
+    };
+    assert_eq!(report(&protocol, 0), (false, 5));
+    assert_eq!(report(&protocol, 1), (false, -1));
+    assert_eq!(report(&protocol, 2), (false, 7));
+
+    let agreed = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(6),
+        epoch: 0,
+    };
+    let removed = PlayerHandle::new(2);
+    assert!(protocol.accept_relayed_removal(removed, agreed));
+    assert!(!protocol.accept_relayed_removal(removed, agreed));
+    assert!(!protocol.accept_relayed_reports(&[None, None, frame(9)]));
+    assert_eq!(report(&protocol, 2), (true, 6));
+}
+
+#[test]
+fn a_relayed_ack_counts_only_for_an_input_that_was_sent() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    for frame in 3..6 {
+        protocol.pending_output.push_back(InputBytes {
+            frame: Frame::new(frame),
+            bytes: vec![0; 4],
+        });
+    }
+    for frame in [-1, 2, 6, i32::MAX] {
+        protocol.accept_relayed_ack(Frame::new(frame));
+        assert_eq!(protocol.pending_output.len(), 3, "frame {frame}");
+    }
+    protocol.accept_relayed_ack(Frame::new(4));
+    assert_eq!(protocol.pending_output.len(), 1);
+}
