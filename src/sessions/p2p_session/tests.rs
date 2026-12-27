@@ -3798,11 +3798,14 @@ fn an_open_join_of_another_host_is_kept_until_it_is_over() {
             .expect("num players")
             .add_player(PlayerType::Local, PlayerHandle::new(0))
             .expect("local player");
-        for (slot, addr) in (1..).zip([first_host, second_host, joiner]) {
+        for (slot, addr) in (1..).zip([first_host, second_host]) {
             builder = builder
                 .add_player(PlayerType::Remote(addr), PlayerHandle::new(slot))
                 .expect("remote player");
         }
+        builder = builder
+            .add_reserved_player(PlayerHandle::new(3), joiner)
+            .expect("reserved player");
         let mut session = builder.start_p2p_session(DummySocket).expect("session");
         if host_alive {
             let endpoint = session.player_reg.remotes.get_mut(&first_host);
@@ -3850,12 +3853,17 @@ fn an_open_join_of_another_host_is_kept_until_it_is_over() {
             frame: Frame::new(6),
         };
         session.handle_reactivate_directive(&second_host, &directive);
-        let kept = session
-            .hot_join
-            .pending_reactivation
-            .as_ref()
-            .is_some_and(|pending| pending.coordinator_addr == first_host);
-        assert_eq!(kept, !gives_way, "{case}");
+        let pending = session.hot_join.pending_reactivation.as_ref();
+        let expected = if gives_way {
+            (second_host, Frame::new(6))
+        } else {
+            (first_host, Frame::new(frame))
+        };
+        assert_eq!(
+            pending.map(|it| (it.coordinator_addr, it.frame)),
+            Some(expected),
+            "{case}"
+        );
     }
 }
 
