@@ -3958,16 +3958,13 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     for &peer in &schedule.config.spectator_hosts {
         spectator_host_enabled[peer] = true;
     }
-    let mut hot_join_host_enabled = vec![false; n];
-    for (_, event) in &schedule.events {
-        if let ScheduleEvent::HotJoin { slot } = event {
-            if let Some(host) = hot_join_host_for_slot(n, *slot) {
-                hot_join_host_enabled[host] = true;
-            }
-        }
-    }
-    #[cfg(not(feature = "hot-join"))]
-    let _ = &hot_join_host_enabled;
+    // Every peer can serve, as games build it: a server must also take part in the joins that
+    // another peer serves (#1250).
+    #[cfg(feature = "hot-join")]
+    let has_hot_join = schedule
+        .events
+        .iter()
+        .any(|(_, event)| matches!(event, ScheduleEvent::HotJoin { .. }));
 
     for (from, to, policy) in &schedule.initial_links {
         net.set_link(addrs[*from], addrs[*to], policy.clone());
@@ -4009,7 +4006,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                 builder = builder.with_disconnect_timeout(timeout);
             }
             #[cfg(feature = "hot-join")]
-            if hot_join_host_enabled[i] {
+            if has_hot_join {
                 builder = builder.with_hot_join(true);
             }
             if let Some(size) = schedule.config.event_queue_size {

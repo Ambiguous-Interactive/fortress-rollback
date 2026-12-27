@@ -496,7 +496,11 @@ impl<T: Config> P2PSession<T> {
             if reopened {
                 self.close_unheard_reopened_attempt(true);
             } else if let Some(pending) = self.hot_join.pending_reactivation.take() {
-                self.record_closed_npeer_attempt(pending.handle, pending.frame);
+                self.record_closed_npeer_attempt(
+                    pending.handle,
+                    pending.coordinator_addr,
+                    pending.frame,
+                );
             }
         }
     }

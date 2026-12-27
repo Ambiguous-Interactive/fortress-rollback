@@ -2456,7 +2456,7 @@ fn a_coordinators_higher_abort_drops_its_pre_reopen_pending_attempt() {
         session
             .hot_join
             .npeer_closed_attempt_frames
-            .get(&PlayerHandle::new(2)),
+            .get(&(PlayerHandle::new(2), coordinator)),
         Some(&Frame::new(10))
     );
     session.handle_reactivate_directive(&coordinator, &directive);
@@ -5116,7 +5116,7 @@ fn poll_hot_join_clears_the_fold_when_orchestration_state_exists() {
     session
         .hot_join
         .npeer_closed_attempt_frames
-        .insert(PlayerHandle::new(1), Frame::new(1));
+        .insert((PlayerHandle::new(1), test_addr(9502)), Frame::new(1));
 
     session.poll_hot_join();
 
@@ -5227,7 +5227,7 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
     assert_detected("closed attempt high-water", |hot_join| {
         hot_join
             .npeer_closed_attempt_frames
-            .insert(PlayerHandle::new(1), Frame::new(1));
+            .insert((PlayerHandle::new(1), addr), Frame::new(1));
     });
     let mut hot_join = HotJoinState::<TestConfig>::default();
     hot_join
@@ -31727,10 +31727,7 @@ mod npeer_mesh {
             "slot 2 stays reserved"
         );
         assert!(
-            !duo.b
-                .hot_join
-                .npeer_closed_attempt_frames
-                .contains_key(&PlayerHandle::new(2)),
+            duo.b.hot_join.npeer_closed_attempt_frames.is_empty(),
             "the fail-closed cancel records no closed-attempt high-water"
         );
 
@@ -31874,10 +31871,7 @@ mod npeer_mesh {
             "slot 2 stays reserved"
         );
         assert!(
-            !duo.b
-                .hot_join
-                .npeer_closed_attempt_frames
-                .contains_key(&PlayerHandle::new(2)),
+            duo.b.hot_join.npeer_closed_attempt_frames.is_empty(),
             "the fail-closed cancel records no closed-attempt high-water"
         );
 
@@ -33814,7 +33808,7 @@ mod npeer_mesh {
             duo.b
                 .hot_join
                 .npeer_closed_attempt_frames
-                .get(&PlayerHandle::new(2)),
+                .get(&(PlayerHandle::new(2), addr_a())),
             Some(&serve_f1),
             "the closed attempt is recorded"
         );
@@ -34096,27 +34090,35 @@ mod npeer_mesh {
             "a valid directive is accepted (the rejections above are non-vacuous)"
         );
 
-        // (h) A serving coordinator never takes directives: stage one on
-        // A for its own reserved slot — it must be rejected even though
-        // the slot IS frozen + disconnected there.
-        duo.a
-            .player_reg
-            .remotes
-            .get_mut(&addr_b())
-            .expect("A's B endpoint")
-            .set_received_reactivate_slot_for_test(ReactivateSlot {
-                handle: 2,
-                frame: sane_frame,
+        // (h) A session that can serve takes directives too, but not while it serves a join that
+        // goes first (#1250).
+        for serving in [true, false] {
+            duo.a.hot_join.npeer = serving.then(|| NPeerServe {
+                handle: PlayerHandle::new(2),
+                joiner_addr: addr_c(),
+                snapshot_frame: Frame::new(sane_frame.as_i32() - 1),
+                activation_frame: sane_frame,
+                snapshot: None,
+                joiner_acked: false,
+                survivors: std::collections::BTreeSet::new(),
+                pending_acks: std::collections::BTreeSet::new(),
+                polls_since_serve: 0,
             });
-        duo.a.poll_remote_clients();
-        assert!(
-            duo.a.hot_join.pending_reactivation.is_none(),
-            "a coordinator (accept_hot_join) rejects reopen directives"
-        );
-        assert!(
-            duo.a.sync_layer.player_is_frozen(PlayerHandle::new(2)),
-            "A's reserved slot is untouched"
-        );
+            let ignored = duo.a.metrics().hot_join_lifecycle_messages_ignored;
+            duo.a.handle_reactivate_directive(
+                &addr_b(),
+                &ReactivateSlot {
+                    handle: 2,
+                    frame: sane_frame,
+                },
+            );
+            assert_eq!(duo.a.hot_join.pending_reactivation.is_none(), serving);
+            assert_eq!(duo.a.hot_join.npeer.is_some(), serving);
+            assert_eq!(
+                duo.a.metrics().hot_join_lifecycle_messages_ignored - ignored,
+                u64::from(serving)
+            );
+        }
     }
 
     // ------------------------------------------------------------------
@@ -44486,14 +44488,8 @@ mod npeer_mesh {
         // structurally inside the window; this assert is what keeps
         // that anchoring honest if join timing ever shifts.)
         match variant.disruption {
-            Disruption::LossyWindow { from, to, kind, .. } => {
-                let drops = duo.bus.drop_count(from(), to(), kind);
-                assert!(
-                    drops >= 1,
-                    "[{context}] the lossy window genuinely intercepted \
-                         at least one {kind} (dropped: {drops})"
-                );
-            },
+            // Checked after the epilogue: A sends the joiner no inputs before the commit.
+            Disruption::LossyWindow { .. } => {},
             Disruption::AbortThenRetry => {
                 let drops = duo.bus.drop_count(addr_b(), addr_a(), "ReactivateSlotAck");
                 assert!(
@@ -44633,6 +44629,13 @@ mod npeer_mesh {
             duo.b.confirmed_frame(),
             c2.session.confirmed_frame()
         );
+
+        if let Disruption::LossyWindow { from, to, kind, .. } = variant.disruption {
+            assert!(
+                duo.bus.drop_count(from(), to(), kind) >= 1,
+                "[{context}] the window dropped no {kind}"
+            );
+        }
 
         // Repair settle (deliver everything in flight, then one more
         // advance each): a peer's saved state at the probe is final only
@@ -44833,7 +44836,7 @@ mod npeer_mesh {
                     from: addr_a,
                     to: addr_c,
                     kind: "Input",
-                    polls: 25,
+                    polls: 60,
                 },
             },
             BatteryVariant {
