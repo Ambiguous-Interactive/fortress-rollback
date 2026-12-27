@@ -39,4 +39,5 @@ mod simulation {
     pub mod sometimes_state;
     #[cfg(feature = "trace-validation")]
     pub mod trace_validation;
+    pub mod withheld_input;
 }

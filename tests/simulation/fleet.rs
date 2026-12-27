@@ -1328,12 +1328,13 @@ fn same_schedule_produces_identical_trace() {
 /// sync retry by sync requests alone (#1194) moved the two lossy seeds: they
 /// start sooner and confirm 13 to 18 more frames. Seed 7 never retried. The two
 /// windows (#1244) moved the same two seeds: they stall less. Smaller packets (#1248) moved
-/// all three through `max_encoded_input_bytes` alone, and so did the fingerprint (#1260).
+/// all three through `max_encoded_input_bytes` alone, and so did the fingerprint (#1260). Copies of
+/// late inputs (#1256) moved the second through the packet counts alone; no frame changed.
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
         (7, 0xadf8_c4f1_bb63_f002, [578, 579, 579]),
-        (0x5EED_CAFE, 0x7162_9d3c_8cfe_58c2, [541, 542, 543]),
+        (0x5EED_CAFE, 0xcec1_693f_fef6_c1f7, [541, 542, 543]),
         (41, 0x2ffe_1155_d40a_d9b6, [565, 566, 567]),
     ];
 

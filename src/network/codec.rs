@@ -52,8 +52,9 @@ use crate::network::messages::{
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit,
     DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, FloorReply,
-    FloorRequest, Goodbye, Input, InputAck, Message, MessageBody, MessageHeader, QualityReply,
-    QualityReport, SessionConfigBlock, SlotClaim, SyncReply, SyncRequest,
+    FloorRequest, Goodbye, Input, InputAck, InputRequest, Message, MessageBody, MessageHeader,
+    QualityReply, QualityReport, RelayedInput, SessionConfigBlock, SlotClaim, SyncReply,
+    SyncRequest,
 };
 use crate::Frame;
 
@@ -1967,6 +1968,14 @@ pub fn decode_message(bytes: &[u8]) -> CodecResult<(Message, usize)> {
                 targets,
             })
         },
+        23 => MessageBody::InputRequest(InputRequest {
+            player: read_u16(bytes, &mut cursor, "input_request.player")?,
+            frame: read_frame(bytes, &mut cursor, "input_request.frame", true)?,
+        }),
+        24 => MessageBody::RelayedInput(RelayedInput {
+            player: read_u16(bytes, &mut cursor, "relayed_input.player")?,
+            input: decode_input(bytes, &mut cursor)?,
+        }),
         other => {
             return Err(decode_message_error(format!(
                 "unknown message body variant {}",

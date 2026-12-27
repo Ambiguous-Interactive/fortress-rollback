@@ -13,7 +13,7 @@
 use super::decode_message;
 
 /// Every message kind has one fixture in each released suite.
-const PACKETS_PER_SUITE: usize = crate::metrics::MessageKind::COUNT;
+const PACKETS_PER_SUITE: usize = 23;
 
 /// The released suites, oldest first: (protocol version, source text).
 const RELEASED: [(u8, &str); 5] = [

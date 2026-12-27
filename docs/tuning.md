@@ -175,10 +175,10 @@ rollback work that a wider window exposes.
 | 2 / mobile | 8 | 1 | 0 | 4,954 | 4.32 | 951 |
 | 2 / mobile | 12 | 1 | 0 | 4,954 | 4.32 | 951 |
 | 2 / mobile | 16 | 1 | 0 | 4,954 | 4.32 | 951 |
-| 4 / severe | 8 | 1 | 672 | 18,948 | 14.19 | 728 |
-| 4 / severe | 12 | 1 | 292 | 22,909 | 16.34 | 811 |
-| 4 / severe | 16 | 1 | 167 | 27,643 | 18.13 | 848 |
-| 4 / severe | 24 | 1 | 139 | 41,747 | 22.58 | 849 |
+| 4 / severe | 8 | 1 | 645 | 19,150 | 14.23 | 733 |
+| 4 / severe | 12 | 1 | 295 | 23,296 | 16.50 | 810 |
+| 4 / severe | 16 | 1 | 165 | 28,327 | 18.46 | 847 |
+| 4 / severe | 24 | 1 | 138 | 41,447 | 22.44 | 849 |
 | 4 / severe | 8 | 3 | 274 | 16,079 | 13.82 | 828 |
 | 4 / lossless 200 ms RTT | 8 | 1 | 24 | 25,114 | 15.35 | 932 |
 | 4 / lossless 200 ms RTT | 4 | 1 | 1,908 | 6,486 | 7.33 | 469 |
@@ -198,9 +198,9 @@ came from a session-start decode gap (#1040), not from window headroom. On the s
 reduction; that row is a capacity boundary, not a default to raise blindly.
 
 `WaitRecommendation` does not substitute for window sizing under uniform high RTT. An application
-that obeys every recommendation (`AppModel::Obey`) still saw zero recommendations on the severe row
-and the same 672 advance stalls; at a 24-frame window six recommendations produced 43 obeyed
-frames and changed stalls only from 139 to 132. The symmetric `RTT/2` frame-age estimate removes most
+that obeys every recommendation (`AppModel::Obey`) saw one recommendation on the severe row, for 3
+frames, and no fewer advance stalls; at a 24-frame window six recommendations produced 47 obeyed
+frames and changed stalls only from 138 to 131. The symmetric `RTT/2` frame-age estimate removes most
 of the transport offset from the *frame-advantage* signal, so the advisory stays near zero even
 while confirmation is a one-way trip behind. Continue polling and draining while obeying it, but
 size the prediction window from the measured path.

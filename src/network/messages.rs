@@ -349,6 +349,24 @@ impl std::fmt::Debug for BytesDebug<'_> {
     }
 }
 
+/// Asks for a copy of the inputs of `player`'s machine, because that machine does not deliver them
+/// (#1256).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct InputRequest {
+    pub player: u16,
+    /// The first missing frame, or [`Frame::NULL`] if no input has arrived yet.
+    pub frame: Frame,
+}
+
+/// The answer to an [`InputRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RelayedInput {
+    pub player: u16,
+    /// The statuses are the last ones that `player`'s machine reported to the sender, and the bytes
+    /// are its inputs, not compressed. The other fields have no meaning.
+    pub input: Input,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct InputAck {
     pub ack_frame: Frame,
@@ -934,6 +952,8 @@ pub(crate) enum MessageBody {
     DropBackfill(DropBackfill),
     DropCommit(DropCommit),
     DropAbort(DropAbort),
+    InputRequest(InputRequest),
+    RelayedInput(RelayedInput),
 }
 
 /// A message that [`NonBlockingSocket`] sends and receives. When implementing [`NonBlockingSocket`],
@@ -978,6 +998,8 @@ impl Serialize for MessageBody {
             Self::DropBackfill(body) => tagged(serializer, 20, body),
             Self::DropCommit(body) => tagged(serializer, 21, body),
             Self::DropAbort(body) => tagged(serializer, 22, body),
+            Self::InputRequest(body) => tagged(serializer, 23, body),
+            Self::RelayedInput(body) => tagged(serializer, 24, body),
         }
     }
 }
@@ -1086,6 +1108,8 @@ impl MessageBody {
                     + LEN_PREFIX
                     + abort.targets.len() * 4 // DropTarget
             },
+            Self::InputRequest(_) => 2 + FRAME, // player: u16, frame
+            Self::RelayedInput(relayed) => 2 + relayed.input.encoded_len(), // player: u16
         };
 
         TAG + payload
@@ -1121,6 +1145,8 @@ impl MessageBody {
             Self::DropBackfill(_) => MessageKind::DropBackfill,
             Self::DropCommit(_) => MessageKind::DropCommit,
             Self::DropAbort(_) => MessageKind::DropAbort,
+            Self::InputRequest(_) => MessageKind::InputRequest,
+            Self::RelayedInput(_) => MessageKind::RelayedInput,
         }
     }
 }

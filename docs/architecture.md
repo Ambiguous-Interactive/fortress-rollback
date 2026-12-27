@@ -784,6 +784,8 @@ graph TD
     CHECKSUM["ChecksumReport<br/>(Desync detection)"]
     FLOORREQ["FloorRequest<br/>(N&ge;4 relay floor round)"]
     FLOORREP["FloorReply<br/>(Per-slot pessimistic floors)"]
+    INREQ["InputRequest<br/>(Ask for withheld inputs)"]
+    RELAYED["RelayedInput<br/>(A third player's inputs)"]
     KEEPALIVE["KeepAlive<br/>(Idle connection upkeep)"]
     GOODBYE["Goodbye<br/>(Best-effort disconnect)"]
 
@@ -800,6 +802,8 @@ graph TD
     BODY --> CHECKSUM
     BODY --> FLOORREQ
     BODY --> FLOORREP
+    BODY --> INREQ
+    BODY --> RELAYED
     BODY --> KEEPALIVE
     BODY --> GOODBYE
 ```

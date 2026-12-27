@@ -31,9 +31,9 @@ use crate::network::compression::{decode_with_max_len_from, try_encode_with_scra
 use crate::network::input_fingerprint::{Claim, InputFingerprint};
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropBackfill, DropCommit, DropPrepare, DropReport,
-    DropReportStage, FloorReply, FloorRequest, Goodbye, Input, InputAck, Message, MessageBody,
-    MessageHeader, QualityReply, QualityReport, SessionConfigBlock, SlotClaim, SyncReply,
-    SyncRequest,
+    DropReportStage, FloorReply, FloorRequest, Goodbye, Input, InputAck, InputRequest, Message,
+    MessageBody, MessageHeader, QualityReply, QualityReport, RelayedInput, SessionConfigBlock,
+    SlotClaim, SyncReply, SyncRequest,
 };
 #[cfg(feature = "hot-join")]
 use crate::network::messages::{
@@ -375,6 +375,12 @@ where
     event_queue: VecDeque<Event<T>>,
     /// Bounded running-state mailbox drained by session-level D14 orchestration.
     received_drop_messages: VecDeque<DropControlMessage>,
+    /// The newest request and answer for each player (#1256).
+    input_requests: Vec<InputRequest>,
+    first_input: Option<Frame>,
+    last_new_input: Option<Instant>,
+    last_new_report: Option<Instant>,
+    relayed_inputs: Vec<RelayedInput>,
     /// Limits the full-mailbox diagnostic to one per drain.
     drop_mailbox_warning_sent: bool,
     /// Opt-in bounded runtime-refinement trace. Absent from normal builds.
@@ -1039,6 +1045,11 @@ impl<T: Config> UdpProtocol<T> {
             send_queue: VecDeque::new(),
             event_queue: VecDeque::new(),
             received_drop_messages: VecDeque::new(),
+            input_requests: Vec::new(),
+            first_input: None,
+            last_new_input: None,
+            last_new_report: None,
+            relayed_inputs: Vec::new(),
             drop_mailbox_warning_sent: false,
             #[cfg(feature = "trace-validation")]
             handshake_trace: None,
@@ -1515,7 +1526,6 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Overwrites the cached view of `handle`, keeping [`Self::peer_disconnected_count`]
     /// and the disconnect latch in step. Ignores out-of-range handles.
-    #[cfg(any(test, feature = "hot-join"))]
     fn store_peer_connect_status(&mut self, handle: PlayerHandle, status: ConnectionStatus) {
         if let Some(slot) = self.peer_connect_status.get_mut(handle.as_usize()) {
             match (slot.disconnected, status.disconnected) {
@@ -1911,6 +1921,8 @@ impl<T: Config> UdpProtocol<T> {
             MessageBody::DropAbort(body) => {
                 self.on_drop_control_message(DropControlMessage::Abort(body.clone()));
             },
+            MessageBody::InputRequest(body) => self.on_input_request(*body),
+            MessageBody::RelayedInput(body) => self.on_relayed_input(body),
             #[cfg(feature = "hot-join")]
             MessageBody::JoinRequest(body) => self.on_join_request(body),
             #[cfg(feature = "hot-join")]
@@ -2188,6 +2200,7 @@ impl<T: Config> UdpProtocol<T> {
         let floors = &self.reactivation_floor;
         let mut has_disconnect = self.peer_connect_status_has_disconnect;
         let mut newly_disconnected = 0_usize;
+        let mut new_report = false;
         for (slot, (local, remote)) in self
             .peer_connect_status
             .iter_mut()
@@ -2224,12 +2237,16 @@ impl<T: Config> UdpProtocol<T> {
                 }
                 local.disconnected = true;
             } else {
+                new_report |= remote.last_frame > local.last_frame;
                 local.last_frame = std::cmp::max(local.last_frame, remote.last_frame);
             }
             has_disconnect |= local.disconnected;
         }
         self.peer_connect_status_has_disconnect = has_disconnect;
         self.peer_disconnected_count += newly_disconnected;
+        if new_report {
+            self.last_new_report = Some(self.now());
+        }
     }
 
     /// Makes every `Event::Input` carry the packet's connect-status snapshot, which the
@@ -2475,10 +2492,12 @@ impl<T: Config> UdpProtocol<T> {
             let new_frames = staged_frames.len();
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
+                self.last_new_input = Some(self.running_last_input_recv);
                 let peer_connect_status = self
                     .input_connect_status_snapshots
                     .then(|| self.packet_connect_status_snapshot(&body.peer_connect_status));
                 for staged in staged_frames {
+                    self.first_input.get_or_insert(staged.input_data.frame);
                     self.recv_inputs
                         .insert(staged.input_data.frame, staged.input_data);
 
@@ -2525,6 +2544,162 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
+    fn on_input_request(&mut self, body: InputRequest) {
+        let known = |request: &&mut InputRequest| request.player == body.player;
+        if let Some(request) = self.input_requests.iter_mut().find(known) {
+            *request = body;
+        } else if self.input_requests.len() < self.num_players {
+            self.input_requests.push(body);
+        }
+    }
+
+    fn on_relayed_input(&mut self, body: &RelayedInput) {
+        let known = |relayed: &&mut RelayedInput| relayed.player == body.player;
+        if let Some(relayed) = self.relayed_inputs.iter_mut().find(known) {
+            relayed.clone_from(body);
+        } else if self.relayed_inputs.len() < self.num_players {
+            self.relayed_inputs.push(body.clone());
+        }
+    }
+
+    pub(crate) fn take_input_requests(&mut self) -> std::vec::Drain<'_, InputRequest> {
+        self.input_requests.drain(..)
+    }
+
+    pub(crate) fn take_relayed_inputs(&mut self) -> std::vec::Drain<'_, RelayedInput> {
+        self.relayed_inputs.drain(..)
+    }
+
+    pub(crate) fn send_input_request(&mut self, request: InputRequest) {
+        self.queue_message(MessageBody::InputRequest(request));
+    }
+
+    pub(crate) fn send_relayed_input(&mut self, relayed: RelayedInput) {
+        self.queue_message(MessageBody::RelayedInput(relayed));
+    }
+
+    pub(crate) fn round_trip_time(&self) -> Duration {
+        Duration::from_millis(u64::try_from(self.round_trip_time).unwrap_or(u64::MAX))
+    }
+
+    /// When the peer itself last sent an input that was new here.
+    pub(crate) fn last_new_input(&self) -> Option<Instant> {
+        self.last_new_input
+    }
+
+    /// The same for a report about anybody's inputs.
+    pub(crate) fn last_new_report(&self) -> Option<Instant> {
+        self.last_new_report
+    }
+
+    pub(crate) fn last_heard(&self) -> Instant {
+        self.last_recv_time
+    }
+
+    /// The bytes of one frame of the peer's inputs.
+    pub(crate) fn input_frame_width(&self) -> usize {
+        self.recv_blank_reference.len()
+    }
+
+    /// The first frame of the peer's input stream. Its input delay decides it.
+    pub(crate) fn first_input(&self) -> Option<Frame> {
+        self.first_input
+    }
+
+    /// The first frame that the peer still owes, or `None` if its stream may start anywhere.
+    pub(crate) fn next_input_frame(&self) -> Option<Frame> {
+        let last = self.last_recv_frame();
+        #[cfg(feature = "hot-join")]
+        if last.is_null() {
+            return self.first_input_frame;
+        }
+        (!last.is_null()).then(|| last.saturating_next())
+    }
+
+    /// Accepts the peer's next input as if the peer had sent it.
+    pub(crate) fn accept_relayed_input(&mut self, frame: Frame, bytes: &[u8]) -> bool {
+        #[cfg(feature = "hot-join")]
+        if self.defer_input_processing {
+            return false;
+        }
+        // The last possible frame is its own next frame.
+        let is_next = self.next_input_frame().is_none_or(|next| next == frame);
+        if !frame.is_valid() || !is_next || frame <= self.last_recv_frame() {
+            return false;
+        }
+        let input = InputBytes {
+            frame,
+            bytes: bytes.to_vec(),
+        };
+        let players = match input.try_to_player_inputs_exact::<T>(self.handles.len()) {
+            Ok(players) => players,
+            Err(error) => {
+                log_input_decode_error(error);
+                return false;
+            },
+        };
+        self.first_input.get_or_insert(frame);
+        self.recv_inputs.insert(frame, input);
+        for (input, &player) in players.into_iter().zip(self.handles.iter()) {
+            self.event_queue.push_back(Event::Input {
+                input,
+                player,
+                peer_connect_status: None,
+            });
+        }
+        self.input_ack_owed = true;
+        self.prune_recv_inputs();
+        true
+    }
+
+    /// Accepts what the peer reported to others. Returns whether any of it is new. A report only
+    /// ever rises while the slot is connected, so an old one cannot do harm.
+    pub(crate) fn accept_relayed_reports(&mut self, reports: &[Option<Frame>]) -> bool {
+        let mut new = false;
+        for (status, report) in self.peer_connect_status.iter_mut().zip(reports) {
+            if let Some(frame) = report.filter(|&it| !status.disconnected && it > status.last_frame)
+            {
+                status.last_frame = frame;
+                new = true;
+            }
+        }
+        new
+    }
+
+    /// The peer told others that it `agreed` to remove `player`.
+    pub(crate) fn accept_relayed_removal(
+        &mut self,
+        player: PlayerHandle,
+        agreed: ConnectionStatus,
+    ) -> bool {
+        let new = !self.peer_connect_status(player).disconnected;
+        if new {
+            self.store_peer_connect_status(player, agreed);
+        }
+        new
+    }
+
+    /// The peer told others that it holds this session's inputs up to `frame`. The `unsure` newest
+    /// ones stay for a resend, because what cannot be sent again would stop the match.
+    pub(crate) fn accept_relayed_ack(&mut self, frame: Frame, unsure: usize) {
+        let limit = self.protocol_config.pending_output_limit;
+        let unsure = unsure.min(limit.saturating_sub(limit / 4));
+        if self
+            .pending_output
+            .front()
+            .is_some_and(|input| input.frame <= frame)
+            && self
+                .pending_output
+                .back()
+                .is_some_and(|input| input.frame >= frame)
+        {
+            let sure = self.pending_output.iter().rev().nth(unsure);
+            if let Some(sure) = sure.map(|input| input.frame) {
+                self.apply_ack_frame(frame.min(sure));
+            }
+        }
+    }
+
     fn on_input_ack(&mut self, body: InputAck) {
         self.apply_ack_frame(body.ack_frame);
     }
@@ -2563,7 +2738,7 @@ impl<T: Config> UdpProtocol<T> {
     /// Spacing between [`FloorRequest`]s (#979): three quarters of a frame, so an
     /// application polling once per frame issues a round on every poll despite timing
     /// jitter, and at least [`MIN_FLOOR_REQUEST_INTERVAL`] whatever the `fps`.
-    fn floor_request_interval(&self) -> Duration {
+    pub(crate) fn floor_request_interval(&self) -> Duration {
         (self.frame_interval().saturating_mul(3) / 4).max(MIN_FLOOR_REQUEST_INTERVAL)
     }
 

@@ -19,6 +19,7 @@ pub mod components;
 pub mod oracle;
 pub mod schedule;
 pub mod shrink;
+mod withhold;
 
 pub use components::{
     classify_component_scope, classify_component_scope_with_tail, ComponentOutcome,
@@ -57,6 +58,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use withhold::WithholdSocket;
 
 /// Input contract used by the deterministic simulation harness.
 ///
@@ -255,6 +257,46 @@ pub struct InputLieOptions {
     pub victim: usize,
     /// The frame whose input differs. `None` sends the true inputs, each with a false fingerprint.
     pub frame: Option<i32>,
+}
+
+/// One player keeps something from some of the others, on links that stay alive (#1256).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithholdOptions {
+    pub liar: usize,
+    pub victims: Vec<usize>,
+    pub from_step: u32,
+    /// Exclusive.
+    pub until_step: u32,
+    pub what: Withheld,
+    /// Somebody else who gives the victims no help either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bad_helper: Option<(usize, BadHelper)>,
+}
+
+/// What a bad helper does when a victim asks it for another player's inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BadHelper {
+    /// Changes every input in its answer.
+    Forges,
+    Refuses,
+}
+
+/// What the liar does to its messages to a victim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Withheld {
+    /// Drops every input packet, and with it the reports and most acks.
+    InputPackets,
+    /// Lets one input packet through in this many steps.
+    MostInputPackets(u32),
+    /// Drops every message, except one that is no input packet in this many steps.
+    AllButOneStepIn(u32),
+    /// Repeats the inputs of the last honest packet, with true reports and acks.
+    Inputs,
+    /// Sends its own inputs, but freezes what it reports about the others.
+    Reports,
+    /// Never reports that a player was removed.
+    Removals,
 }
 
 /// One [`FortressEvent::InputMismatch`] that a peer received.
@@ -461,6 +503,9 @@ pub struct RunOptions {
     /// reports a mismatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_lie: Option<InputLieOptions>,
+    /// Let one player withhold its inputs from others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withhold: Option<WithholdOptions>,
     /// Leave this peer's history out of the comparison. A peer that is cut off may confirm last
     /// inputs of its own that nobody else received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4036,34 +4081,47 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     .add_player(PlayerType::Spectator(spectator_addr), spectator_handle)
                     .expect("valid spectator registration");
             }
-            let session = if options
-                .hostile_gossip
-                .is_some_and(|hostile| hostile.liar == i)
-            {
-                let hostile = options.hostile_gossip.expect("checked above");
-                builder
-                    .start_p2p_session(HostileGossipSocket {
-                        inner: socket,
-                        options: hostile,
-                        observer_addr: addrs[hostile.observer],
-                        current_step: Arc::clone(&hostile_current_step),
-                        counters: Arc::clone(&hostile_counters),
-                    })
-                    .expect("session starts")
-            } else if let Some(lie) = options.input_lie.filter(|lie| lie.liar == i) {
-                builder
-                    .start_p2p_session(InputLieSocket {
-                        inner: socket,
-                        options: lie,
-                        victim_addr: addrs[lie.victim],
-                        input_len: I::WIDTH_BYTES as usize,
-                        current_step: Arc::clone(&hostile_current_step),
-                        first_step: Arc::clone(&input_lie_step),
-                    })
-                    .expect("session starts")
-            } else {
-                builder.start_p2p_session(socket).expect("session starts")
-            };
+            let session =
+                if options
+                    .hostile_gossip
+                    .is_some_and(|hostile| hostile.liar == i)
+                {
+                    let hostile = options.hostile_gossip.expect("checked above");
+                    builder
+                        .start_p2p_session(HostileGossipSocket {
+                            inner: socket,
+                            options: hostile,
+                            observer_addr: addrs[hostile.observer],
+                            current_step: Arc::clone(&hostile_current_step),
+                            counters: Arc::clone(&hostile_counters),
+                        })
+                        .expect("session starts")
+                } else if let Some(lie) = options.input_lie.filter(|lie| lie.liar == i) {
+                    builder
+                        .start_p2p_session(InputLieSocket {
+                            inner: socket,
+                            options: lie,
+                            victim_addr: addrs[lie.victim],
+                            input_len: I::WIDTH_BYTES as usize,
+                            current_step: Arc::clone(&hostile_current_step),
+                            first_step: Arc::clone(&input_lie_step),
+                        })
+                        .expect("session starts")
+                } else if let Some(withhold) = options.withhold.clone().filter(|it| {
+                    it.liar == i || it.bad_helper.is_some_and(|(helper, _)| helper == i)
+                }) {
+                    builder
+                        .start_p2p_session(WithholdSocket::new(
+                            socket,
+                            withhold,
+                            i,
+                            addrs.clone(),
+                            Arc::clone(&hostile_current_step),
+                        ))
+                        .expect("session starts")
+                } else {
+                    builder.start_p2p_session(socket).expect("session starts")
+                };
 
             let mut game = SimGameStub::<I>::new();
             if let Some((peer, from)) = options.corrupt_state_from {

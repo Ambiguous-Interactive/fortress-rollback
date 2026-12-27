@@ -893,12 +893,16 @@ pub enum MessageKind {
     DropCommit,
     /// A coordinated graceful-drop abort notification.
     DropAbort,
+    /// Asks another player for inputs that their author does not deliver.
+    InputRequest,
+    /// A copy of a third player's inputs, answering an [`InputRequest`](Self::InputRequest).
+    RelayedInput,
 }
 
 impl MessageKind {
     /// The number of message categories.
     ///
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 25;
 
     /// Every category, in declaration (wire-discriminant) order. Its length is
     /// [`Self::COUNT`].
@@ -926,6 +930,8 @@ impl MessageKind {
         Self::DropBackfill,
         Self::DropCommit,
         Self::DropAbort,
+        Self::InputRequest,
+        Self::RelayedInput,
     ];
 
     /// A stable snake_case label for this category, suitable for logging or as a
@@ -956,6 +962,8 @@ impl MessageKind {
             Self::DropBackfill => "drop_backfill",
             Self::DropCommit => "drop_commit",
             Self::DropAbort => "drop_abort",
+            Self::InputRequest => "input_request",
+            Self::RelayedInput => "relayed_input",
         }
     }
 
@@ -986,6 +994,8 @@ impl MessageKind {
             Self::DropBackfill => 20,
             Self::DropCommit => 21,
             Self::DropAbort => 22,
+            Self::InputRequest => 23,
+            Self::RelayedInput => 24,
         }
     }
 }

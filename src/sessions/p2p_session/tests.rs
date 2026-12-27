@@ -28836,6 +28836,8 @@ mod npeer_mesh {
             MessageBody::DropBackfill(_) => "DropBackfill",
             MessageBody::DropCommit(_) => "DropCommit",
             MessageBody::DropAbort(_) => "DropAbort",
+            MessageBody::InputRequest(_) => "InputRequest",
+            MessageBody::RelayedInput(_) => "RelayedInput",
         }
     }
 
