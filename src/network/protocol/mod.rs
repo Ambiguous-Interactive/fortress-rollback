@@ -2622,7 +2622,9 @@ impl<T: Config> UdpProtocol<T> {
         if self.defer_input_processing {
             return false;
         }
-        if !frame.is_valid() || self.next_input_frame().is_some_and(|next| next != frame) {
+        // The last possible frame is its own next frame.
+        let is_next = self.next_input_frame().is_none_or(|next| next == frame);
+        if !frame.is_valid() || !is_next || frame <= self.last_recv_frame() {
             return false;
         }
         let input = InputBytes {

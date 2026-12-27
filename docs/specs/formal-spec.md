@@ -631,6 +631,10 @@ attempt aborts, and a batch of the discarded stream can still arrive first.
 Every stream on a link carries the sender's own inputs, so such a batch decodes
 to true values (#1074).
 
+The input inside a `RelayedInput` differs: its `bytes` are the plain inputs of consecutive frames from
+`start_frame` on, each frame with all players of the author's machine, and neither compressed nor a
+delta chain (#1256).
+
 `Input.fingerprint` is on player links between two of three or more machines (#1260). For a link
 between machines A and B with the key `K = secret_A + secret_B (mod 2^128)`, `sum` is the sum modulo
 2^32 of `SipHash-2-4(K, frame ‖ player ‖ input)` over every player `p` of the other machines that is

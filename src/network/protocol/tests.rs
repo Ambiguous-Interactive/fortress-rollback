@@ -10649,6 +10649,12 @@ fn a_copy_of_the_wrong_size_is_refused() {
     assert_eq!(protocol.first_input(), Some(Frame::new(0)));
     assert!(!protocol.accept_relayed_input(Frame::new(0), &vec![0; width]));
     assert_eq!(protocol.event_queue.len(), 1);
+    // Accepting the last frame twice would never end.
+    let mut at_the_end = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    let last = Frame::new(i32::MAX);
+    assert!(at_the_end.accept_relayed_input(last, &vec![0; width]));
+    assert!(!at_the_end.accept_relayed_input(last, &vec![0; width]));
+
     // It is not from the peer, so it does not show that the peer sends inputs.
     assert_eq!(protocol.last_new_input(), None);
 }

@@ -168,6 +168,8 @@ impl<T: Config> P2PSession<T> {
                     crate::network::codec::encode_append(&held.input, &mut input.bytes).is_ok()
                 })
             });
+            // One frame always goes. If it is above the limit, the built-in sockets drop it, but others
+            // may carry it. The players of one machine need more than 3 KB per frame for that.
             if !complete || (before > 0 && input.bytes.len() > MAX_BYTES) {
                 input.bytes.truncate(before);
                 break;
