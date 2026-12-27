@@ -602,25 +602,19 @@ fn trouble_run(row: FeelRow, seed: u64, trouble: Trouble) {
             "{context}: removed {order:?}"
         );
     }
+    // The last player may halt, and it may have confirmed last inputs of its own that nobody else
+    // received. Nothing else may go wrong.
     for failure in &report.verdict.failures {
-        // The last player may halt. The others must still be running at the end.
-        if let OracleFailure::EndProgress { peer, .. } | OracleFailure::SessionError { peer, .. } =
-            failure
-        {
-            assert_eq!(*peer, last, "{context}: {failure:?}");
-        }
-        // The removed player may have confirmed last inputs of its own that nobody else received.
-        if let OracleFailure::ConfirmedInputDivergence {
-            peer, first_author, ..
-        }
-        | OracleFailure::StateDivergence {
-            peer, first_author, ..
-        } = failure
-        {
-            assert!(
-                *peer == last || *first_author == last,
-                "{context}: {failure:?}"
-            );
-        }
+        let allowed = match failure {
+            OracleFailure::EndProgress { peer, .. } => *peer == last,
+            OracleFailure::ConfirmedInputDivergence {
+                peer, first_author, ..
+            }
+            | OracleFailure::StateDivergence {
+                peer, first_author, ..
+            } => *peer == last || *first_author == last,
+            _ => false,
+        };
+        assert!(allowed, "{context}: {failure:?}");
     }
 }
