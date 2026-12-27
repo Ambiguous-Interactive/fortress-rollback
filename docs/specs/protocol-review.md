@@ -322,10 +322,11 @@ fault. So nobody is blamed or removed. Instead, the others pass the inputs on:
 2. The session then asks all other machines for a copy (`InputRequest`). They answer with the inputs and
    with the last reports of that player (`RelayedInput`). After about a second of requests that
    brought nothing new, it asks only every 200 ms. That holds until a copy helps, or until 10 seconds
-   pass without a request. In the first second after the author falls silent, it always asks at full
-   speed, so a liar cannot make the others slow first. Each machine answers another one as often as an
-   honest one asks: once per 12.5 ms and author at 60 frames per second, and 8 times at once after a
-   pause (#1284). Before, a game that polls 1,000 times per second could be made to answer each time.
+   pass without a request. While the author has been silent for 100 ms to
+   1 second, it asks at full speed, so a liar gains little by making the others slow first. Each
+   machine answers another one up to twice as often as an honest one asks: once per 6.25 ms and author
+   at 60 frames per second, and 8 times at once after a pause (#1284). Before, a game that polls 1,000
+   times per second could be made to answer each time.
 3. With four or more machines, a copy counts only if two machines send the same one. So one liar can
    never forge an input, whatever is lost or crashes.
 4. With three machines, only one other can answer. Its copy counts after 250 ms on top of the round trip.

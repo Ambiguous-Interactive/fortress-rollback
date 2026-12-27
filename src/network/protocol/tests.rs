@@ -10633,6 +10633,12 @@ impl<T: Config> UdpProtocol<T> {
         self.on_input_request(request);
     }
 
+    /// When the peer last sent a new input, and a new report.
+    pub(crate) fn seed_last_news_for_tests(&mut self, input: Instant, report: Instant) {
+        self.last_new_input = Some(input);
+        self.last_new_report = Some(report);
+    }
+
     /// The messages that wait to be sent.
     pub(crate) fn queued_kinds_for_tests(&self) -> Vec<crate::MessageKind> {
         self.send_queue.iter().map(Message::kind).collect()

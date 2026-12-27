@@ -155,8 +155,9 @@ impl<T: Config> P2PSession<T> {
             let Some(author) = self.endpoint_of_mut(player) else {
                 continue;
             };
-            // As often as an honest player asks. The game may poll far more often than that.
-            let interval = author.floor_request_interval();
+            // Twice as often as an honest player asks, because its game may expect more frames per
+            // second. A game may poll far more often than that.
+            let interval = author.floor_request_interval() / 2;
             let Some(&author) = author.handle_slice().first() else {
                 continue;
             };

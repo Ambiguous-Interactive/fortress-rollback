@@ -132,13 +132,17 @@ fn an_honest_asker_never_meets_the_limit() {
 /// The loop in the user guide polls about once per millisecond, and each poll can hold a request.
 #[test]
 fn a_flood_of_requests_gets_one_answer_per_interval() {
-    let interval = Duration::from_micros(12_500);
+    let interval = Duration::from_micros(6_250);
     let start = Instant::now();
     let mut limit = Limit { paid_until: start };
     let answers = (0..10_000)
         .filter(|&millis| limit.allows(start + Duration::from_millis(millis), interval))
         .count();
-    assert_eq!(answers, 800 + ANSWERS_AT_ONCE as usize - 1);
+    assert_eq!(answers, 1600 + ANSWERS_AT_ONCE as usize - 1);
+    // A long pause saves up no more than that.
+    let later = start + Duration::from_secs(600);
+    let answers = (0..100).filter(|_| limit.allows(later, interval)).count();
+    assert_eq!(answers, ANSWERS_AT_ONCE as usize);
 }
 
 /// 32 bytes, so that [`MAX_BYTES`] is a whole number of frames that the input queue can hold.
@@ -383,4 +387,46 @@ fn with_four_machines_one_copy_of_a_report_is_not_enough() {
     assert_eq!(reported(&mut missing), Frame::NULL);
     missing.offers.insert(PlayerHandle::new(3), copy);
     assert_eq!(reported(&mut missing), Frame::new(40));
+}
+
+/// Many requests have brought nothing, so the session asks slowly. But not in the first second after
+/// the author stopped its inputs or its reports.
+#[test]
+fn a_player_asks_at_full_speed_when_the_author_has_just_fallen_silent() {
+    let asks = |late_inputs: bool, late_reports: bool, input_ago: u64, report_ago: u64| {
+        let mut session = session(8);
+        for _ in 0..60 {
+            session.sync_layer.advance_frame();
+        }
+        let now = Instant::now();
+        let ago = |millis| now.checked_sub(Duration::from_millis(millis)).unwrap();
+        let endpoint = session.endpoint_of_mut(AUTHOR).unwrap();
+        endpoint.seed_last_news_for_tests(ago(input_ago), ago(report_ago));
+        if !late_reports {
+            for player in 0..4 {
+                let status = ConnectionStatus {
+                    last_frame: Frame::new(60),
+                    ..ConnectionStatus::default()
+                };
+                endpoint.set_peer_connect_status_for_tests(PlayerHandle::new(player), status);
+            }
+        }
+        let late = |is_late: bool| Late(is_late.then(|| (ago(5000), Frame::new(60))));
+        let mut missing = Missing {
+            inputs: late(late_inputs),
+            reports: late(late_reports),
+            asked_at: Some(ago(50)),
+            useless_requests: 1000,
+            ..Missing::default()
+        };
+        session.recover_from(AUTHOR, &mut missing, now).unwrap();
+        missing.asked_at == Some(now)
+    };
+    assert!(asks(true, false, 200, 200));
+    assert!(asks(true, false, 200, 0));
+    assert!(!asks(true, false, 0, 200), "its inputs still arrive");
+    assert!(!asks(true, false, 1500, 200), "silent for long");
+    assert!(asks(false, true, 0, 200));
+    assert!(!asks(false, true, 200, 0), "its reports still arrive");
+    assert!(!asks(false, true, 200, 1500), "silent for long");
 }
