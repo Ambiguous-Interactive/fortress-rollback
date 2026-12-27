@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798340215596,
+  "lastUpdate": 1798343638371,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "184dc4d3043eb1268e8b8a62653425fbb45dd708",
-          "message": "chore(crate): ship inline test and proof modules out of the crates.io archive (#593) (#1152)\n\n## Description\n\n**Goal (#593 item 2, crate size):** the crates.io archive already leaves\nout `tests.rs`, `*_tests.rs` and `kani_*.rs` files (#871). But 58 inline\n`#[cfg(test)]`/`#[cfg(kani)]` modules still sat inside packaged sources,\nmaking up 651,692 of the 3,441,342 shipped `.rs` bytes. This PR moves\neach one into the child file its name already selects (`src/rle.rs` `mod\ntests { .. }` → `src/rle/tests.rs`). Module paths, attributes and\ncontents are unchanged.\n\n| `cargo package` (75 files both) | uncompressed | `.crate` bytes |\n| --- | --- | --- |\n| `main` 74219413 | 3.4 MiB | 812,699 |\n| this PR | 2.7 MiB | 697,373 (**−14.2%**) |\n\nTwo problems with the same root cause (test code leaving its inline\n`#[cfg(test)]` wrapper) are fixed here as well:\n\n1. **Orphaned proptest seeds (pre-existing).** proptest finds regression\nseeds by the test's `file!()`: `src/<rel>.rs` reads\n`proptest-regressions/<rel>.txt`. Two committed seed files stopped\nmatching when earlier moves relocated their tests, so proptest never\nreplayed them. `input_queue.txt` names `src/input_queue.rs`, which no\nlonger exists, and `network/codec.txt` names `codec.rs`, which runs no\nproptest. They now live where proptest reads them, `rle.txt`/`rng.txt`\nfollow their property tests, and a new Script Tests guard fails whenever\na seed file maps to a missing or proptest-free source.\n2. **Scanners read gated child files as production.**\n`check-unbounded-alloc.py` and `violation_sites.py` excluded only inline\n`#[cfg(test)]` spans. A file behind `#[cfg(test)] mod tests;` has no cfg\nof its own, so the alloc hook demanded `// alloc-bound:` markers in test\ncode (19 after this move). The violation-site inventory also recorded\ntest-only call locations, so coverage of a test line could count a\nproduction site as exercised; one such location already existed on\n`main`. Both now share one resolver,\n`violation_sites.is_test_only_module_file`. It skips a file only when\nevery column-0 `mod name;` declaration in its parent carries a cfg that\n**requires** test, kani or loom; children of such a file are skipped\ntoo. `cfg(not(test))`, `cfg(any(test, ..))`, `cfg_attr(test, ..)`,\n`#[path]` declarations, string literals and inline-module declarations\nnever skip a file.\n3. **Kani cost advisory went blind.** `check-kani-violation-cost.sh`\nscanned only files containing `kani::proof`, which are now only proof\nfiles. It now also scans the file declaring each proof module. That\nrestores `main`'s 8 findings, plus 19 that earlier moves had already\nhidden in `input_queue/mod.rs` and `protocol/mod.rs`.\n\nNo CHANGELOG entry: consumers compile identical code, and policy\nexcludes internal refactoring. **For the operator:** #871 recorded its\ndownload-size drop under `### Changed`; doing that here would raise the\nnext release's floor from patch to minor. Say if you want the line\nanyway.\n\n## Type of Change\n\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\")\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — n/a: Kani proofs moved verbatim; `--cfg kani` expansion is\nidentical.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also no-feature `-D warnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly — n/a\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\ndeliberately not (see above)\n- [ ] I have updated relevant examples in the `examples/` directory —\nn/a\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Evidence that the move changes no behavior:**\n\n- `-Zunpretty=expanded` (nightly-2026-08-26) of the lib test target with\ndefault features and with `tokio,json,hot-join,sync-send`, and of `--cfg\nkani`: whitespace-free token streams are **identical** once the embedded\nlocations (`file!()`/`line!()`/`column!()` in `prop_assert!`, violation\nmacros and `#[test]` descriptors) are normalized. The Kani expansion is\nidentical even without normalizing.\n- `cargo nextest list --workspace --all-targets`: identical before/after\nfor both feature sets.\n- `cargo tfull`: 4,158 passed, 78 skipped. `cargo test --doc --features\ntokio,json,hot-join,sync-send`: 171 passed. rustdoc `-D warnings\n--document-private-items`: clean.\n- Public API census: unchanged (2,983 symbols). Kani coverage: 143\nproofs registered. `violation_sites.py --check`: 334 sites unchanged.\n- `python3 -m pytest -q scripts/tests`: 3,638 passed, 2 skipped.\n`agent-preflight.py --full --auto-fix`: all 33 checks pass. `cargo\npackage` (with verify) builds from the 75 shipped files. `cargo mutants\n--list`: identical 6,518 mutants before and after (none in moved files;\n23 pre-existing hot-join fixture mutants filed as #1151).\n\n**Red → green:**\n\n- `test_proptest_regressions.py` on an `origin/main` worktree fails for\nexactly `input_queue.txt` and `network/codec.txt` (2 failed, 4 passed);\n6 pass here. `strace` of the lib test binary shows both repaired files\nopened (fd 3, 4).\n- New `test_check_unbounded_alloc.py` cases against the old hook: 6\nfail, plus the 2 real-tree checks once the files move; 96 pass with the\nfix.\n- New `test_violation_sites.py` cases against the old scanner: 6 fail;\nall pass with the fix. Locations in test files: 1 on `main` → 0.\n\n- Review round (fresh-context reviewer + CodeRabbit): each added case\nfails against the commit before its fix. That is 7 strict-gate cases\nagainst ae4d3377, 4 `#[path]` cases against f9534ed2, and 4 cost-scan\ncases against the old script; the old proptest substring check accepts\nall 3 non-invocations in the new table.\n- Rounds 3–4 (operator sign-off in the PR comments): CodeRabbit's\nre-check found the literal-span fix incomplete (58a8f64d also fixes the\npre-existing `_attribute_ranges`). The OpenAI review found a `mod lib;`\nchild edge (38909e37), a nested `lib.rs` treated as a parent (cfff8b38,\nMajor) and a weak Display assertion (84e0123d; a hand mutant passes the\nold check). Each new case fails against the commit before its fix.\n- Final head: `pytest -q scripts/tests` 3,675 passed, 2 skipped; `cargo\ntf` 3,265 passed; `agent-preflight.py --full --auto-fix` passes; both\nclippy profiles clean; model-impact none; census 2,983.\n\n**Tests added/modified:** `scripts/tests/test_proptest_regressions.py`\n(new), `scripts/tests/test_check_kani_violation_cost.py` (new),\n`scripts/tests/test_check_unbounded_alloc.py`,\n`scripts/tests/test_violation_sites.py`.\n\n## Risks and rollback\n\n- Risk: a later inline test module named outside the allowlist\n(`test_support`) still ships. One remains (954 bytes in\n`compression.rs`).\n- Risk: the shared resolver trusts rustfmt's column-0 placement of\nfile-level `mod` items; an unusual layout falls back to scanning (a\nfalse positive, never a hidden production file).\n- Residual: the proptest guard proves that a seed file's source runs *a*\nproptest, not the one that wrote the seed.\n- Rollback: revert the three commits; nothing outside `src/` test\nmodules, `proptest-regressions/` and `scripts/` changes.\n\n## Related Issues\n\nRelates to #593 (item 2; approval: the operator's session prompt targets\ncrate size). Claim:\nhttps://github.com/Ambiguous-Interactive/fortress-rollback/issues/593#issuecomment-7894707765\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T22:40:44Z",
-          "tree_id": "750887e465b97abe11288b9f285e9f5747e7509a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/184dc4d3043eb1268e8b8a62653425fbb45dd708"
-        },
-        "date": 1797807252305,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39540,
-            "range": "± 127",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23141,
-            "range": "± 344",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2781,
-            "range": "± 192",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2800,
             "range": "± 188",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d4fab3b388157129916e29ed3776468b75b43ca7",
+          "message": "test: catch the 8 mutants that #1276 and #1277 left (#1250, #1255) (#1280)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nThe mutation lane is red on main since #1276: it left 3 mutants that no\ntest caught, and #1277 left 5. This PR closes all 8.\n\n- **#1250, 3 mutants:** a new test covers which join of another host is\nkept and which one gives way. The third mutant changed nothing, because\ntwo hosts never have the same slot; the comparison is written so that it\ncannot occur.\n- **#1255, 5 mutants:** new tests for the exact limits of the outage\nrules, and for when a silence is reported.\n\nI applied each of the 7 mutants that change something by hand, and each\nmade a new or extended test fail. The behaviour of the library does not\nchange.\n\n**Packed size:** 553,904 → 553,903 bytes.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T03:39:33Z",
+          "tree_id": "8d7a0396fc9bb1542bc1d99d9e2bb0c6018bfa3a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d4fab3b388157129916e29ed3776468b75b43ca7"
+        },
+        "date": 1798343635850,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 53731,
+            "range": "± 958",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25099,
+            "range": "± 201",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2774,
+            "range": "± 165",
             "unit": "ns/iter"
           }
         ]
