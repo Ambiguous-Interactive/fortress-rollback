@@ -863,26 +863,6 @@ impl<T: Config> InputQueue<T> {
         self.frozen = true;
     }
 
-    /// Unfreezes this queue, re-enabling [`Self::add_input`].
-    ///
-    /// This is the counterpart to [`Self::freeze`]. It is used when a slot that
-    /// was gracefully dropped (and therefore frozen, repeating its last
-    /// confirmed input forever) is reactivated by a hot-joining peer: the slot
-    /// must stop auto-confirming the frozen value and resume accepting that
-    /// peer's real inputs.
-    ///
-    /// Unfreezing alone does **not** reposition the queue. Because the queue's
-    /// `last_added_frame` is still whatever it was when the slot froze, the very
-    /// next [`Self::add_input`] would have to be the immediately sequential
-    /// frame. Callers reactivating a slot at a non-zero activation frame should
-    /// therefore follow this with `Self::reset_to_frame`, which both unfreezes
-    /// and repositions the queue to accept inputs from the activation frame
-    /// onward.
-    #[cfg(feature = "hot-join")]
-    pub fn unfreeze(&mut self) {
-        self.frozen = false;
-    }
-
     /// Repositions the queue so that its **next accepted input is for game frame
     /// `frame`**, exactly as if the queue had just finished confirming every
     /// frame before `frame`.

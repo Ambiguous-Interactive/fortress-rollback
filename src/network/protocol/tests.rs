@@ -5042,6 +5042,29 @@ fn disconnected_shutdown_waits_until_strictly_after_delay() {
     );
 }
 
+/// Every bit of the seed counts, and no secret is zero, which would turn the comparison off.
+#[test]
+fn each_seed_gives_its_own_fingerprint_secret() {
+    let secrets: std::collections::BTreeSet<u128> = [0, 1, 2, 3, 1 << 63, u64::MAX]
+        .map(|seed| {
+            let protocol = create_protocol_with_config(
+                vec![PlayerHandle::new(0)],
+                2,
+                1,
+                8,
+                SyncConfig::default(),
+                ProtocolConfig {
+                    protocol_rng_seed: Some(seed),
+                    ..ProtocolConfig::default()
+                },
+            );
+            protocol.new_fingerprint_secret()
+        })
+        .into();
+    assert_eq!(secrets.len(), 6);
+    assert!(!secrets.contains(&0));
+}
+
 /// #1255: a held timeout waits, but not forever.
 #[test]
 fn a_held_silence_timeout_waits_for_a_bounded_time() {

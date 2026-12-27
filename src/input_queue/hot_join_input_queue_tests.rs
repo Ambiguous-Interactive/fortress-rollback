@@ -28,9 +28,9 @@ fn test_queue(player_index: usize) -> InputQueue<TestConfig> {
     InputQueue::<TestConfig>::new(player_index).expect("Failed to create test queue")
 }
 
-/// Test 1: `unfreeze` re-enables `add_input`.
+/// Test 1: a frozen queue ignores inputs until it is reset.
 #[test]
-fn unfreeze_reenables_add_input() {
+fn a_frozen_queue_accepts_inputs_again_after_a_reset() {
     let mut queue = test_queue(0);
 
     // Add a couple of inputs so the queue has real state.
@@ -54,10 +54,10 @@ fn unfreeze_reenables_add_input() {
     );
     assert_eq!(queue.last_added_frame, Frame::new(1));
 
-    queue.unfreeze();
+    queue.reset_to_frame(Frame::new(2));
     assert!(!queue.is_frozen());
 
-    // After unfreeze, the next sequential input (frame 2) is accepted.
+    // After the reset, the next sequential input (frame 2) is accepted.
     assert_eq!(
         queue.add_input(PlayerInput::new(Frame::new(2), TestInput { inp: 3 })),
         Frame::new(2)

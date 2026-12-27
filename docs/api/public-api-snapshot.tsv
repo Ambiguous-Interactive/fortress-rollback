@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1723
-# textual-paths=1719
+# symbols=1722
+# textual-paths=1718
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -1039,7 +1039,6 @@ fortress_rollback::__internal::InputQueue::new	function	no-default+all-features	
 fortress_rollback::__internal::InputQueue::queue_length	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/input_queue/mod.rs
 fortress_rollback::__internal::InputQueue::reset_prediction	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/input_queue/query.rs
 fortress_rollback::__internal::InputQueue::set_frame_delay	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/input_queue/query.rs
-fortress_rollback::__internal::InputQueue::unfreeze	function	all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/input_queue/mod.rs
 fortress_rollback::__internal::InputQueue::with_queue_length	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/input_queue/mod.rs
 fortress_rollback::__internal::MAX_COORDINATED_DROP_TRACE_EVENTS	constant	all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/sessions/coordinated_drop_trace.rs
 fortress_rollback::__internal::MAX_DELTA_DECODED_FRAMES	constant	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/compression.rs

@@ -69,7 +69,6 @@ site_id	kind	message_json
 34e358acbe46d817	NetworkProtocol	"\"Ignoring N-peer hot-join ack for frame {} (serving frame {}) on slot {}\""
 3509fd1a3a8f0d9a	InputQueue	"\"Frame sequencing broken after gap fill: input_frame={}, prev_frame={}\""
 3575da5bdb5ca203	NetworkProtocol	"\"Received input with invalid start frame {}\""
-35a86186965d8e0e	InternalError	"\"Failed to create SyncTestSession: {}. Falling back to an empty internal session.\""
 36808c42c780186a	NetworkProtocol	"\"coordinated graceful drop {:?} failed closed: {:?}; phase={:?}, cut={:?}, digest={:?}, report_count={}, ready_count={}, committed_count={}, pending_commit={:?}\""
 36e46fd3bf9eb893	InternalError	"\"N-peer slot {} has no connection status entry at the pre-reopen restore\""
 37f0feb4c76fd11e	NetworkProtocol	"\"Failed to allocate default {}: {}. Socket will be unable to receive until memory is available.\""
