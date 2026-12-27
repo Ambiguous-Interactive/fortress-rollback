@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798401024088,
+  "lastUpdate": 1798403279806,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c576a22f2a4c0d5c0c88a478c129f2b488ef23d2",
-          "message": "refactor(api): remove duplicate builder methods and string error variants (#1163) (#1165)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Leave one public way to do each thing (#1163). The operator\napproved all of these removals on 2026-12-23, without a deprecation\nperiod.\n\n- `start_spectator_session` and `start_spectator_session_multi` return\n`Result` with the exact startup error. The `try_` names and the `Option`\nforms are gone.\n- Removed `with_max_frames_behind` and `with_catchup_speed` (use\n`with_spectator_config`) and `with_sparse_saving_mode` (use\n`with_save_mode`).\n- Removed the string-based `FortressError::{InvalidRequest,\nInvalidFrame, SerializationError, InternalError, SocketError}`. No\nlibrary code in 0.16.0 built them. The `Structured` variants keep their\nnames.\n- `SessionBuilder`'s `Debug` output no longer prints two spectator\nsettings twice.\n\nThe public API snapshot goes from 2,983 to 2,935 symbols.\n`docs/migration.md` has a table with the replacement for every removed\nitem.\n\n**Behaviour.** The start methods keep the bodies of the old `try_`\nmethods. Nothing changes at run time except the `Debug` output.\n\n**Risk.** Callers must update. **Rollback.** Revert; nothing has been\nreleased with it.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Eight tests deleted: seven in `builder/tests.rs` and one in\n`tests/sessions/spectator.rs`. They covered only a removed setter, the\nold `Debug` fields, or an error mapped to `None`; the matching\nexact-error tests remain.\n- Large and zero catch-up values are now tested through\n`with_spectator_config`.\n- Other spectator tests check `Ok`/`Err` instead of `Some`/`None`.\n\n**Manual testing performed:**\n\n- First commit: `cargo tfull` 4,152 passed; doctests 171 passed;\nprivate-items rustdoc with `-D warnings`; API census.\n- Final commit (docs, comments and example text only after that):\nclippy, nextest with `tokio,json,hot-join` 4,137 passed, full agent\npreflight.\n- An independent review found no code defects; its documentation\nfindings are fixed here.\n\n## Related Issues\n\nCloses #1163\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-23T20:03:22Z",
-          "tree_id": "ddc2389bcd7d0fd083481ecad146d7f72fd32964",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/c576a22f2a4c0d5c0c88a478c129f2b488ef23d2"
-        },
-        "date": 1798057098859,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 29876,
-            "range": "± 630",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 17055,
-            "range": "± 1217",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 630,
-            "range": "± 64",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 740,
-            "range": "± 43",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5505,
-            "range": "± 229",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5095,
             "range": "± 295",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bb17f427d2401895da22c17d3b33d7e6966cfc67",
+          "message": "feat(sessions): pace the game smoothly instead of freezing it (#1247) (#1295)\n\n## Description\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1247. When one player runs ahead, `WaitRecommendation` asks the\ngame to skip 3 or more frames at once. That is a visible freeze of 50 ms\nor more. And a lead below 3 frames is never corrected, so the player\nahead does most of the rollback work.\n\n**New:** `P2PSession::paced_frame_time(frame_time)` returns the time\nthat the next frame should take. It is up to 5% longer while this player\nruns ahead of the middle of the others, and never shorter. The event\nstays, so nothing changes for a game that does not use the new method.\n\n**Measured** in the simulation, 60 frames per second, 30 ms one way:\n\n| Match | Pacing | Longest freeze (frames) | Rollbacks/min |\nRe-simulated frames/s, most and fewest |\n| --- | --- | ---: | ---: | ---: |\n| 2 players, 60 and 59.94 Hz | event | 3 | 200 | 12.1 and 3.1 |\n| | paced | 1 | 252 | 7.6 and 6.9 |\n| 2 players, 60 and 59 Hz | event | 3 | 165 | 14.9 and 1.4 |\n| | paced | 1 | 216 | 11.1 and 3.2 |\n| 3 players, 20 ms one way round and 50 ms the other | event | 3 | 475 |\n17.8 and 15.9 |\n| | paced | 1 | 497 | 16.9 and 16.5 |\n| 4 players, clocks up to 0.2% apart | event | 3 | 573 | 28.5 and 10.5 |\n| | paced | 1 | 693 | 21.9 and 17.2 |\n\nHow often it happens with the event: 1.5 waits per minute at a clock\ndifference of 0.1%, 30 per minute at 1.7%. All 13 cases are in\n`docs/tuning.md`.\n\n**The price:** up to 40% more rollbacks in total, because no player runs\nso far behind any more that it never has to predict. The busiest player\nhas less work in every row. With 8 players and one that is 5% too slow,\nthe event does better; the docs say so.\n\n**Packed crate:** 552,225 bytes before, 553,359 after.\n\n**Review:** a fresh reviewer found that the first version made three or\nmore players slow down for each other for good (63 waits per minute).\nThe pace now follows the middle of the leads, and a test holds that.\nThey also found a rounding error and several wrong sentences in the\ndocs, all fixed.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: with the largest lead instead of the middle,\n`players_do_not_slow_down_for_each_other_for_good` fails with 63 waits\nper minute\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `tests/simulation/pacing.rs`: paced games never freeze for more than\none frame and share the rollbacks, equal players do not wait for each\nother, and the full table (ignored; the command is in the docs).\n- Unit tests for the pace, its limits, the middle of the leads and the\nrounding.\n\n**Manual testing performed:**\n\n- The table in the docs is the output of the committed code.\n\n## Related Issues\n\nCloses #1247.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T20:12:43Z",
+          "tree_id": "9db1380c5b6c3d60837e19fb1e2edea8ee88ff9b",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/bb17f427d2401895da22c17d3b33d7e6966cfc67"
+        },
+        "date": 1798403277335,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61611,
+            "range": "± 2669",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 33279,
+            "range": "± 280",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1861,
+            "range": "± 99",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 58",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3025,
+            "range": "± 196",
             "unit": "ns/iter"
           }
         ]
