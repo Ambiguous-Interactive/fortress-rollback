@@ -40,6 +40,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     fn judge_held_reports(&mut self) {
+        // alloc-bound: at most one entry per player and remote endpoint.
         let mut players: SmallVec<[PlayerHandle; 4]> = (self.player_reg.remotes.values())
             .flat_map(|endpoint| endpoint.removal_reports().keys().copied())
             .collect();
@@ -50,43 +51,45 @@ impl<T: Config> P2PSession<T> {
         players.dedup();
         let epoch = self.coordinated_drop_membership_epoch();
         for player in players {
-            if self.removal_is_credible(player, &epoch) {
+            let reopens = self.slot_is_reserved_or_reopens(player, &epoch);
+            if reopens || self.removal_is_credible(player) {
                 for endpoint in self.player_reg.remotes.values_mut() {
-                    endpoint.accept_removal_report(player);
+                    endpoint.accept_removal_report(player, reopens);
                 }
-                self.confirmed_frame_cache = None;
             } else {
                 self.refute_removal(player);
             }
         }
     }
 
+    /// Then a few members may know more than this session.
+    fn slot_is_reserved_or_reopens(&self, player: PlayerHandle, epoch: &[u16]) -> bool {
+        let mut remotes = self.player_reg.remotes.values();
+        let endpoint = remotes.find(|endpoint| endpoint.handle_slice().contains(&player));
+        endpoint.is_some_and(|endpoint| {
+            let voter = endpoint.handle_slice().iter().min();
+            voter
+                .and_then(|voter| u16::try_from(voter.as_usize()).ok())
+                .is_some_and(|voter| !epoch.contains(&voter))
+        })
+    }
+
     /// Whether the removal of `player` may be real although this session holds no certificate.
-    fn removal_is_credible(&self, player: PlayerHandle, epoch: &[u16]) -> bool {
+    fn removal_is_credible(&self, player: PlayerHandle) -> bool {
         if self.player_reg.is_local_player(player) {
             return false;
         }
-        let in_epoch = |endpoint: &UdpProtocol<T>| {
-            (endpoint.handle_slice().iter().min())
-                .and_then(|handle| u16::try_from(handle.as_usize()).ok())
-                .is_some_and(|voter| epoch.contains(&voter))
-        };
         let removed_here = (self.local_connect_status.get(player.as_usize()))
             .is_none_or(|status| status.disconnected);
-        let mut witnesses = 0_usize;
-        for endpoint in self.player_reg.remotes.values() {
-            if endpoint.handle_slice().contains(&player) {
-                // While a slot is reserved or reopens, a few members may know more than this one.
-                if !in_epoch(endpoint) {
-                    return true;
-                }
-            } else if endpoint.is_running()
+        let reports_it = |endpoint: &&UdpProtocol<T>| {
+            endpoint.is_running()
+                && !endpoint.handle_slice().contains(&player)
                 && (endpoint.removal_reports().contains_key(&player)
                     || endpoint.peer_connect_status(player).disconnected)
-            {
-                witnesses += 1;
-            }
-        }
+        };
+        let witnesses = (self.player_reg.remotes.values())
+            .filter(reports_it)
+            .count();
         removed_here || witnesses >= 2
     }
 

@@ -10460,6 +10460,11 @@ impl<T: Config> UdpProtocol<T> {
         self.merge_peer_connect_status(&body);
     }
 
+    /// The session has heard that the peer left or went silent.
+    pub(crate) fn report_disconnect_for_tests(&mut self) {
+        self.disconnect_event_sent = true;
+    }
+
     /// A packet from the peer arrives now.
     pub(crate) fn hear_for_tests(&mut self) {
         self.last_recv_time = self.now();

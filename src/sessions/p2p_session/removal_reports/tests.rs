@@ -2,7 +2,7 @@
 
 use super::{DisconnectBehavior, P2PSession, PlayerHandle, SUSPECT_FOR};
 use crate::sessions::config::{ClockFn, ProtocolConfig};
-use crate::{Config, Frame, Message, NonBlockingSocket, PlayerType, SessionBuilder};
+use crate::{Config, Frame, Message, NonBlockingSocket, PlayerType, SessionBuilder, SessionState};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -134,8 +134,46 @@ fn a_lone_report_about_a_player_that_went_silent_or_said_goodbye_stays_open() {
     game.wait(Duration::from_secs(1));
     assert_eq!(game.view(1, 2), DOUBTED);
     game.endpoint(2).hear_for_tests();
+    game.endpoint(2).report_disconnect_for_tests();
+    assert_eq!(game.view(1, 2), DOUBTED);
+}
+
+#[test]
+fn a_lone_report_about_a_player_whose_link_closed_stays_open() {
+    let mut game = Match::new(DisconnectBehavior::ContinueWithout);
+    game.report(1, 2);
+    game.wait(SUSPECT_FOR);
+    game.endpoint(2).hear_for_tests();
     game.endpoint(2).disconnect();
     assert_eq!(game.view(1, 2), DOUBTED);
+}
+
+#[test]
+fn the_lowest_frame_that_a_machine_names_counts() {
+    let player = PlayerHandle::new(2);
+    let mut game = Match::new(DisconnectBehavior::ContinueWithout);
+    for frame in [45, 40, 47] {
+        let frame = Frame::new(frame);
+        game.endpoint(1).report_removal_for_tests(player, frame);
+    }
+    game.report(3, 2);
+    assert_eq!(game.view(1, 2), BELIEVED);
+}
+
+/// Only for a removal that the peer reports, and only upwards.
+#[test]
+fn the_agreed_cut_corrects_an_earlier_frame() {
+    let player = PlayerHandle::new(2);
+    let mut game = Match::new(DisconnectBehavior::ContinueWithout);
+    let endpoint = game.endpoint(1);
+    endpoint.correct_removal_frame(player, RECEIVED);
+    assert_eq!(endpoint.peer_connect_status(player).last_frame, Frame::NULL);
+    endpoint.report_removal_for_tests(player, CLAIMED);
+    endpoint.accept_removal_report(player, false);
+    endpoint.correct_removal_frame(player, Frame::new(30));
+    assert_eq!(endpoint.peer_connect_status(player).last_frame, CLAIMED);
+    endpoint.correct_removal_frame(player, RECEIVED);
+    assert_eq!(endpoint.peer_connect_status(player).last_frame, RECEIVED);
 }
 
 #[test]
@@ -158,13 +196,20 @@ fn the_word_of_two_machines_counts_even_after_a_refutation() {
     // The frame that the refuted reporter stands for never falls.
     assert_eq!(game.view(1, 2), (true, RECEIVED));
     assert_eq!(game.view(3, 2), BELIEVED);
+
+    // The game went on past the claimed frame. It took no part in this removal, so it stops, and
+    // does not play on with inputs that the others do not have.
+    game.session.state = SessionState::Running;
+    game.session.update_player_disconnects();
+    assert_eq!(game.session.current_state(), SessionState::Synchronizing);
 }
 
 #[test]
 fn a_machine_whose_report_was_accepted_is_still_a_witness() {
     let mut game = Match::new(DisconnectBehavior::ContinueWithout);
     game.report(1, 2);
-    game.endpoint(1).accept_removal_report(PlayerHandle::new(2));
+    game.endpoint(1)
+        .accept_removal_report(PlayerHandle::new(2), false);
     game.report(3, 2);
     assert_eq!(game.view(3, 2), BELIEVED);
 }
@@ -219,5 +264,15 @@ fn a_reopened_slot_forgets_the_reports() {
     game.report(1, 2);
     game.endpoint(1)
         .seed_peer_connect_status_for_reactivation(player, RECEIVED);
+    assert!(game.endpoint(1).removal_reports().is_empty());
+
+    game.report(1, 2);
+    let status = crate::network::messages::ConnectionStatus {
+        disconnected: false,
+        last_frame: RECEIVED,
+        epoch: 0,
+    };
+    game.endpoint(1)
+        .seed_peer_connect_status_for_joiner_bootstrap(player, status);
     assert!(game.endpoint(1).removal_reports().is_empty());
 }

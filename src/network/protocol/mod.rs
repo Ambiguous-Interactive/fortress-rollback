@@ -2302,16 +2302,23 @@ impl<T: Config> UdpProtocol<T> {
         &self.removal_reports
     }
 
-    /// Believes a held report. Does nothing if there is none. The agreed last frame is never below
-    /// what this peer has already reported as received.
-    pub(crate) fn accept_removal_report(&mut self, player: PlayerHandle) {
+    /// Believes a held report. Does nothing if there is none.
+    ///
+    /// The frame that the peer stands for does not fall below what it reported before, so an old or
+    /// false report cannot take confirmed frames back. That is different while the slot `reopens` for
+    /// a joiner: then the peer may go back to the old last frame, because the join was given up.
+    pub(crate) fn accept_removal_report(&mut self, player: PlayerHandle, reopens: bool) {
         let Some(report) = self.removal_reports.remove(&player) else {
             return;
         };
         if let Some(&status) = self.peer_connect_status.get(player.as_usize()) {
             let status = ConnectionStatus {
                 disconnected: true,
-                last_frame: std::cmp::max(report.last_frame, status.last_frame),
+                last_frame: if reopens {
+                    report.last_frame
+                } else {
+                    std::cmp::max(report.last_frame, status.last_frame)
+                },
                 ..status
             };
             self.store_peer_connect_status(player, status);

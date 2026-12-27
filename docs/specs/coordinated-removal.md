@@ -306,18 +306,28 @@ If this session voted, it has the attempt and gets the certificate. If it did no
 the removal, and each of them reports it: then rule 1 applies. The same holds with more members.
 Three things cover the time until both reports are here:
 
-- The coordinator waits for the vote of every member that it still hears. So a removal without this
-  session's vote means that the two have not heard each other for a while.
+- The coordinator waits for the vote of every member that it still hears, except for that of a
+  coordinator from which it took over. So usually a removal without this session's vote means that the
+  coordinator has not heard this session for a while.
 - The removed player halts when it learns of the removal, and is not heard any more. Then nothing is
   refuted.
-- The certificate itself is sent again on every poll.
+- The members send the certificate again on every poll while the removal goes on.
 
 The confirmed frame stays at the last honest report until then. A voter goes on receiving inputs from
 the removed player after its vote, so its reports alone do not stop a session at the cut.
 
+**If the proof still comes too late,** this session has refuted a true report, and may have confirmed
+frames past the cut. Then it halts as soon as a second member reports the removal, or the certificate
+arrives. It would have halted on the first report before, so it never plays on with inputs that the
+others do not have. Waiting for the proof instead would let a liar stop the match.
+
+**An accepted report takes nothing back.** The frame that the peer stands for does not fall below what
+it reported before. While a slot reopens for a joiner, it may: a join that was given up brings the old
+last frame back, and a higher one would look like a join that succeeded.
+
 A player that joined can count one member more than a survivor whose certificate needs no second vote
-("Membership epochs during a reactivation"). There the removed player has left or halted. The word of
-a player that has just joined counts like that of any other.
+("Membership epochs during a reactivation"). There the removed player halts as soon as it learns of the
+removal. The word of a player that has just joined counts like that of any other.
 
 **An agreed cut is final.** A report that names an earlier last frame for a player that this session
 removed is corrected to the cut. Otherwise it would block the next join in that slot.

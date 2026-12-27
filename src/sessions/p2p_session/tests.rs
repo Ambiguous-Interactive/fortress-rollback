@@ -17228,6 +17228,62 @@ fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
     );
 }
 
+/// X reopened the slot, got the joiner's inputs, and then heard the abort that S missed.
+#[cfg(feature = "hot-join")]
+#[test]
+fn an_aborted_join_is_not_taken_for_a_committed_one() {
+    let mut survivor = n_player_majority_session(PlayerHandle::new(1), 4);
+    let slot = PlayerHandle::new(3);
+    let f0 = Frame::new(10);
+    survivor.coordinated_drop.certified_dropped.insert(slot);
+    let frozen = ConnectionStatus {
+        disconnected: true,
+        last_frame: f0,
+        epoch: 0,
+    };
+    survivor.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: slot,
+        frame: Frame::new(12),
+        coordinator_addr: majority_session_addr(0),
+        joiner_addr: majority_session_addr(3),
+        pre_freeze_status: frozen,
+        pre_freeze_input: Some(0),
+        reopened: true,
+        backfill_refused: false,
+    });
+    survivor.disconnect_behavior = DisconnectBehavior::ContinueWithout;
+    survivor.hold_removal_reports();
+    let x = survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(2))
+        .unwrap();
+    x.set_peer_connect_status_for_tests(
+        slot,
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(14),
+            epoch: 0,
+        },
+    );
+    // The abort reached X, so it reports the old freeze again.
+    x.report_removal_for_tests(slot, f0);
+    survivor.judge_removal_reports();
+    survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(0))
+        .unwrap()
+        .disconnect();
+    survivor.close_reopened_pending_after_coordinator_loss();
+    assert!(survivor.hot_join.pending_reactivation.is_none());
+    assert!(
+        survivor.coordinated_drop.certified_dropped.contains(&slot),
+        "closed as committed: {:?}",
+        survivor.local_connect_status[3]
+    );
+}
+
 /// #1022 mutation follow-up: only a one-member participant set waits for an
 /// in-flight rejoin or a reserved slot's first join. With three or more
 /// members in the view, the two sides of the window differ by one slot, and a
