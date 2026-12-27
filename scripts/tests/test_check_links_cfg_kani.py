@@ -90,6 +90,20 @@ class TestFindCfgKaniOnlyItems:
         assert "ProofVec" not in result
         assert "INPUT_QUEUE_LENGTH" not in result
 
+    def test_only_top_level_items_of_a_kani_file_are_collected(self, tmp_path: Path) -> None:
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "lib.rs").write_text(
+            "#[cfg(kani)]\nmod kani_vec;\npub struct Range { pub first: usize }\n",
+            encoding="utf-8",
+        )
+        (src / "kani_vec.rs").write_text(
+            "pub struct InlineVec;\nimpl InlineVec {\n    pub fn first(&self) {}\n}\n",
+            encoding="utf-8",
+        )
+        assert "InlineVec" in find_cfg_kani_only_items(tmp_path)
+        assert "first" not in find_cfg_kani_only_items(tmp_path)
+
     def test_const_fn_under_cfg_kani_is_collected(self, tmp_path: Path) -> None:
         """A `const fn` is harvested by its name, not the `fn` keyword.
 

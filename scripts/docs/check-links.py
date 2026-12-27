@@ -505,6 +505,9 @@ def find_cfg_kani_only_items(project_root: Path) -> frozenset[str]:
             match = _RUST_ITEM_DECL_RE.match(line)
             if match:
                 name = match.group(1)
+                # Methods such as `iter` share their names with fields and std items.
+                if in_kani_module and line[0].isspace():
+                    continue
                 (kani_gated if pending_cfg_kani else normally_available).add(name)
             pending_cfg_kani = in_kani_module
     return frozenset(kani_gated - normally_available)
