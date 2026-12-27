@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798403279806,
+  "lastUpdate": 1798405601230,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ada126aed9ca24d4ea652aece85269b736f2e212",
-          "message": "chore(crate): trim p2p_session.rs comments to their why (#593) (#1166)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Next slice of #593: shrink what we ship to crates.io and make\n`src/sessions/p2p_session.rs` readable. Comments made up 60% of it.\n\n- Comments are cut to the non-obvious \"why\". The file goes from 290 KB\nto 207 KB and loses about 1,280 lines.\n- Nine long hot-join arguments move to\n`docs/specs/hot-join-lifecycle.md`. The removal protocol moves from\n`remove_player`'s rustdoc to a new `docs/specs/coordinated-removal.md`.\nThe crates.io archive includes neither. The moved text has small edits\nwhere it pointed at \"below\" or was inaccurate.\n- **Public rustdoc is shorter** for `remove_player`,\n`disconnect_player`, `set_input_delay`, `confirmed_frame`,\n`advance_frame`, `violation_observer` and\n`peer_checksum_mismatch_count`. Each keeps what a caller needs.\n`set_input_delay` now also lists the `ConfigValueOutOfRange` error it\ncould already return, and no longer lists errors only a library bug can\ncause one by one.\n\n**Package size** (`cargo package`): 643,597 to 617,068 bytes compressed\n(-26,529, -4.1%).\n\n**No code changes.** With comments stripped, the token stream of\n`p2p_session.rs` is identical to `main` by two independently written\nlexers.\n\nA fresh-context review compared every hunk with the code. It found no\nmajor problem, seven minor inaccuracies and some nits, all fixed here.\nTwo of the inaccuracies were already in the old comments.\n\n**Risk.** A shortened comment could mislead. **Rollback.** Revert;\nnothing at run time depends on this.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (n/a: comments only)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: documentation only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- (None)\n\n**Manual testing performed:**\n\n- On the final tree: `cargo tfull` 4,152 passed; rustdoc with `-D\nwarnings`, both default and private-items with features; public API\ncensus unchanged (2,935 symbols); model impact none; full agent\npreflight.\n- On the first commit, before the comment corrections: clippy; nextest\nwith `tokio,json,hot-join` 4,137 passed; doctests 171 passed; script\ntests 3,675 passed, 2 skipped.\n\n## Related Issues\n\nRelates to #593\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-23T21:34:54Z",
-          "tree_id": "999638b4201781b5bb83d59b2cffefa2c8e84436",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ada126aed9ca24d4ea652aece85269b736f2e212"
-        },
-        "date": 1798062669006,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60741,
-            "range": "± 1232",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30815,
-            "range": "± 444",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 105",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1557,
-            "range": "± 106",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3124,
-            "range": "± 211",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3025,
             "range": "± 196",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "79788609b767b05d6af922f6a92fd04a4ea3001a",
+          "message": "fix(sessions): fewer needless relay requests, a limit for floods, and three CI fixes (#1284, #1254, #1273, #1281) (#1296)\n\n## Description\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nPerformance and issue debt: #1284, the untested relay code of #1285 and\n#1287, and #1254, #1273 and #1281.\n\n### #1284: needless requests, and floods\n\n- **Useless requests.** Copies of inputs help nothing if they arrive\nlater than the inputs. A player now remembers that across short gaps,\nand asks only every 200 ms. It asks at full speed again when an author\nhas just fallen silent, so a liar gains little by making the others slow\nfirst.\n- **Floods.** Each player answers another one at most 160 times per\nsecond and author at 60 frames per second, and 8 times at once after a\npause. An honest player asks at most half as often.\n\n| Simulated, 11 seconds | main | this PR |\n| --- | ---: | ---: |\n| 3 players, one link 250 ms, the others 10 ms: requests | 392 | 270 |\n| The same: traffic of all | 140 KiB | 135 KiB |\n| 5 players, 250 ms and 60 ms, 5% loss: requests | 457 | 457 |\n| 1,728 matches with withheld inputs: confirmed frames | 605.9 | 606.0 |\n| The same: refused frames | 33.4 | 33.4 |\n| The same: longest freeze | 40 steps | 40 steps |\n| Answers to a flood, polled 1,000 times per second for 10 s | 10,000 |\n1,607 |\n\nWith four or five players and one slow link the requests are not\nneedless: the copies arrive first, and twice as many frames get\nconfirmed. So nothing changes there. The other cases of #1284 stay open\nin the issue.\n\n### Tests for the relay\n\nThe mutation lane of #1285 and #1287 left 2 missed and 42 timed-out\nmutants in this code. The task for this PR named 14 missed ones, but the\nreports of the two runs list only these. I put them and those of the new\nrules behind a switch in one build, 55 in total, and ran the tests\nagainst each. At first 19 of 49 survived, and later 3 in the new rules.\nNew tests catch all but 3. Those change nothing that can be seen: a\nlimit that applies one instant later (twice), and a timer that starts\nand resets itself.\n\n### CI\n\n- #1254: quiet greps no longer lose a match at random under `pipefail`,\nwith a test that finds new ones.\n- #1273: CI and the dev container install one fixed, checked release of\nactionlint.\n- #1281: the marker that skips loom-only code in the mutation lane works\nnow. The lane has 7,048 mutants instead of 7,109.\n\n- The benchmark smoke test failed at random since #1287, last in the\nmerge group of #1289: its setup polled two sessions 64 times without\nwaiting, and a repeated ready message needs time to pass. It uses a\nmanual clock now. 3 of 30 runs failed before, 0 of 30 after.\n\n**Packed crate:** 553,359 bytes before, 553,664 after.\n\n**Review:** a fresh reviewer showed that my first limit, 64 KiB per\nsecond, slowed honest players with large inputs, and that a liar could\nuse the memory of useless requests. Both rules are replaced.\n\nAlso removes the finished queue #580 from `PLAN.md`.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: see \"Tests for the relay\"\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `src/sessions/p2p_session/input_relay/tests.rs`,\n`src/network/protocol/tests.rs`, `tests/simulation/withheld_input.rs`,\nand script tests for the three CI fixes.\n\n**Manual testing performed:**\n\n- The measurements in the table. Not run here: the build of the dev\ncontainer image and the actionlint archive for arm64.\n\n## Related Issues\n\nFixes #1254, fixes #1273, fixes #1281. Relates to #1284, #1256, #1252.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T20:49:09Z",
+          "tree_id": "3f883cefbae41537be6a9e35678669667f5bcd84",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/79788609b767b05d6af922f6a92fd04a4ea3001a"
+        },
+        "date": 1798405599394,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 41044,
+            "range": "± 772",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25406,
+            "range": "± 506",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1140,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1291,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2876,
+            "range": "± 188",
             "unit": "ns/iter"
           }
         ]
