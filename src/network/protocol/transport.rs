@@ -158,6 +158,16 @@ impl<T: Config> UdpProtocol<T> {
                     self.send_quality_report();
                 }
 
+                let interval = self.sync_config.keepalive_interval;
+                if self.halted
+                    && self
+                        .last_halt_goodbye
+                        .is_none_or(|at| now.saturating_duration_since(at) > interval)
+                {
+                    self.last_halt_goodbye = Some(now);
+                    self.queue_goodbye(0);
+                }
+
                 // send keep alive packet if we didn't send a packet for some time
                 if now.saturating_duration_since(self.last_send_time)
                     > self.sync_config.keepalive_interval
@@ -180,9 +190,7 @@ impl<T: Config> UdpProtocol<T> {
                 }
 
                 // if we pass the disconnect_timeout threshold, send an event to disconnect
-                if !self.disconnect_event_sent
-                    && now.saturating_duration_since(self.last_recv_time) > self.disconnect_timeout
-                {
+                if !self.disconnect_event_sent && self.silence_timed_out(now) {
                     self.event_queue.push_back(Event::Disconnected);
                     self.disconnect_event_sent = true;
                 }

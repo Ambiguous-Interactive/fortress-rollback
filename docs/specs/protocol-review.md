@@ -379,8 +379,18 @@ a claim arrives late
   belongs in the same TLA+ model.
 - **The timeout.** A player that crashes freezes the others until the 2 s timeout. With two limits the
   mean freeze was 2.2 s; with a timeout of 1 s it was 1.2 s, and with 0.7 s it was 0.9 s (540 runs each,
-  no failures). A shorter timeout removes players who only had a short outage. **Measure outages before
-  changing the default.**
+  no failures). A shorter timeout removes players who only had a short outage.
+  In 3,360 runs with outages of 0.3 to 2.5 s, an outage shorter than the timeout removed nobody (one
+  exception in the shortest cells) and froze the others for about as long as it lasted. A longer one
+  always removed the player. The runs also showed that an outage about as long as the timeout often
+  ended the match for everybody, which is fixed (#1255).
+
+  | Timeout | Mean / longest freeze of the others when one player is gone |
+  | --- | --- |
+  | 0.7 s | 0.9 / 1.2 s |
+  | 1.0 s | 1.2 / 1.6 s |
+  | 1.5 s | 1.7 / 2.0 s |
+  | 2.0 s (default) | 2.2 / 2.5 s |
 
 ### Hot-join
 

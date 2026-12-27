@@ -18627,6 +18627,44 @@ fn one_second_before(at: web_time::Instant) -> web_time::Instant {
         .expect("one second earlier")
 }
 
+/// #1255: a timeout waits only while the majority depends on members that are silent, but have not
+/// timed out. Each number is how long a remote player has been silent, in ms; the timeout is 5 s.
+#[test]
+fn a_timeout_waits_while_the_majority_is_silent_but_not_timed_out() {
+    for (silences, waits) in [
+        (&[5_001][..], false),
+        (&[0, 5_000], false),
+        (&[0, 5_001], false),
+        (&[1_250, 5_001], false),
+        (&[1_251, 5_001], true),
+        (&[5_000, 5_001], true),
+        (&[5_001, 5_001], false),
+        // Self and one other are half of four.
+        (&[0, 5_000, 5_001], true),
+        (&[0, 5_001, 5_001], false),
+        (&[0, 0, 5_001], false),
+    ] {
+        let players = silences.len() + 1;
+        let (mut session, _started_at, clock) =
+            silent_participant_drop_session_with(players, 0, 1, web_time::Duration::ZERO);
+        clock
+            .offset_ms
+            .store(10_000, std::sync::atomic::Ordering::Relaxed);
+        session.state = SessionState::Running;
+        let now = session.coordinated_drop_now();
+        for (handle, silence) in (1..).zip(silences) {
+            let heard_at = now
+                .checked_sub(web_time::Duration::from_millis(*silence))
+                .expect("an earlier instant");
+            silence_participant(&mut session, handle, heard_at);
+        }
+        session.disconnect_behavior = DisconnectBehavior::ContinueWithout;
+        assert_eq!(session.timeouts_must_wait(), waits, "{silences:?}");
+        session.disconnect_behavior = DisconnectBehavior::Halt;
+        assert!(!session.timeouts_must_wait(), "{silences:?}");
+    }
+}
+
 /// #984: the deadline is two seconds while every participant is audible, and
 /// extends to a silent participant's disconnect verdict plus the grace when
 /// the participants that can still answer form the quorum.
@@ -29637,14 +29675,26 @@ mod npeer_mesh {
     }
 
     /// #573: survivors that hold different inputs of the removed player at the
-    /// cut must not commit. All stop instead, whichever side of the split the
-    /// coordinator (0) and its fallback (1) are on.
+    /// cut must not all commit. A lone survivor with another input than the
+    /// coordinator (0) stops, and the majority plays on without it (#1255). All
+    /// stop if neither side has a majority, or if the lone one is the coordinator.
     #[test]
-    fn survivors_with_different_inputs_at_the_cut_commit_no_removal() {
-        for lied_to in [&[0][..], &[1], &[3], &[0, 1], &[1, 3], &[2, 3]] {
+    fn survivors_with_different_inputs_at_the_cut_never_commit_both() {
+        for (lied_to, alone) in [
+            (&[0][..], None),
+            (&[1], Some(1)),
+            (&[3], Some(3)),
+            (&[0, 1], None),
+            (&[1, 3], None),
+            (&[2, 3], None),
+        ] {
             let outcome = remove_an_equivocating_player(lied_to, 12);
-            assert_eq!(outcome.cuts, [None; 4], "lied to {lied_to:?}");
-            assert_eq!(outcome.halted, [true; 4], "lied to {lied_to:?}");
+            for survivor in 0..4 {
+                let plays_on = alone.is_some_and(|alone| survivor != alone);
+                let cut = plays_on.then_some(Frame::new(12));
+                assert_eq!(outcome.cuts[survivor], cut, "lied to {lied_to:?}");
+                assert_eq!(outcome.halted[survivor], !plays_on, "lied to {lied_to:?}");
+            }
         }
     }
 
@@ -36870,7 +36920,8 @@ mod npeer_mesh {
                     .send_join_request(2);
                 drive(&clock, &mut seats, 40);
 
-                for seat in &seats {
+                // The others leave a halted host, but not because of the request.
+                for seat in seats.iter().take(if halted { 1 } else { usize::MAX }) {
                     assert!(
                         !seat.saw(|event| matches!(
                             event,
@@ -37232,6 +37283,8 @@ mod npeer_mesh {
             .as_ref()
             .is_some_and(|post| post.committed));
         assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        // B's removal of A would prove the commit to the joiner as well.
+        duo.bus.block(addr_a(), addr_b(), "Goodbye");
         halt(&mut duo.a);
         // Outlast the proactive resends, so the joiner's own ack must be answered.
         for _ in 0..20 {

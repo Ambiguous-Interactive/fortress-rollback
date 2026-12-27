@@ -1340,6 +1340,51 @@ impl<T: Config> P2PSession<T> {
         survivors.saturating_mul(2) > epoch.len()
     }
 
+    /// Whether no timeout may count yet, because the majority that has to remove the silent
+    /// player hangs on others that are silent as well (#1255). If they speak, it can be removed.
+    /// If they time out too, this session is the one that is cut off. See "Who is cut off" in
+    /// `docs/specs/coordinated-removal.md`.
+    pub(super) fn timeouts_must_wait(&self) -> bool {
+        if self.disconnect_behavior != DisconnectBehavior::ContinueWithout
+            || self.state != SessionState::Running
+        {
+            return false;
+        }
+        let now = self.coordinated_drop_now();
+        let mut silences = self
+            .player_reg
+            .remotes
+            .values()
+            .filter_map(|endpoint| Some((endpoint, endpoint.silence(now)?)));
+        if !silences.any(|(endpoint, silence)| silence > endpoint.disconnect_timeout()) {
+            return false;
+        }
+        let epoch = self.coordinated_drop_membership_epoch();
+        let mut heard = 0_usize;
+        let mut not_timed_out = 0_usize;
+        for participant in &epoch {
+            let handle = PlayerHandle::new(usize::from(*participant));
+            let (recent, alive) = match self.player_reg.handles.get(&handle) {
+                Some(PlayerType::Local) => (true, true),
+                Some(PlayerType::Remote(addr)) => self
+                    .player_reg
+                    .remotes
+                    .get(addr)
+                    .and_then(|endpoint| Some((endpoint, endpoint.silence(now)?)))
+                    .map_or((false, false), |(endpoint, silence)| {
+                        (
+                            endpoint.is_heard_steadily(now),
+                            silence <= endpoint.disconnect_timeout(),
+                        )
+                    }),
+                Some(PlayerType::Spectator(_)) | None => (false, false),
+            };
+            heard += usize::from(recent);
+            not_timed_out += usize::from(alive);
+        }
+        heard.saturating_mul(2) <= epoch.len() && not_timed_out.saturating_mul(2) > epoch.len()
+    }
+
     /// A strict majority of the epoch **before** the removal, target included (#980). With
     /// only the survivors, both halves of an even split could remove each other. Of two
     /// members, the one survivor is enough.

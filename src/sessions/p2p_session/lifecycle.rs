@@ -197,6 +197,26 @@ impl<T: Config> P2PSession<T> {
         if self.state != SessionState::Synchronizing {
             self.state = SessionState::Synchronizing;
         }
+        if self.disconnect_behavior == DisconnectBehavior::ContinueWithout {
+            // A joiner is refused on its own path, and may still need the news of its commit.
+            #[cfg(feature = "hot-join")]
+            let hot_join = &self.hot_join;
+            for (_addr, endpoint) in &mut self.player_reg.remotes {
+                #[cfg(feature = "hot-join")]
+                if hot_join
+                    .npeer_post
+                    .as_ref()
+                    .is_some_and(|post| post.joiner_addr == *_addr)
+                    || endpoint
+                        .handles()
+                        .iter()
+                        .all(|handle| hot_join.reserved_slots.contains(handle))
+                {
+                    continue;
+                }
+                endpoint.announce_halt();
+            }
+        }
     }
 
     /// Caps a failed-closed session's confirmation ceiling at the first frame a

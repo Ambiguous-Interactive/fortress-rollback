@@ -9,6 +9,8 @@
 //! - [`feel_scorecard_full`] prints the table in `docs/tuning.md`. It runs
 //!   nightly.
 //! - [`a_crash_never_stops_the_others`] crashes one player in every row with three or more.
+//! - [`an_outage_near_the_timeout_never_stops_the_others`] cuts one player off for about as long as
+//!   the disconnect timeout.
 #![allow(clippy::cast_precision_loss)] // test: totals far below 2^53
 
 use super::baseline_sweep::{depth_percentile, CellParams};
@@ -510,4 +512,73 @@ fn crash_run(row: FeelRow, seed: u64, step: u32) -> u32 {
         .map(|metrics| metrics.max_rollback_depth)
         .max()
         .unwrap()
+}
+
+/// One player is cut off from all others for about the disconnect timeout, so some links time out
+/// and others do not. The player may be removed or stay, but the others must play on (#1255).
+#[test]
+fn an_outage_near_the_timeout_never_stops_the_others() {
+    const TIMEOUT_MS: u64 = 1_000;
+    const BEGIN: u32 = 300;
+    let mut jobs = Vec::new();
+    for n_players in [3, 4] {
+        for (rtt_ms, loss_pct) in [(50, 0.0), (100, 1.0), (150, 5.0)] {
+            for outage_steps in [56, 58, 60, 62, 64] {
+                for seed in [1, 2, 3, 10, 12, 15] {
+                    let row = FeelRow {
+                        n_players,
+                        rtt_ms,
+                        loss_pct,
+                        held_inputs: true,
+                        seeds: 6,
+                    };
+                    jobs.push((row, seed, outage_steps));
+                }
+            }
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(&(row, seed, outage_steps)) =
+                    jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let mut schedule = row.schedule(seed);
+                    schedule.config.disconnect_behavior = DropPolicy::ContinueWithout;
+                    schedule.config.steps = 600;
+                    let cut_off = row.n_players - 1;
+                    let begin = BEGIN + 7 * seed as u32;
+                    for (step, blocked) in [(begin, true), (begin + outage_steps, false)] {
+                        for other in 0..cut_off {
+                            for (from, to) in [(cut_off, other), (other, cut_off)] {
+                                schedule
+                                    .events
+                                    .push((step, ScheduleEvent::Block { from, to, blocked }));
+                            }
+                        }
+                    }
+                    schedule.events.sort_by_key(|(step, _)| *step);
+                    let mut options = row.options();
+                    options.disconnect_timeout = Some(web_time::Duration::from_millis(TIMEOUT_MS));
+                    let report = run_with_input::<StubInput>(&schedule, &options);
+                    let context =
+                        format!("{row:?}, seed {seed}, {outage_steps} steps without the network");
+                    let slowest = report.final_confirmed[..cut_off].iter().min().unwrap();
+                    assert!(
+                        *slowest > 380,
+                        "{context}: stopped at {:?}",
+                        report.final_confirmed
+                    );
+                    for order in &report.peer_dropped_order_by_peer[..cut_off] {
+                        assert!(
+                            order.iter().all(|slot| usize::from(*slot) == cut_off),
+                            "{context}: removed {order:?}"
+                        );
+                    }
+                }
+            });
+        }
+    });
 }

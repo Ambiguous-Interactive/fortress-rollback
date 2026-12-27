@@ -1809,12 +1809,14 @@ impl<T: Config> P2PSession<T> {
         // floor. Before the endpoint poll, so a request goes out on this poll.
         self.drive_floor_round();
 
+        let hold_timeouts = self.timeouts_must_wait();
         self.pending_events.clear();
         let mut connect_status_nudge_sent = false;
         let mut staging_failed = false;
         'remotes: for endpoint in self.player_reg.remotes.values_mut() {
             let handles = endpoint.handles(); // Returns Arc<[PlayerHandle]>, cheap to clone
             let addr = endpoint.peer_addr();
+            endpoint.set_hold_timeout(hold_timeouts);
             for event in endpoint.poll(&self.local_connect_status) {
                 // reserve-in-loop: one event per endpoint message/transition; retained capacity makes the steady path allocation-free.
                 if self.pending_events.try_reserve(1).is_err() {

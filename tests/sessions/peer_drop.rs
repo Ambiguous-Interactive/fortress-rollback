@@ -10133,26 +10133,18 @@ fn drain_peer_dropped(session: &mut P2PSession<StubConfig>, into: &mut Vec<Playe
 /// `halt_and_disconnect` and its Goodbyes to Y are lost. X halts but keeps
 /// gossiping `{Y: disconnected, L}`. Before #1003, Z adopted that claim with no
 /// certificate, emitted `PeerDropped(Y)`, kept running and confirmed Y frozen
-/// at `L` while Y confirmed its own real inputs for the same frames.
+/// at `L` while Y confirmed its own real inputs for the same frames. Now X tells
+/// Z that it halted, so Z and Y remove X and play on (#1255).
 #[test]
-fn p2p_uncertified_gossip_adoption_fails_closed_instead_of_diverging() -> Result<(), FortressError>
-{
+fn p2p_uncertified_gossip_adoption_removes_the_halted_caller() -> Result<(), FortressError> {
     let (y_view, z_view, z_state, z_dropped) = run_uncertified_gossip_adoption_n3(true)?;
-    let z_dropped_y = z_dropped.contains(&PlayerHandle::new(1));
     let diverged = confirmed_divergence(&y_view, &z_view);
     assert!(
         diverged.is_empty(),
         "Y and Z confirmed different inputs for slot Y (frame, Y, Z): {diverged:?}"
     );
-    assert!(
-        !z_dropped_y,
-        "an uncertified adoption must not report a graceful PeerDropped"
-    );
-    assert_ne!(
-        z_state,
-        SessionState::Running,
-        "Z must fail closed on uncertified disconnect gossip"
-    );
+    assert_eq!(z_dropped, [PlayerHandle::new(0)], "Z must not drop Y");
+    assert_eq!(z_state, SessionState::Running, "Z plays on");
     Ok(())
 }
 
