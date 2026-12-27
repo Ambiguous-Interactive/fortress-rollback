@@ -359,7 +359,7 @@ fn narrow_u32(field: &'static str, value: usize) -> Result<u32, FortressError> {
 /// A removal that the peer reports and the session has not accepted (#1283).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RemovalReport {
-    status: ConnectionStatus,
+    last_frame: Frame,
     /// When the peer first reported it.
     pub(crate) since: Instant,
     /// The session has disbelieved it.
@@ -2254,11 +2254,10 @@ impl<T: Config> UdpProtocol<T> {
                 self.removal_reports
                     .entry(PlayerHandle::new(slot))
                     .and_modify(|report| {
-                        let frame = &mut report.status.last_frame;
-                        *frame = std::cmp::min(*frame, remote.last_frame);
+                        report.last_frame = std::cmp::min(report.last_frame, remote.last_frame);
                     })
                     .or_insert(RemovalReport {
-                        status: *remote,
+                        last_frame: remote.last_frame,
                         since: now,
                         refuted: false,
                     });
@@ -2305,8 +2304,16 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Believes a held report. Does nothing if there is none.
     pub(crate) fn accept_removal_report(&mut self, player: PlayerHandle) {
-        if let Some(report) = self.removal_reports.remove(&player) {
-            self.store_peer_connect_status(player, report.status);
+        let Some(report) = self.removal_reports.remove(&player) else {
+            return;
+        };
+        if let Some(&status) = self.peer_connect_status.get(player.as_usize()) {
+            let status = ConnectionStatus {
+                disconnected: true,
+                last_frame: report.last_frame,
+                ..status
+            };
+            self.store_peer_connect_status(player, status);
         }
     }
 

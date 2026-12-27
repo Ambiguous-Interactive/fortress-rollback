@@ -35547,7 +35547,12 @@ mod npeer_mesh {
         );
 
         // The relay image lands POST-capture: B's claim for slot 2
-        // re-gossips one frame lower than the agreed freeze.
+        // re-gossips one frame lower than the agreed freeze. An agreed cut
+        // corrects such a claim (#1283), so the slot has none here.
+        duo.a
+            .coordinated_drop
+            .committed
+            .remove(&PlayerHandle::new(2));
         duo.a
             .player_reg
             .remotes
