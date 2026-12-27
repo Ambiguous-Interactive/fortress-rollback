@@ -29,7 +29,7 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
 
 | Part | Verdict | Why |
 | --- | --- | --- |
-| [Handshake and start](#handshake-and-start) | **Change** | Players start at different times, which freezes the first ones for up to 1.2 s (#1252) |
+| [Handshake and start](#handshake-and-start) | **Changed** | Players started at different times, which froze the first ones for up to 1.2 s. Now they start together (#1252) |
 | [Input sending and loss recovery](#input-sending-acknowledgement-and-loss-recovery) | **Keep** | Resending more often doubles the traffic and removes few stalls |
 | [Prediction window](#prediction-window-and-confirmation) | **Changed** | One number did two jobs; it is split now (#1244) |
 | [Confirmation](#prediction-window-and-confirmation) | **Keep** the rule | Waiting for all reports keeps player drops safe (#1244). A comparison next to it notices lies (#1260) |
@@ -378,16 +378,38 @@ of input per machine and frame, a long round trip makes the game slower while in
 
 ### Handshake and start
 
-Five round trips, as in GGPO, and each player starts as soon as its own connections are ready. The
-first player runs into its window and stands still until the last one starts. The freeze grows with
-the gap between the starts (correlation 0.94 over 720 runs, #1252).
+Five round trips, as in GGPO. Until #1252 each player started as soon as its own connections were ready.
+The first one ran into its window and stood still until the last one started. The freeze grew with the
+gap between the starts (correlation 0.94 over 720 runs). Fewer round trips alone did not fix it.
 
-Fewer round trips alone do not fix it. With 2 instead of 5, the longest start freeze at 100 ms and 1%
-loss went from 128 to 0 ms with 2 players and from 544 to 304 ms with 4, but stayed at 608 ms with 8.
-With 5% loss and 2 players it grew from 384 to 768 ms.
+Now all players start together:
 
-**Change:** agree on a start. The game begins when everyone has reported "ready", so that the wait
-shows as "connecting". **Risk:** one player who is never ready must not block the start for good.
+1. A player that has connected to everybody says so on every frame (`Ready`), and waits.
+2. It starts when everybody is ready. The last one to be ready knows that first, so it waits for half a
+   round trip, until the others know it too.
+3. `Ready` also says whether the sender knows that all are ready. So one such packet, or any input, from
+   one player is enough, and a lost packet costs a frame.
+4. After two seconds a player starts anyway, as it did before, and it does not wait for a player that
+   fell silent. So a player that is connected to all others can only delay the start.
+
+A player that never completes the handshake with one other player still keeps that one from playing, and
+the others freeze at their windows. That was so before.
+
+A joiner enters a running match and waits for nobody. Spectators are not asked.
+
+The longest freeze of each match that begins in the first second (2, 3, 4 and 8 players at 50, 100 and
+150 ms, 240 matches for each loss rate):
+
+| Loss | Longest before | Now | 95% before | Now | Mean before | Now |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0% | 48 ms | 48 ms | 48 ms | 16 ms | 10 ms | 1 ms |
+| 1% | 544 ms | 64 ms | 320 ms | 48 ms | 101 ms | 7 ms |
+| 5% | 800 ms | 224 ms | 592 ms | 48 ms | 264 ms | 13 ms |
+
+The match begins about 4 frames later than the first player did before. Players that run level share the
+corrections: at 50 ms there are up to 14% more of them, but they are shallower. If one direction of a link
+is much slower (10 ms against 200 ms), nobody can see that, and the players end up
+7 frames apart instead of 5.
 
 ### Input sending, acknowledgement and loss recovery
 
@@ -500,7 +522,7 @@ The price is a trip through the server for every input, and somebody must run it
 | Rank | Change | Wire change | Evidence | Main risk |
 | ---: | --- | --- | --- | --- |
 | 1 | Two limits (#1244), done | No | 805 → 0.2 stalls a minute | Up to 2.8 times the re-simulation; every use of the old limit must be found |
-| 2 | Agree on a start (#1252) | Yes | Start freezes up to 1.2 s | A player who is never ready |
+| 2 | Agree on a start (#1252), done | Yes | Longest start freeze at 5% loss 800 → 224 ms | A player who is never ready delays the start by 2 s |
 | 3 | Compare received inputs, detection only (#1260), done | Yes | Noticed after one round trip; no false report in the simulations | A game that blames the wrong player |
 | 4 | Settle a lie with 4 or more machines, and cut back at a removal (#1245) | Yes, same version as 2 | Exhaustive check of one input; none for the cut | Needs a TLA+ model first |
 | 5 | Smaller wire format (#1248), done | Yes | 40 to 66% fewer bytes | New decoder bounds |

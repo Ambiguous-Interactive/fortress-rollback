@@ -729,12 +729,12 @@ fn swarm_materialized_schedule_replays_bit_identically_under_full_oracle() {
 /// (#460); each row must keep one survivor history and recover after the heal.
 ///
 /// `donor_announcements` counts accepted current-history announcements, not
-/// completed backfills. Seed 43 installs both an announced chunk and an
+/// completed backfills. Seed 143 installs both an announced chunk and an
 /// inventory-donor chunk end to end, so the assertion below pins that the
 /// announced grid actually attributes and commits rather than merely being
 /// accepted. The announced path depends on which endpoints are down when the
-/// drop runs, so it is rare (2 of 488 Mild/Swarm three-peer runs since #1194
-/// paced the sync retry). Seed 623 carried it before that.
+/// drop runs, so it is rare (10 of 2,000 Mild/Swarm three-peer runs since all
+/// players start together, #1252). Seeds 623 and 43 carried it before that.
 #[test]
 fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut announcement_rows = 0_usize;
@@ -742,7 +742,8 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut inventory_install_rows = 0_usize;
     let mut backfill_rows = 0_usize;
     for (seed, n_players, noise) in [
-        (43_u64, 3_usize, BackgroundNoise::Swarm),
+        (143_u64, 3_usize, BackgroundNoise::Swarm),
+        (43, 3, BackgroundNoise::Swarm),
         (623, 3, BackgroundNoise::Mild),
         (133_u64, 2_usize, BackgroundNoise::Rough),
         (203, 2, BackgroundNoise::Swarm),
@@ -789,7 +790,7 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
             "seed {seed}: installed announced chunks require an accepted announcement"
         );
         report.expect_pass(&schedule);
-        if seed == 43 {
+        if seed == 143 {
             assert!(
                 report
                     .announced_backfill_chunks
@@ -1329,13 +1330,14 @@ fn same_schedule_produces_identical_trace() {
 /// start sooner and confirm 13 to 18 more frames. Seed 7 never retried. The two
 /// windows (#1244) moved the same two seeds: they stall less. Smaller packets (#1248) moved
 /// all three through `max_encoded_input_bytes` alone, and so did the fingerprint (#1260). Copies of
-/// late inputs (#1256) moved the second through the packet counts alone; no frame changed.
+/// late inputs (#1256) moved the second through the packet counts alone; no frame changed. The common start (#1252)
+/// moved all three.
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
-        (7, 0xadf8_c4f1_bb63_f002, [578, 579, 579]),
-        (0x5EED_CAFE, 0xcec1_693f_fef6_c1f7, [541, 542, 543]),
-        (41, 0x2ffe_1155_d40a_d9b6, [565, 566, 567]),
+        (7, 0xfec5_de10_5c2a_bcfe, [576, 577, 577]),
+        (0x5EED_CAFE, 0x3f3f_2888_6d9a_34c5, [539, 540, 541]),
+        (41, 0x992d_0286_8ad6_c00d, [563, 564, 564]),
     ];
 
     for (seed, expected_hash, expected_confirmed) in EXPECTED {
@@ -1375,8 +1377,9 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // Smaller packets (#1248) and the fingerprint (#1260) moved it through
     // `max_encoded_input_bytes` alone. Survivors that can serve too (#1250) moved it: their
     // endpoint for the joiner is ready before the directive arrives, and 4 more frames confirm.
-    const EXPECTED_HASH: u64 = 0x1ad2_da70_c3a2_76b8;
-    const EXPECTED_CONFIRMED: [i32; 4] = [889, 889, 890, 891];
+    // The common start (#1252) moved it: all players start later and level.
+    const EXPECTED_HASH: u64 = 0xadfe_2d0c_994f_ef03;
+    const EXPECTED_CONFIRMED: [i32; 4] = [888, 888, 889, 890];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
     let report = run(&schedule, &RunOptions::default());
@@ -3934,7 +3937,9 @@ fn h_asym_biases_throughput_without_wait_recommendations() {
     assert!(
         asymmetric_report.metrics[1].visual_frames > asymmetric_report.metrics[0].visual_frames
     );
-    assert!(asymmetric_report.metrics[0].stall_count > asymmetric_report.metrics[1].stall_count);
+    // Half a round trip is not the one-way time here, so player 1 starts seven frames early and
+    // stalls instead (#1252).
+    assert!(asymmetric_report.metrics[0].stall_count < asymmetric_report.metrics[1].stall_count);
     let final_sample = asymmetric_report
         .progress_samples
         .last()
@@ -3945,8 +3950,8 @@ fn h_asym_biases_throughput_without_wait_recommendations() {
         .expect("matched symmetric control records bounded samples");
     assert_eq!(
         final_sample.current_frames[1] - final_sample.current_frames[0],
-        5,
-        "10/200 ms paths should produce the measured five-frame throughput split"
+        7,
+        "10/200 ms paths should produce the measured seven-frame throughput split"
     );
     assert_eq!(
         symmetric_final
@@ -4305,7 +4310,7 @@ fn rollback_cpu_feedback_is_bounded_without_runaway_resimulation() {
             total_resimulation(&fixed_spike),
             total_resimulation(&cpu_spike)
         ),
-        (9_643, 4_695),
+        (9_640, 4_692),
         "the full-run cumulative-resimulation result changed"
     );
     println!("H-META-RB late resimulation clean={clean_late} spike={spike_late}");
@@ -5712,10 +5717,10 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
 /// ends just after the first survivor commits the freeze while another is
 /// still below it. A 750-step run lets every survivor catch up, which left the
 /// row vacuous: making the arm fail unconditionally kept it green (#990). These
-/// interleavings end 21 to 30 steps after the remove at step 618. They came
-/// from a search over end steps 624 to 747 in strides of 3, PCT seeds `0..24`
-/// and 0 to 2 priority changes, which reached the arm in 109 of 3,024 runs, all
-/// ending between steps 639 and 660. Each run must pass, and together they
+/// interleavings end 20 to 25 steps after the remove at step 618. They came
+/// from a search over end steps 634 to 663, PCT seeds `0..16` and 0 to 2
+/// priority changes, which reached the arm in 204 of 1,440 runs, from step 635
+/// on (repeated for #1252, which moved the start). Each run must pass, and together they
 /// must reach the arm (`lagging_freeze_observations_skipped`), so a protocol
 /// change that moves them all out of that window fails here instead of
 /// passing vacuously. The arm is also pinned by
@@ -5743,9 +5748,9 @@ fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     // so the interleaving itself differs from the original 750-step one.
     let interleavings = [
         (642_u32, 9_u64, 1_u32),
-        (639, 0, 2),
-        (645, 13, 0),
-        (648, 14, 0),
+        (638, 13, 2),
+        (640, 1, 0),
+        (643, 14, 2),
     ];
     let mut skipped = 0;
     let mut runs = Vec::new();

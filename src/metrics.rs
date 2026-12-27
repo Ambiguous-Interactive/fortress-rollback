@@ -897,12 +897,14 @@ pub enum MessageKind {
     InputRequest,
     /// A copy of a third player's inputs, answering an [`InputRequest`](Self::InputRequest).
     RelayedInput,
+    /// Says that the sender has connected to every player.
+    Ready,
 }
 
 impl MessageKind {
     /// The number of message categories.
     ///
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 26;
 
     /// Every category, in declaration (wire-discriminant) order. Its length is
     /// [`Self::COUNT`].
@@ -932,6 +934,7 @@ impl MessageKind {
         Self::DropAbort,
         Self::InputRequest,
         Self::RelayedInput,
+        Self::Ready,
     ];
 
     /// A stable snake_case label for this category, suitable for logging or as a
@@ -964,6 +967,7 @@ impl MessageKind {
             Self::DropAbort => "drop_abort",
             Self::InputRequest => "input_request",
             Self::RelayedInput => "relayed_input",
+            Self::Ready => "ready",
         }
     }
 
@@ -996,6 +1000,7 @@ impl MessageKind {
             Self::DropAbort => 22,
             Self::InputRequest => 23,
             Self::RelayedInput => 24,
+            Self::Ready => 25,
         }
     }
 }

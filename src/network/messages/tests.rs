@@ -405,6 +405,7 @@ fn message_body_kind_maps_every_variant() {
             }),
             MessageKind::InputRequest,
         ),
+        (MessageBody::Ready(Ready { all: false }), MessageKind::Ready),
         (
             MessageBody::RelayedInput(RelayedInput {
                 player: 0,

@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
 - **Breaking:** the packets of protocol v6 are smaller: with 4-byte inputs, 40% fewer bytes for 2 players and 66% for 16. `Message` no longer implements `Deserialize`: decode with `codec::decode_message`, which bounds the memory a packet can claim (#1248).
 - **Breaking:** with three or more machines, the new `FortressEvent::InputMismatch` reports within about one round trip that a player sent different inputs to different players. It is a warning: the match goes on. It costs 4 bytes in each input packet (#1260).
-- **Breaking:** `MessageKind` has the new variants `InputRequest` and `RelayedInput`, and `MessageKind::COUNT` is 25. Older builds of protocol v6 do not know these messages (#1256).
+- **Breaking:** `MessageKind` has the new variants `InputRequest`, `RelayedInput` and `Ready`, and `MessageKind::COUNT` is 26. Older builds of protocol v6 do not know these messages (#1252, #1256).
 
 ### Removed
 
@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Pre-existing:** with three or more machines, a player that kept its inputs or reports from one other player stopped the match for everybody. Now the others pass them on, and the match goes on after a freeze of about half a second. Nobody is removed (#1256).
+- **Pre-existing:** a match with packet loss froze for up to a second right after its start, because the players started at different times. Now they start together (#1252).
 - `start_synctest_session` reports violations found while it builds the session to the violation observer of the builder. Only the log had them (#1269).
 - **Pre-existing:** with three or more machines, a player can join a slot that every machine reserved with `add_reserved_player`, or rejoin when every machine sets `with_hot_join(true)`. Before, each attempt paused the match and timed out unless only the host could serve (#1250).
 - **Pre-existing:** under `ContinueWithout`, a player who lost the network for about the disconnect timeout often ended the match for all (22 to 30% of such simulated outages with 3 or more players). Now the others play on, and a halted player tells them that it is gone (#1255).

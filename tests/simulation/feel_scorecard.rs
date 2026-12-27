@@ -286,12 +286,12 @@ fn regressions(current: &Feel, base: &Feel) -> Vec<String> {
         .collect()
 }
 
-/// The approved targets of `docs/tuning.md` that `feel` misses, one line each. The start freeze
-/// is not checked: matches still start unevenly (#1252).
+/// The approved targets of `docs/tuning.md` that `feel` misses, one line each.
 fn missed_targets(feel: &Feel) -> Vec<String> {
     let mut targets = vec![
         ("stalls/min", feel.stalls_per_min, 5.0),
         ("longest freeze (ms)", feel.longest_freeze_ms as f64, 50.0),
+        ("start freeze (ms)", feel.start_freeze_ms as f64, 250.0),
         (
             "correction depth p99",
             f64::from(feel.correction_depth_p99),
@@ -397,7 +397,7 @@ fn a_worse_column_is_a_regression_and_a_better_one_is_not() {
         input_latency_ms: 32,
     };
     assert_eq!(regressions(&worse, &base).len(), 10);
-    assert_eq!(missed_targets(&worse).len(), 3);
+    assert_eq!(missed_targets(&worse).len(), 4);
     assert_eq!(regressions(&base, &worse), Vec::<String>::new());
 }
 

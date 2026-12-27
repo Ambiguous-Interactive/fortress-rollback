@@ -4852,13 +4852,13 @@ fn fallback_receives_a_relayed_prepare_through_a_broken_direct_link() {
 /// reported `StateDivergence` against the survivor on shared, certified
 /// frames (97..=100 and 97..=99). Each row varies when the removal lands
 /// inside the hold. The pinned frontier is the witness that the row still
-/// latches with that rollback pending: the target stops at frame 96, the
+/// latches with that rollback pending: the target stops at frame 95, the
 /// first survivor input it predicted once the hold began.
 #[test]
 fn live_target_failing_closed_with_a_pending_rollback_confirms_no_speculative_frame() {
     const HOLD_STEP: u32 = 100;
     const ROW_STEPS: u32 = 400;
-    const FIRST_PREDICTED_FRAME: i32 = 96;
+    const FIRST_PREDICTED_FRAME: i32 = 95;
     for (remove_step, release_step) in [(106, 128), (104, 140)] {
         let mut schedule = disruption_schedule(
             2,

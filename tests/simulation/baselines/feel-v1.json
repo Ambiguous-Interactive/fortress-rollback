@@ -11,11 +11,11 @@
     "waits_per_min": 0.0,
     "longest_freeze_ms": 0,
     "start_freeze_ms": 0,
-    "corrections_per_min": 270.0,
-    "correction_depth_p50": 3,
+    "corrections_per_min": 269.0625,
+    "correction_depth_p50": 4,
     "correction_depth_p99": 6,
-    "resimulated_frames_per_sec": 14.890625,
-    "kib_sent_per_sec": 2.2527618408203125,
+    "resimulated_frames_per_sec": 15.078125,
+    "kib_sent_per_sec": 2.2537002563476562,
     "input_latency_ms": 16
   },
   {
@@ -27,14 +27,14 @@
       "seeds": 4
     },
     "stalls_per_min": 0.0,
-    "waits_per_min": 3.75,
-    "longest_freeze_ms": 48,
-    "start_freeze_ms": 144,
-    "corrections_per_min": 511.25000000000006,
+    "waits_per_min": 0.9375,
+    "longest_freeze_ms": 0,
+    "start_freeze_ms": 48,
+    "corrections_per_min": 512.8125,
     "correction_depth_p50": 3,
     "correction_depth_p99": 6,
-    "resimulated_frames_per_sec": 28.505208333333332,
-    "kib_sent_per_sec": 5.0646616617838545,
+    "resimulated_frames_per_sec": 28.322916666666668,
+    "kib_sent_per_sec": 5.048126220703125,
     "input_latency_ms": 16
   },
   {
@@ -46,14 +46,14 @@
       "seeds": 4
     },
     "stalls_per_min": 0.0,
-    "waits_per_min": 6.328125,
+    "waits_per_min": 2.109375,
     "longest_freeze_ms": 0,
-    "start_freeze_ms": 320,
-    "corrections_per_min": 733.125,
+    "start_freeze_ms": 48,
+    "corrections_per_min": 729.140625,
     "correction_depth_p50": 3,
     "correction_depth_p99": 6,
-    "resimulated_frames_per_sec": 40.80859375,
-    "kib_sent_per_sec": 7.7106170654296875,
+    "resimulated_frames_per_sec": 40.2890625,
+    "kib_sent_per_sec": 7.7059326171875,
     "input_latency_ms": 16
   },
   {
@@ -65,14 +65,14 @@
       "seeds": 4
     },
     "stalls_per_min": 0.0,
-    "waits_per_min": 5.625,
+    "waits_per_min": 0.0,
     "longest_freeze_ms": 0,
-    "start_freeze_ms": 128,
-    "corrections_per_min": 611.25,
+    "start_freeze_ms": 0,
+    "corrections_per_min": 652.03125,
     "correction_depth_p50": 2,
-    "correction_depth_p99": 5,
-    "resimulated_frames_per_sec": 22.08203125,
-    "kib_sent_per_sec": 6.899295806884766,
+    "correction_depth_p99": 4,
+    "resimulated_frames_per_sec": 21.27734375,
+    "kib_sent_per_sec": 6.885974884033203,
     "input_latency_ms": 16
   }
 ]

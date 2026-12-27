@@ -6,7 +6,7 @@
 use super::*;
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, FloorReply, FloorRequest, Input, InputAck, InputRequest,
-    Message, MessageBody, MessageHeader, QualityReply, QualityReport, RelayedInput,
+    Message, MessageBody, MessageHeader, QualityReply, QualityReport, Ready, RelayedInput,
     SessionConfigBlock, SlotClaim, SyncReply, SyncRequest,
 };
 
@@ -1190,6 +1190,9 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                 };
                 MessageBody::RelayedInput(RelayedInput { player, input })
             })
+            .boxed(),
+        any::<bool>()
+            .prop_map(|all| MessageBody::Ready(Ready { all }))
             .boxed(),
         any::<u8>()
             .prop_map(|reason| MessageBody::Goodbye(Goodbye { reason }))

@@ -10443,6 +10443,7 @@ impl<T: Config> UdpProtocol<T> {
     pub(crate) fn force_running_for_tests(&mut self) {
         self.state = ProtocolState::Running;
         self.remote_conn_id = 1;
+        self.peer_ready = Some(Ready { all: true });
     }
 
     /// Seeds the acknowledged frame that a connect-status nudge needs.

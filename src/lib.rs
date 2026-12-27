@@ -1369,7 +1369,8 @@ where
 /// [`current_state`]: crate::P2PSession::current_state
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionState {
-    /// The session is establishing the connection to its remote peers. A session that halted after
+    /// The session is establishing the connection to its remote peers, or waits up to two seconds
+    /// until they are connected to each other too. A session that halted after
     /// a disconnect or a failed removal also reports this state, and does not advance again.
     Synchronizing,
     /// The session is synchronized: it takes input and advances frames.

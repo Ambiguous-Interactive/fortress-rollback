@@ -8,6 +8,7 @@ use fortress_rollback::{
     FortressError, FortressEvent, IncompatibleSessionReason, InputQueueConfig, PlayerHandle,
     PlayerType, ProtocolConfig, SessionBuilder, SessionState,
 };
+use std::time::{Duration, Instant};
 
 fn protocol_config(clock: &TestClock, seed: u64) -> ProtocolConfig {
     ProtocolConfig {
@@ -395,8 +396,12 @@ fn every_pair_of_builder_presets_can_play_together() -> Result<(), FortressError
                 .add_player(PlayerType::Remote(addr_a), PlayerHandle::new(0))?
                 .add_player(PlayerType::Local, PlayerHandle::new(1))?
                 .start_p2p_session(socket_b)?;
-            // The channel answers each poll at once, so no retry timer has to fire.
-            for _ in 0..200 {
+            // The channel answers each poll at once, but the start waits for one more trip in real time.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < deadline
+                && (session_a.current_state(), session_b.current_state())
+                    != (SessionState::Running, SessionState::Running)
+            {
                 session_a.poll_remote_clients();
                 session_b.poll_remote_clients();
             }

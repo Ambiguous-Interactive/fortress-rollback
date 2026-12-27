@@ -786,6 +786,7 @@ graph TD
     FLOORREP["FloorReply<br/>(Per-slot pessimistic floors)"]
     INREQ["InputRequest<br/>(Ask for withheld inputs)"]
     RELAYED["RelayedInput<br/>(A third player's inputs)"]
+    READY["Ready<br/>(Connected to everybody)"]
     KEEPALIVE["KeepAlive<br/>(Idle connection upkeep)"]
     GOODBYE["Goodbye<br/>(Best-effort disconnect)"]
 
@@ -804,6 +805,7 @@ graph TD
     BODY --> FLOORREP
     BODY --> INREQ
     BODY --> RELAYED
+    BODY --> READY
     BODY --> KEEPALIVE
     BODY --> GOODBYE
 ```

@@ -1783,7 +1783,8 @@ fn remove_player_with_a_coordinator_link_still_synchronizing(
         }
     };
 
-    poll(&mut sessions, &mut events, 40);
+    // The connected players wait two seconds for the others before they start (#1252).
+    poll(&mut sessions, &mut events, 60);
     let states: Vec<_> = sessions.iter().map(P2PSession::current_state).collect();
     let staged: Vec<_> = (0..num_players)
         .map(|peer| {
@@ -10033,7 +10034,8 @@ fn rebased_timeout_does_not_become_lone_explicit_drop_after_epoch_shrink(
         }
         sess_b.poll_remote_clients();
         sess_a.poll_remote_clients();
-        if silent > timeout + POLL_INTERVAL_DETERMINISTIC {
+        // Only this poll stages the race. One later, C has answered A.
+        if silent >= timeout {
             break;
         }
         assert_eq!(

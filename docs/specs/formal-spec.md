@@ -607,6 +607,7 @@ MessageBody =
     | FloorReply { round_seq: u32, floors: Vec<Frame> }  -- relay's per-slot pessimistic floors
     | InputRequest { player: u16, frame: Frame }         -- tag 23: asks for inputs that `player` withholds
     | RelayedInput { player: u16, input: Input }         -- tag 24: the copy, with `player`'s last reports
+    | Ready { all: bool }                                -- tag 25: connected to everybody; `all`: so are all others
     -- Tags 10-16 are reserved in every build; their bodies are handled only with
     -- cfg(feature = "hot-join"):
     | JoinRequest { player_handle: usize }
