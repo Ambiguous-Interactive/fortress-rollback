@@ -303,9 +303,6 @@ pub enum Withheld {
     NothingButClaimsRemovedEarly(usize),
     /// Withholds nothing, but reports that every other player was removed.
     NothingButClaimsAllRemoved,
-    /// Withholds nothing, but asks with every packet for copies of all inputs from this many frames
-    /// ago on (#1284).
-    NothingButAsksForCopies(i32),
 }
 
 /// One [`FortressEvent::InputMismatch`] that a peer received.

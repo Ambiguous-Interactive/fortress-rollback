@@ -1,8 +1,8 @@
 //! The rule for copies, checked over every case of one input and two versions.
 
 use super::{
-    chosen, supported, Input, InputRequest, Late, Missing, RelayedInput, Trust, Usage, BURST_BYTES,
-    BYTES_PER_SECOND, MAX_BYTES, TRUST_ONE_AFTER,
+    chosen, supported, Input, InputRequest, Late, Limit, Missing, RelayedInput, Trust,
+    ANSWERS_AT_ONCE, MAX_BYTES, TRUST_ONE_AFTER,
 };
 use crate::frame_info::PlayerInput;
 use crate::network::messages::{ConnectionStatus, DropPrepare};
@@ -113,25 +113,32 @@ fn late_counts_until_the_first_missing_frame_arrives() {
     assert_eq!(by(950, 950, 95, 95), 0);
 }
 
+/// An honest player asks once per interval or less, and its requests can bunch up on the way.
 #[test]
-fn the_usage_of_an_asker_fades_at_the_allowed_rate() {
+fn an_honest_asker_never_meets_the_limit() {
+    let interval = Duration::from_micros(12_500);
     let start = Instant::now();
-    let mut usage = Usage {
-        bytes: 3 * BYTES_PER_SECOND,
-        at: start,
-    };
-    usage.fade(start);
-    assert_eq!(usage.bytes, 3 * BYTES_PER_SECOND);
-    // Many short steps count as much as a long one, except for parts of a byte.
-    for step in 1..=10_000 {
-        usage.fade(start + Duration::from_micros(100) * step);
+    for (steps, spacing) in [(1, 12_500), (1, 16_667), (ANSWERS_AT_ONCE, 16_667)] {
+        let mut limit = Limit { paid_until: start };
+        for request in 0..10_000_u32 {
+            // Each group arrives together, at the time of its last request.
+            let at = (request / steps * steps + steps - 1) * spacing;
+            let at = start + Duration::from_micros(u64::from(at));
+            assert!(limit.allows(at, interval), "request {request} by {steps}");
+        }
     }
-    let left = usage.bytes.abs_diff(2 * BYTES_PER_SECOND);
-    assert!(left <= 1000, "{left}");
-    usage.fade(start + Duration::from_secs(2));
-    assert!(usage.bytes.abs_diff(BYTES_PER_SECOND) <= 1000);
-    usage.fade(start + Duration::from_secs(9));
-    assert_eq!(usage.bytes, 0);
+}
+
+/// The loop in the user guide polls about once per millisecond, and each poll can hold a request.
+#[test]
+fn a_flood_of_requests_gets_one_answer_per_interval() {
+    let interval = Duration::from_micros(12_500);
+    let start = Instant::now();
+    let mut limit = Limit { paid_until: start };
+    let answers = (0..10_000)
+        .filter(|&millis| limit.allows(start + Duration::from_millis(millis), interval))
+        .count();
+    assert_eq!(answers, 800 + ANSWERS_AT_ONCE as usize - 1);
 }
 
 /// 32 bytes, so that [`MAX_BYTES`] is a whole number of frames that the input queue can hold.
@@ -216,21 +223,31 @@ fn an_answer_holds_as_many_frames_as_fit() {
     assert_eq!(answer.input.start_frame, Frame::new(7));
 }
 
+/// The limit counts for one asker and one author, whichever of its players the request names.
 #[test]
-fn an_asker_gets_no_more_answers_above_its_limit() {
+fn a_flood_does_not_use_up_the_answers_for_others() {
     let mut session = session(8);
-    let mut answered = |bytes| {
-        let at = session.coordinated_drop_now();
-        let usage = Usage { bytes, at };
-        session.input_relay.usage.insert(ASKER, usage);
-        let endpoint = session.endpoint_of_mut(ASKER).unwrap();
-        endpoint.request_input_for_tests(ask(0));
-        session.answer_input_requests();
-        session.input_relay.usage[&ASKER].bytes > bytes
+    let far_ahead = Instant::now() + Duration::from_secs(60);
+    let used_up = Limit {
+        paid_until: far_ahead,
     };
-    assert!(answered(0));
-    // A second above the limit, so that the time that passes here does not matter.
-    assert!(!answered(BURST_BYTES + BYTES_PER_SECOND));
+    session.input_relay.limits.insert((ASKER, AUTHOR), used_up);
+    let other = PlayerHandle::new(3);
+    for asker in [ASKER, other] {
+        let endpoint = session.endpoint_of_mut(asker).unwrap();
+        endpoint.request_input_for_tests(ask(0));
+    }
+    session.answer_input_requests();
+    let limits = &session.input_relay.limits;
+    assert_eq!(limits[&(ASKER, AUTHOR)].paid_until, far_ahead);
+    assert!(limits.contains_key(&(other, AUTHOR)));
+    let sent = |session: &mut P2PSession<WideConfig>, player| {
+        let endpoint = session.endpoint_of_mut(player).unwrap();
+        endpoint.queued_kinds_for_tests()
+    };
+    let relayed = crate::MessageKind::RelayedInput;
+    assert!(!sent(&mut session, ASKER).contains(&relayed));
+    assert!(sent(&mut session, other).contains(&relayed));
 }
 
 #[test]

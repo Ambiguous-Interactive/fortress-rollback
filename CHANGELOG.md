@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A player on one slow link in a match of three asks for less than half as many needless copies of inputs. A player that asks for copies all the time gets 64 KiB per second from each other player at most (#1284).
+- A player on one slow link in a match of three asks for 31% fewer needless copies of inputs. A player that floods another one with such requests gets at most one answer per author and 12.5 ms at 60 frames per second (#1284).
 
 ### Fixed
 

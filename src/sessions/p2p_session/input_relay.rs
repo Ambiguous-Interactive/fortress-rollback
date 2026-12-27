@@ -26,17 +26,19 @@ const TRUST_ONE_AFTER: Duration = Duration::from_millis(250);
 const SILENT_AFTER: Duration = Duration::from_millis(50);
 /// How long a player keeps asking at once after it last needed a copy.
 const REMEMBER: Duration = Duration::from_secs(10);
-/// After so many requests that brought nothing new, a player asks at [`SLOW_INTERVAL`] only.
-const USELESS_REQUESTS: u32 = 40;
+/// After requests for so long that brought nothing new, a player asks at [`SLOW_INTERVAL`] only. This
+/// counts the shortest time between two requests, which take a third longer at 60 polls per second.
+const USELESS_FOR: Duration = Duration::from_millis(800);
+/// But not while the author has only just fallen silent, whatever happened before. So a liar cannot
+/// make the others slow first and withhold its inputs then.
+const FRESH_SILENCE: Duration = Duration::from_secs(1);
 const SLOW_INTERVAL: Duration = Duration::from_millis(200);
 /// The author answers pings itself, so its round trip may be a lie.
 const LONGEST_ROUND_TRIP: Duration = Duration::from_millis(500);
 /// The input bytes of one answer. The built-in sockets receive at most 4096 bytes.
 const MAX_BYTES: usize = 3072;
-/// The input bytes that one machine can ask for: at once, and per second after that. An honest player
-/// asks for the inputs of one author, which are far less.
-const BURST_BYTES: u64 = 16 * 1024;
-const BYTES_PER_SECOND: u64 = 64 * 1024;
+/// So many answers can go out at once, because requests bunch up on the way.
+const ANSWERS_AT_ONCE: u32 = 8;
 
 /// What this session misses from one other machine.
 #[derive(Default)]
@@ -78,26 +80,21 @@ struct Trust {
     reports: bool,
 }
 
-/// What one machine has asked for lately.
+/// Lets one answer through per interval, and [`ANSWERS_AT_ONCE`] after a pause.
 #[derive(Clone, Copy)]
-struct Usage {
-    bytes: u64,
-    at: Instant,
+struct Limit {
+    /// When all answers so far would have been sent at one per interval.
+    paid_until: Instant,
 }
 
-impl Usage {
-    /// What is left of the usage at `now`.
-    fn fade(&mut self, now: Instant) {
-        let elapsed = now.saturating_duration_since(self.at).as_millis();
-        let faded = u64::try_from(elapsed)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(BYTES_PER_SECOND)
-            / 1000;
-        // Less than one byte: keep the time, so that frequent calls add up.
-        if faded > 0 {
-            self.bytes = self.bytes.saturating_sub(faded);
-            self.at = now;
+impl Limit {
+    fn allows(&mut self, now: Instant, interval: Duration) -> bool {
+        let ahead = self.paid_until.saturating_duration_since(now);
+        let allowed = ahead <= interval.saturating_mul(ANSWERS_AT_ONCE - 1);
+        if allowed {
+            self.paid_until = self.paid_until.max(now) + interval;
         }
+        allowed
     }
 }
 
@@ -105,8 +102,8 @@ impl Usage {
 pub(super) struct InputRelay {
     /// By the first player of the author.
     missing: BTreeMap<PlayerHandle, Missing>,
-    /// By the first player of the asker.
-    usage: BTreeMap<PlayerHandle, Usage>,
+    /// By the first player of the asker, and that of the author.
+    limits: BTreeMap<(PlayerHandle, PlayerHandle), Limit>,
 }
 
 /// The copy that most machines sent, if two agree or one is enough. In a tie the first wins.
@@ -154,19 +151,24 @@ impl<T: Config> P2PSession<T> {
         }
         let now = self.coordinated_drop_now();
         for (peer, request) in asked {
-            let unused = Usage { bytes: 0, at: now };
-            let usage = self.input_relay.usage.entry(peer).or_insert(unused);
-            usage.fade(now);
-            if usage.bytes >= BURST_BYTES {
+            let player = PlayerHandle::new(usize::from(request.player));
+            let Some(author) = self.endpoint_of_mut(player) else {
+                continue;
+            };
+            // As often as an honest player asks. The game may poll far more often than that.
+            let interval = author.floor_request_interval();
+            let Some(&author) = author.handle_slice().first() else {
+                continue;
+            };
+            let limits = &mut self.input_relay.limits;
+            let unused = Limit { paid_until: now };
+            let limit = limits.entry((peer, author)).or_insert(unused);
+            if !limit.allows(now, interval) {
                 continue;
             }
             let Some(answer) = self.relayed_input(peer, request) else {
                 continue;
             };
-            if let Some(usage) = self.input_relay.usage.get_mut(&peer) {
-                let bytes = u64::try_from(answer.input.bytes.len()).unwrap_or(u64::MAX);
-                usage.bytes = usage.bytes.saturating_add(bytes);
-            }
             if let Some(endpoint) = self.endpoint_of_mut(peer) {
                 endpoint.send_relayed_input(answer);
             }
@@ -383,11 +385,18 @@ impl<T: Config> P2PSession<T> {
         if accepted.input || accepted.reports {
             missing.useless_requests = 0;
         }
-        let interval = if missing.useless_requests < USELESS_REQUESTS {
-            self.endpoint_of_mut(author)?.floor_request_interval()
-        } else {
-            SLOW_INTERVAL
+        let fell_silent = |needed: bool, last: Option<Instant>| {
+            needed
+                && silent_for(last, ASK_AFTER)
+                && last.is_some_and(|at| now.saturating_duration_since(at) < FRESH_SILENCE)
         };
+        let fresh =
+            fell_silent(needed.input, last_input) || fell_silent(needed.reports, last_report);
+        let mut interval = self.endpoint_of_mut(author)?.floor_request_interval();
+        let useless_for = interval.saturating_mul(missing.useless_requests);
+        if !fresh && useless_for >= USELESS_FOR {
+            interval = SLOW_INTERVAL;
+        }
         if missing
             .asked_at
             .is_none_or(|at| now.saturating_duration_since(at) >= interval)

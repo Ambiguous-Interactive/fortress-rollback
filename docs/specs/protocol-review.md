@@ -320,10 +320,12 @@ fault. So nobody is blamed or removed. Instead, the others pass the inputs on:
    lack an input that others report, or a report about inputs that this session holds. It must also be
    half a prediction window behind, so a paused game asks for nothing.
 2. The session then asks all other machines for a copy (`InputRequest`). They answer with the inputs and
-   with the last reports of that player (`RelayedInput`). After 40 requests that brought nothing new,
-   it asks only every 200 ms. That holds until a copy helps, or until 10 seconds pass without a request.
-   Each machine answers another one with 64 KiB of inputs per second at most, after a first 16 KiB
-   (#1284). So nobody can use up another player's bandwidth by asking.
+   with the last reports of that player (`RelayedInput`). After about a second of requests that
+   brought nothing new, it asks only every 200 ms. That holds until a copy helps, or until 10 seconds
+   pass without a request. In the first second after the author falls silent, it always asks at full
+   speed, so a liar cannot make the others slow first. Each machine answers another one as often as an
+   honest one asks: once per 12.5 ms and author at 60 frames per second, and 8 times at once after a
+   pause (#1284). Before, a game that polls 1,000 times per second could be made to answer each time.
 3. With four or more machines, a copy counts only if two machines send the same one. So one liar can
    never forge an input, whatever is lost or crashes.
 4. With three machines, only one other can answer. Its copy counts after 250 ms on top of the round trip.
@@ -361,7 +363,7 @@ and input delays of 0 to 5. At 60 ms and 1% loss:
 
 Without a liar, a match at 1% loss and equal links sends no request at all. One link that is much slower
 than the way around it does cause requests. With three players and 250 ms against 10 ms one way, they
-bring nothing, because a copy waits for as long as the slow link takes. There are now 164 in 11 seconds,
+bring nothing, because a copy waits for as long as the slow link takes. There are now 270 in 11 seconds,
 392 before. With four or five players the copies help: they arrive before the slow link delivers.
 
 What still stops a match:

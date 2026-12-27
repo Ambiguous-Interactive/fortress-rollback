@@ -10633,6 +10633,11 @@ impl<T: Config> UdpProtocol<T> {
         self.on_input_request(request);
     }
 
+    /// The messages that wait to be sent.
+    pub(crate) fn queued_kinds_for_tests(&self) -> Vec<crate::MessageKind> {
+        self.send_queue.iter().map(Message::kind).collect()
+    }
+
     /// The peer sends a copy.
     pub(crate) fn relay_input_for_tests(&mut self, copy: &RelayedInput) {
         self.on_relayed_input(copy);

@@ -56,7 +56,6 @@ struct InputPacket {
 
 impl InputPacket {
     const INPUT: u8 = 2;
-    const INPUT_REQUEST: u8 = 23;
     const RELAYED_INPUT: u8 = 24;
 
     fn split(message: &Message) -> Option<Self> {
@@ -128,18 +127,6 @@ impl InputPacket {
         report.extend([0, 0]);
         let end = at + width(self.reports[at]);
         self.reports.splice(at..end, report);
-    }
-
-    /// Asks for a copy of `player`'s inputs, from `frames` before this packet on.
-    fn ask_for_copy(&self, player: usize, frames: i32) -> Message {
-        let mut bytes = self.header.to_vec();
-        bytes[8] = Self::INPUT_REQUEST;
-        bytes.extend((player as u16).to_le_bytes());
-        let from = i32::from_le_bytes(self.start_frame).saturating_sub(frames);
-        bytes.extend(from.max(0).to_le_bytes());
-        fortress_rollback::codec::decode_message(&bytes)
-            .expect("a valid message")
-            .0
     }
 
     fn join(&self) -> Message {
@@ -246,13 +233,6 @@ impl NonBlockingSocket<SocketAddr> for WithholdSocket {
                 }
             },
             Withheld::InputPackets | Withheld::AllButOneStepIn(_) => {},
-            Withheld::NothingButAsksForCopies(frames) => {
-                self.inner.send_to(msg, addr);
-                for player in (0..self.addrs.len()).filter(|it| self.addrs[*it] != *addr) {
-                    let ask = packet.ask_for_copy(player, frames);
-                    self.inner.send_to(&ask, addr);
-                }
-            },
             Withheld::Removals => {
                 packet.hide_removals();
                 self.inner.send_to(&packet.join(), addr);
