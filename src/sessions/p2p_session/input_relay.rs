@@ -26,10 +26,13 @@ const TRUST_ONE_AFTER: Duration = Duration::from_millis(250);
 const SILENT_AFTER: Duration = Duration::from_millis(50);
 /// How long a player keeps asking at once after it last needed a copy.
 const REMEMBER: Duration = Duration::from_secs(10);
+/// Copies that bring nothing new for this long are asked for at [`SLOW_INTERVAL`] only.
+const USELESS_AFTER: Duration = Duration::from_secs(1);
+const SLOW_INTERVAL: Duration = Duration::from_millis(200);
 /// The author answers pings itself, so its round trip may be a lie.
 const LONGEST_ROUND_TRIP: Duration = Duration::from_millis(500);
-/// The input bytes of one answer.
-const MAX_BYTES: usize = 1024;
+/// The input bytes of one answer. The built-in sockets receive at most 4096 bytes.
+const MAX_BYTES: usize = 3072;
 
 /// What this session misses from one other machine.
 #[derive(Default)]
@@ -41,6 +44,8 @@ struct Missing {
     inputs_needed_at: Option<Instant>,
     reports_needed_at: Option<Instant>,
     asked_at: Option<Instant>,
+    /// When a copy last brought something new, or since when this session asks.
+    useful_at: Option<Instant>,
     /// The newest answer of each machine, by its first player.
     offers: BTreeMap<PlayerHandle, Input>,
 }
@@ -73,7 +78,7 @@ struct Trust {
 pub(super) struct InputRelay(BTreeMap<PlayerHandle, Missing>);
 
 /// The copy that most machines sent, if two agree or one is enough. In a tie the first wins.
-fn chosen<'a>(copies: &[&'a [u8]], one_is_enough: bool) -> Option<&'a [u8]> {
+fn chosen<C: Copy + PartialEq>(copies: &[C], one_is_enough: bool) -> Option<C> {
     let mut best = None;
     let mut votes = usize::from(!one_is_enough);
     for copy in copies {
@@ -140,14 +145,11 @@ impl<T: Config> P2PSession<T> {
         if status.disconnected {
             return None;
         }
-        // An honest player misses no more than the window, so a request cannot ask for a long search.
-        let history = i32::try_from(self.rollback_window.saturating_mul(2)).unwrap_or(i32::MAX);
-        let oldest = Frame::new(status.last_frame.as_i32().saturating_sub(history));
         // The asker may not know the first frame that the author sent.
         let from = if request.frame.is_null() {
             author.first_input()?
         } else {
-            request.frame.max(oldest)
+            request.frame
         };
         let mut input = Input {
             peer_connect_status: (0..self.num_players)
@@ -157,6 +159,7 @@ impl<T: Config> P2PSession<T> {
             blank_reference: true,
             ..Input::default()
         };
+        // Ends at the first frame that the input queue does not hold, so nobody can ask for a long search.
         for frame in from.as_i32()..=status.last_frame.as_i32() {
             let before = input.bytes.len();
             let complete = author.handle_slice().iter().all(|&player| {
@@ -177,18 +180,16 @@ impl<T: Config> P2PSession<T> {
     }
 
     fn recover_withheld_inputs(&mut self) {
-        // A removal fills in the last inputs itself, and a join has its own rules.
-        #[cfg(feature = "hot-join")]
-        let busy = self.hot_join.npeer.is_some()
-            || !self.hot_join.joining.is_empty()
-            || self.hot_join.pending_reactivation.is_some();
-        #[cfg(not(feature = "hot-join"))]
-        let busy = false;
-        if busy || self.coordinated_drop_is_running() {
+        // A removal fills in the last inputs itself.
+        let removal = &self.coordinated_drop;
+        let removes = removal.active.is_some()
+            || !removal.queued.is_empty()
+            || !removal.deferred_prepares.is_empty();
+        if removes {
             self.input_relay.0.clear();
             return;
         }
-        let now = self.now();
+        let now = self.coordinated_drop_now();
         let mut relay = std::mem::take(&mut self.input_relay);
         for endpoint in self.player_reg.remotes.values_mut() {
             let Some(&from) = endpoint.handles().first() else {
@@ -228,10 +229,6 @@ impl<T: Config> P2PSession<T> {
         let endpoint = self
             .fold_endpoints()
             .find(|endpoint| endpoint.handle_slice().contains(&author))?;
-        // A silent author may be gone. Its removal agrees on its last inputs.
-        if !endpoint.is_heard_steadily(now) {
-            return None;
-        }
         let received = self.local_connect_status.get(author.as_usize())?.last_frame;
         let mut others = 0_usize;
         let mut newest = Frame::NULL;
@@ -242,6 +239,13 @@ impl<T: Config> P2PSession<T> {
             let status = other.peer_connect_status(author);
             if status.disconnected {
                 return None;
+            }
+            // A joining machine cannot answer yet.
+            #[cfg(feature = "hot-join")]
+            if (self.hot_join.pending_reactivation.iter())
+                .any(|join| other.handle_slice().contains(&join.handle))
+            {
+                continue;
             }
             others += 1;
             newest = newest.max(status.last_frame);
@@ -295,11 +299,16 @@ impl<T: Config> P2PSession<T> {
             input: again(missing.inputs_needed_at, last_input),
             reports: again(missing.reports_needed_at, last_report),
         };
+        // A paused game keeps its last reports for good. So it must also be about to freeze.
+        let window = i32::try_from(self.rollback_window / 2).unwrap_or(i32::MAX);
+        let current = self.sync_layer.current_frame().as_i32();
+        let is_far = |frame: Frame| current.saturating_sub(frame.as_i32()) >= window;
         let needed = Trust {
-            input: again.input || inputs >= ASK_AFTER,
-            reports: again.reports || reports >= ASK_AFTER,
+            input: again.input || (inputs >= ASK_AFTER && is_far(received)),
+            reports: again.reports || (reports >= ASK_AFTER && is_far(reported)),
         };
         if !needed.input && !needed.reports {
+            missing.useful_at = None;
             return Some(());
         }
         // Two machines must agree, if there are two.
@@ -323,7 +332,15 @@ impl<T: Config> P2PSession<T> {
                 .next_input_frame()
                 .unwrap_or(Frame::NULL),
         };
-        let interval = self.endpoint_of_mut(author)?.floor_request_interval();
+        if accepted.input || accepted.reports {
+            missing.useful_at = Some(now);
+        }
+        let useful_at = *missing.useful_at.get_or_insert(now);
+        let interval = if now.saturating_duration_since(useful_at) < USELESS_AFTER {
+            self.endpoint_of_mut(author)?.floor_request_interval()
+        } else {
+            SLOW_INTERVAL
+        };
         if missing
             .asked_at
             .is_none_or(|at| now.saturating_duration_since(at) >= interval)
@@ -380,6 +397,13 @@ impl<T: Config> P2PSession<T> {
                 .map(|(slot, agreed)| (PlayerHandle::new(slot), *agreed))
                 .collect();
         let own = self.player_reg.local_player_handles_iter().next();
+        // An honest author stops at its window without this session's inputs, and then so does this
+        // session. So it never misses more than two windows.
+        let unsure = if one_is_enough.reports {
+            self.rollback_window.saturating_mul(2).saturating_add(32)
+        } else {
+            0
+        };
         let mut accepted = Trust::default();
         let Some(endpoint) = self.endpoint_of_mut(author) else {
             return accepted;
@@ -390,7 +414,7 @@ impl<T: Config> P2PSession<T> {
                 accepted.reports |= endpoint.accept_relayed_removal(player, agreed);
             }
             if let Some(Some(received)) = own.and_then(|own| reports.get(own.as_usize())) {
-                endpoint.accept_relayed_ack(*received);
+                endpoint.accept_relayed_ack(*received, unsure);
             }
         }
         if !needed.input {
@@ -398,31 +422,28 @@ impl<T: Config> P2PSession<T> {
         }
         loop {
             let width = endpoint.input_frame_width();
-            let next = endpoint.next_input_frame();
-            let copies: SmallVec<[(Frame, &[u8]); 4]> = offers
+            let first = || {
+                let starts = offers.values().map(|offer| offer.start_frame);
+                let starts: SmallVec<[Frame; 4]> = starts.collect();
+                chosen(&starts, one_is_enough.input).filter(|start| start.is_valid())
+            };
+            let Some(next) = endpoint.next_input_frame().or_else(first) else {
+                return accepted;
+            };
+            let copies: SmallVec<[&[u8]; 4]> = offers
                 .values()
                 .filter_map(|offer| {
-                    // A machine that asks for the first input does not know its frame.
-                    let next = next.unwrap_or(offer.start_frame);
                     let skip =
                         usize::try_from(next.as_i32().checked_sub(offer.start_frame.as_i32())?);
                     let from = skip.ok()?.checked_mul(width)?;
                     let copy = offer.bytes.get(from..from.checked_add(width)?)?;
-                    Some((next, copy))
+                    Some(copy)
                 })
                 .collect();
-            let Some(&(frame, _)) = copies.first() else {
+            let Some(input) = chosen(&copies, one_is_enough.input) else {
                 return accepted;
             };
-            let same_frame: SmallVec<[&[u8]; 4]> = copies
-                .iter()
-                .filter(|(of, _)| *of == frame)
-                .map(|(_, copy)| *copy)
-                .collect();
-            let Some(input) = chosen(&same_frame, one_is_enough.input) else {
-                return accepted;
-            };
-            if frame > wanted || !endpoint.accept_relayed_input(frame, input) {
+            if next > wanted || !endpoint.accept_relayed_input(next, input) {
                 return accepted;
             }
             accepted.input = true;

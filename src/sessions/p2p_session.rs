@@ -1739,13 +1739,10 @@ impl<T: Config> P2PSession<T> {
     /// Whether a live coordinated drop may change what [`Self::confirmed_frame`] folds, so a fold
     /// cached earlier in the poll must not be reused.
     fn coordinated_drop_may_change_confirmation(&self) -> bool {
-        self.coordinated_drop_is_running() || !self.coordinated_drop.committed.is_empty()
-    }
-
-    fn coordinated_drop_is_running(&self) -> bool {
         self.coordinated_drop.active.is_some()
             || !self.coordinated_drop.queued.is_empty()
             || !self.coordinated_drop.deferred_prepares.is_empty()
+            || !self.coordinated_drop.committed.is_empty()
     }
 
     /// Receives and sends network messages and processes the events they cause. Call it regularly,

@@ -103,6 +103,56 @@ fn inputs_withheld_from_one_player_stop_nobody() {
     }
 }
 
+/// The packets come too rarely for "heard now", and too often for a timeout.
+#[test]
+fn rare_packets_do_not_hide_that_inputs_are_withheld() {
+    for n_players in 3..=5 {
+        for steps in [35, 60, 100] {
+            let schedule = schedule(n_players, 60, 0.0, 1);
+            let what = Withheld::AllButOneStepIn(steps);
+            let report = withhold(&schedule, n_players - 1, &[1], what, None);
+            let confirmed = &report.final_confirmed;
+            assert!(confirmed.iter().all(|it| *it > 500), "{confirmed:?}");
+            assert_eq!(report.peer_event_counts.get(&EventKind::PeerDropped), None);
+        }
+    }
+}
+
+/// With input delay, the newest input is further ahead than the window.
+#[test]
+fn withheld_inputs_stop_nobody_with_input_delay_and_a_small_window() {
+    for (window, delay) in [(0, 2), (0, 5), (1, 5), (2, 5), (12, 5)] {
+        for what in [Withheld::Inputs, Withheld::Reports] {
+            let mut schedule = schedule(4, 60, 0.0, 1);
+            schedule.config.max_prediction = window;
+            schedule.config.input_delay = delay;
+            let honest = run(&schedule, &RunOptions::default()).final_confirmed[0];
+            let report = withhold(&schedule, 3, &[1], what, None);
+            let frames = report.final_confirmed.iter().min().unwrap();
+            assert!(
+                frames * 10 > honest * 7,
+                "window {window}, delay {delay}, {what:?}: {frames} of {honest}"
+            );
+        }
+    }
+}
+
+/// A join needs a confirmed frame, so it needs the inputs too.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_player_can_join_while_inputs_are_withheld() {
+    for n_players in 4..=5 {
+        let mut schedule = schedule(n_players, 60, 0.0, 1);
+        schedule.config.input_delay = 0;
+        let join = ScheduleEvent::HotJoin { slot: 2 };
+        schedule.events.push((300, join));
+        let what = Withheld::InputPackets;
+        let report = withhold(&schedule, n_players - 1, &[1], what, None);
+        let confirmed = &report.final_confirmed;
+        assert!(confirmed.iter().all(|frame| *frame > 540), "{confirmed:?}");
+    }
+}
+
 /// Two other players still have the inputs.
 #[test]
 fn inputs_withheld_from_two_players_stop_nobody() {
@@ -145,6 +195,23 @@ fn a_crash_while_inputs_are_withheld_removes_only_the_crashed_player() {
                     "{n_players} players, {what:?}: {confirmed}"
                 );
             }
+        }
+    }
+}
+
+/// The liar tells one player nothing of the removal, so that player cannot confirm past it.
+#[test]
+fn a_hidden_removal_stops_nobody() {
+    for n_players in 4..=5 {
+        let mut schedule = schedule(n_players, 60, 0.0, 1);
+        let kill = ScheduleEvent::PeerKill {
+            peer: n_players - 2,
+        };
+        schedule.events.push((250, kill));
+        let report = withhold(&schedule, n_players - 1, &[0], Withheld::Removals, None);
+        for player in (0..n_players).filter(|player| *player != n_players - 2) {
+            let confirmed = report.final_confirmed[player];
+            assert!(confirmed > 450, "{n_players} players: {confirmed}");
         }
     }
 }

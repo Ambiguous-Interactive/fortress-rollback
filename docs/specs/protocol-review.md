@@ -317,15 +317,19 @@ stop. No rule can remove the right player: a frozen report does not show which e
 fault. So nobody is blamed or removed. Instead, the others pass the inputs on:
 
 1. A player is late with something if its packets arrive, but for 100 ms longer than a round trip they
-   lack an input that others report, or a report about inputs that this session holds.
+   lack an input that others report, or a report about inputs that this session holds. It must also be
+   half a prediction window behind, so a paused game asks for nothing.
 2. The session then asks all other machines for a copy (`InputRequest`). They answer with the inputs and
-   with the last reports of that player (`RelayedInput`).
+   with the last reports of that player (`RelayedInput`). Answers that bring nothing new for a second
+   slow the requests down to one every 200 ms.
 3. With four or more machines, a copy counts only if two machines send the same one. So one liar can
    never forge an input, whatever is lost or crashes.
 4. With three machines, only one other can answer. Its copy counts after 250 ms on top of the round trip.
 5. A copy about a removed player counts only if this session has agreed to the same removal. So copies
    can complete a removal, but never cause one.
-6. For the next 10 seconds the session asks as soon as that player is silent for 50 ms.
+6. One other player may lie about what the silent one has received. So on its word alone, a session
+   keeps its newest inputs (two windows and 32 frames) for a resend.
+7. For the next 10 seconds the session asks as soon as that player is silent for 50 ms.
 
 | Machines | One withholds from one | One forges copies | One crashes as well |
 | ---: | --- | --- | --- |
@@ -341,7 +345,9 @@ three players. A forged copy then shows as different checksums. Only signed inpu
 
 The simulations hold back inputs, all input packets, all but one in 40, or only the reports, with 3 to 5
 players, 0 to 150 ms RTT and 0 to 5% loss, from the start or in the middle: 576 matches. Before, the match
-stopped for good. Now all go on, with a longest freeze of 0.67 s in play. At 60 ms and 1% loss:
+stopped for good. Now all go on, with a longest freeze of 0.67 s in play. They also go on if the liar
+sends only a rare keepalive, hides a removal, or another player joins, and with windows of 0 to 12 frames
+and input delays of 0 to 5. At 60 ms and 1% loss:
 
 | Machines | Longest freeze | Traffic of all | Traffic to the victim |
 | ---: | ---: | ---: | ---: |
@@ -349,7 +355,19 @@ stopped for good. Now all go on, with a longest freeze of 0.67 s in play. At 60 
 | 4 | 0.32 s | +11 to 16% | +12 to 35% |
 | 5 | 0.34 s | +9 to 13% | +21 to 39% |
 
-Without a liar, a match at 1% loss sends no request at all.
+Without a liar, a match at 1% loss and equal links sends no request at all. One link that is much slower
+than the way around it (150 ms against 10 ms one way) does cause requests.
+
+What still stops a match:
+
+- Inputs that are withheld from everybody, or from all but one of four or more machines.
+- An author that sends each helper different inputs, because then no two copies agree. The input
+  fingerprints report that.
+- Two liars that work together.
+
+While a machine is joining it cannot answer, so it does not count as another machine. With four machines
+the three-machine rule then holds until the join ends. An answer holds at most 3 KB. Above about 300 bytes
+of input per machine and frame, a long round trip makes the game slower while inputs are withheld.
 
 ## The other parts
 

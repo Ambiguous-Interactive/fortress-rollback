@@ -3003,6 +3003,7 @@ UNMAPPED_RELAY_FUNCTIONS = {
     "test_drive_frame_resets_the_floor_round_before_reading_the_fold "
     "(residual p2p-session-driver)",
     "new": "relay code builds values with new(), not this constructor",
+    "now": "relay code calls the endpoint's now(), not this method",
     "num_players": "relay code names a num_players field, not this accessor",
 }
 

@@ -2596,29 +2596,33 @@ impl<T: Config> UdpProtocol<T> {
         self.last_recv_time
     }
 
-    /// The first frame of the peer's input stream.
-    pub(crate) fn first_input(&self) -> Option<Frame> {
-        self.first_input
-    }
-
     /// The bytes of one frame of the peer's inputs.
     pub(crate) fn input_frame_width(&self) -> usize {
         self.recv_blank_reference.len()
     }
 
-    /// The first frame that the peer still owes, or `None` before its first input.
+    /// The first frame of the peer's input stream. Its input delay decides it.
+    pub(crate) fn first_input(&self) -> Option<Frame> {
+        self.first_input
+    }
+
+    /// The first frame that the peer still owes, or `None` if its stream may start anywhere.
     pub(crate) fn next_input_frame(&self) -> Option<Frame> {
         let last = self.last_recv_frame();
+        #[cfg(feature = "hot-join")]
+        if last.is_null() {
+            return self.first_input_frame;
+        }
         (!last.is_null()).then(|| last.saturating_next())
     }
 
     /// Accepts the peer's next input as if the peer had sent it.
     pub(crate) fn accept_relayed_input(&mut self, frame: Frame, bytes: &[u8]) -> bool {
         #[cfg(feature = "hot-join")]
-        if self.defer_input_processing
-            || self.last_recv_frame().is_null()
-                && self.first_input_frame.is_some_and(|first| first != frame)
-        {
+        if self.defer_input_processing {
+            return false;
+        }
+        if !frame.is_valid() || self.next_input_frame().is_some_and(|next| next != frame) {
             return false;
         }
         let input = InputBytes {
@@ -2673,8 +2677,11 @@ impl<T: Config> UdpProtocol<T> {
         new
     }
 
-    /// The peer told others that it holds this session's inputs up to `frame`.
-    pub(crate) fn accept_relayed_ack(&mut self, frame: Frame) {
+    /// The peer told others that it holds this session's inputs up to `frame`. The `unsure` newest
+    /// ones stay for a resend, because what cannot be sent again would stop the match.
+    pub(crate) fn accept_relayed_ack(&mut self, frame: Frame, unsure: usize) {
+        let limit = self.protocol_config.pending_output_limit;
+        let unsure = unsure.min(limit.saturating_sub(limit / 4));
         if self
             .pending_output
             .front()
@@ -2684,7 +2691,10 @@ impl<T: Config> UdpProtocol<T> {
                 .back()
                 .is_some_and(|input| input.frame >= frame)
         {
-            self.apply_ack_frame(frame);
+            let sure = self.pending_output.iter().rev().nth(unsure);
+            if let Some(sure) = sure.map(|input| input.frame) {
+                self.apply_ack_frame(frame.min(sure));
+            }
         }
     }
 

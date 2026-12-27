@@ -10639,11 +10639,15 @@ fn a_copy_of_the_wrong_size_is_refused() {
     let width = protocol.input_frame_width();
     assert!(!protocol.accept_relayed_input(Frame::new(0), &vec![0; width + 1]));
     assert_eq!(protocol.next_input_frame(), None);
+    for frame in [Frame::NULL, Frame::new(-3)] {
+        assert!(!protocol.accept_relayed_input(frame, &vec![0; width]));
+    }
     assert!(protocol.event_queue.is_empty());
 
     assert!(protocol.accept_relayed_input(Frame::new(0), &vec![0; width]));
     assert_eq!(protocol.next_input_frame(), Some(Frame::new(1)));
     assert_eq!(protocol.first_input(), Some(Frame::new(0)));
+    assert!(!protocol.accept_relayed_input(Frame::new(0), &vec![0; width]));
     assert_eq!(protocol.event_queue.len(), 1);
     // It is not from the peer, so it does not show that the peer sends inputs.
     assert_eq!(protocol.last_new_input(), None);
@@ -10685,9 +10689,26 @@ fn a_relayed_ack_counts_only_for_an_input_that_was_sent() {
         });
     }
     for frame in [-1, 2, 6, i32::MAX] {
-        protocol.accept_relayed_ack(Frame::new(frame));
+        protocol.accept_relayed_ack(Frame::new(frame), 0);
         assert_eq!(protocol.pending_output.len(), 3, "frame {frame}");
     }
-    protocol.accept_relayed_ack(Frame::new(4));
+    protocol.accept_relayed_ack(Frame::new(4), 0);
     assert_eq!(protocol.pending_output.len(), 1);
+}
+
+/// One other player may lie about what the peer holds. What it still misses must stay (#1256).
+#[test]
+fn an_unsure_relayed_ack_keeps_the_newest_inputs() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    for frame in 0..8 {
+        protocol.pending_output.push_back(InputBytes {
+            frame: Frame::new(frame),
+            bytes: vec![0; 4],
+        });
+    }
+    protocol.accept_relayed_ack(Frame::new(7), 5);
+    let kept = protocol.pending_output.iter().map(|it| it.frame.as_i32());
+    assert_eq!(kept.collect::<Vec<_>>(), [3, 4, 5, 6, 7]);
+    protocol.accept_relayed_ack(Frame::new(7), 5);
+    assert_eq!(protocol.pending_output.len(), 5);
 }

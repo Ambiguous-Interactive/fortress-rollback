@@ -287,10 +287,14 @@ pub enum Withheld {
     InputPackets,
     /// Lets one input packet through in this many steps.
     MostInputPackets(u32),
+    /// Drops every message, except one that is no input packet in this many steps.
+    AllButOneStepIn(u32),
     /// Repeats the inputs of the last honest packet, with true reports and acks.
     Inputs,
     /// Sends its own inputs, but freezes what it reports about the others.
     Reports,
+    /// Never reports that a player was removed.
+    Removals,
 }
 
 /// One [`FortressEvent::InputMismatch`] that a peer received.
@@ -2143,6 +2147,8 @@ struct WithholdSocket {
     current_step: Arc<AtomicU32>,
     /// Each victim's start frame, flags and input bytes from its last honest packet.
     kept: BTreeMap<SocketAddr, InputPacket>,
+    /// For [`Withheld::AllButOneStepIn`].
+    next_step: u32,
 }
 
 /// An encoded `Input`, split so that its inputs can be exchanged.
@@ -2181,6 +2187,22 @@ impl InputPacket {
             flags,
             reports: bytes[18..at].to_vec(),
             inputs: bytes[at..].to_vec(),
+        }
+    }
+
+    /// Clears the removed flag of every status, and the fingerprint, which covers the statuses.
+    fn hide_removals(&mut self) {
+        let extra = (self.flags & 2 != 0) as usize * 4 + (self.flags & 4 != 0) as usize * 4;
+        self.reports.drain(..extra);
+        self.flags &= 1;
+        let mut at = 1;
+        while at < self.reports.len() {
+            if self.reports[at] == 0x80 {
+                self.reports[at + 1] = 0;
+                at += 8;
+            } else {
+                at += 1;
+            }
         }
     }
 
@@ -2236,7 +2258,7 @@ impl BadHelper {
 }
 
 impl NonBlockingSocket<SocketAddr> for WithholdSocket {
-    fn send_to(&mut self, message: &Message, addr: &SocketAddr) {
+    fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
         let to_victim = self
             .options
             .victims
@@ -2244,19 +2266,29 @@ impl NonBlockingSocket<SocketAddr> for WithholdSocket {
             .any(|&it| self.addrs[it] == *addr);
         if let Some((_, helper)) = self.options.bad_helper.filter(|_| self.is_helper) {
             if !to_victim {
-                self.inner.send_to(message, addr);
-            } else if let Some(message) = helper.change(message) {
-                self.inner.send_to(&message, addr);
+                self.inner.send_to(msg, addr);
+            } else if let Some(changed) = helper.change(msg) {
+                self.inner.send_to(&changed, addr);
             }
             return;
         }
-        let packet = InputPacket::split(message).filter(|_| to_victim);
-        let Some(mut packet) = packet else {
-            self.inner.send_to(message, addr);
-            return;
-        };
         let step = self.current_step.load(Ordering::Relaxed);
         let active = (self.options.from_step..self.options.until_step).contains(&step);
+        let packet = InputPacket::split(msg).filter(|_| to_victim);
+        if let Withheld::AllButOneStepIn(steps) = self.options.what {
+            let passes = packet.is_none() && step >= self.next_step;
+            if !to_victim || !active || passes {
+                self.inner.send_to(msg, addr);
+            }
+            if to_victim && active && passes {
+                self.next_step = step + steps;
+            }
+            return;
+        }
+        let Some(mut packet) = packet else {
+            self.inner.send_to(msg, addr);
+            return;
+        };
         // The statuses count from the ack frame, or without one from the start frame.
         let splits = !matches!(self.options.what, Withheld::Inputs | Withheld::Reports)
             || packet.ack_frame != [0xFF; 4];
@@ -2264,7 +2296,7 @@ impl NonBlockingSocket<SocketAddr> for WithholdSocket {
             if splits {
                 self.kept.insert(*addr, packet);
             }
-            self.inner.send_to(message, addr);
+            self.inner.send_to(msg, addr);
             return;
         }
         match self.options.what {
@@ -2277,10 +2309,14 @@ impl NonBlockingSocket<SocketAddr> for WithholdSocket {
                     self.inner.send_to(&packet.join(), addr);
                 }
             },
-            Withheld::InputPackets => {},
+            Withheld::InputPackets | Withheld::AllButOneStepIn(_) => {},
+            Withheld::Removals => {
+                packet.hide_removals();
+                self.inner.send_to(&packet.join(), addr);
+            },
             Withheld::MostInputPackets(steps) => {
                 if step % steps == 0 {
-                    self.inner.send_to(message, addr);
+                    self.inner.send_to(msg, addr);
                 }
             },
             Withheld::Inputs => {
@@ -4270,6 +4306,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                 }) {
                     builder
                         .start_p2p_session(WithholdSocket {
+                            next_step: 0,
                             inner: socket,
                             is_helper: withhold.liar != i,
                             options: withhold,
