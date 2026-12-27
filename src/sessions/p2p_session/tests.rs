@@ -28701,8 +28701,8 @@ fn paced_frame_time_grows_with_the_lead_up_to_five_percent() {
         assert_eq!(paced.as_micros(), micros, "{milliframes}");
         assert_eq!(session.paced_frame_time(Duration::ZERO), Duration::ZERO);
     }
-    let century = Duration::from_secs(100 * 365 * 86_400);
-    assert_eq!(session.paced_frame_time(century), century / 20 * 21);
+    let huge = Duration::from_secs(1_000_000_000_000_000);
+    assert_eq!(session.paced_frame_time(huge), huge / 20 * 21);
     assert_eq!(session.paced_frame_time(Duration::MAX), Duration::MAX);
 }
 
