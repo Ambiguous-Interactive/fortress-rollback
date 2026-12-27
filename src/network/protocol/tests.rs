@@ -10446,6 +10446,25 @@ impl<T: Config> UdpProtocol<T> {
         self.peer_ready = Some(Ready { all: true });
     }
 
+    /// The peer reports that `player` was removed after `last_frame`.
+    pub(crate) fn report_removal_for_tests(&mut self, player: PlayerHandle, last_frame: Frame) {
+        let mut body = Input {
+            peer_connect_status: self.peer_connect_status.clone(),
+            ..Input::default()
+        };
+        body.peer_connect_status[player.as_usize()] = ConnectionStatus {
+            disconnected: true,
+            last_frame,
+            epoch: 0,
+        };
+        self.merge_peer_connect_status(&body);
+    }
+
+    /// A packet from the peer arrives now.
+    pub(crate) fn hear_for_tests(&mut self) {
+        self.last_recv_time = self.now();
+    }
+
     /// Seeds the acknowledged frame that a connect-status nudge needs.
     pub(crate) fn seed_last_acked_input_frame_for_tests(&mut self, frame: Frame) {
         self.last_acked_input.frame = frame;

@@ -1345,7 +1345,6 @@ impl<T: Config> P2PSession<T> {
         self.poll_remote_clients();
 
         // The poll may have applied a removal that others already reported.
-        self.judge_removal_reports();
         // Before the state gate: under Halt, a remote-reported drop must fail closed on this call
         // instead of advancing one extra frame.
         if self.update_player_disconnects() {

@@ -33,12 +33,8 @@ impl<T: Config> P2PSession<T> {
     pub(super) fn judge_removal_reports(&mut self) {
         self.judge_held_reports();
         for (player, fence) in &self.coordinated_drop.committed {
-            let removed = (self.local_connect_status.get(player.as_usize()))
-                .is_some_and(|status| status.disconnected);
-            if removed && self.disconnect_behavior == DisconnectBehavior::ContinueWithout {
-                for endpoint in self.player_reg.remotes.values_mut() {
-                    endpoint.correct_removal_frame(*player, fence.cut);
-                }
+            for endpoint in self.player_reg.remotes.values_mut() {
+                endpoint.correct_removal_frame(*player, fence.cut);
             }
         }
     }
@@ -84,12 +80,10 @@ impl<T: Config> P2PSession<T> {
                 if !in_epoch(endpoint) {
                     return true;
                 }
-            } else if endpoint.removal_reports().contains_key(&player) {
-                if !in_epoch(endpoint) {
-                    return true;
-                }
-                witnesses += 1;
-            } else if endpoint.peer_connect_status(player).disconnected {
+            } else if endpoint.is_running()
+                && (endpoint.removal_reports().contains_key(&player)
+                    || endpoint.peer_connect_status(player).disconnected)
+            {
                 witnesses += 1;
             }
         }
@@ -135,3 +129,7 @@ impl<T: Config> P2PSession<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "removal_reports/tests.rs"]
+mod tests;

@@ -2302,7 +2302,8 @@ impl<T: Config> UdpProtocol<T> {
         &self.removal_reports
     }
 
-    /// Believes a held report. Does nothing if there is none.
+    /// Believes a held report. Does nothing if there is none. The agreed last frame is never below
+    /// what this peer has already reported as received.
     pub(crate) fn accept_removal_report(&mut self, player: PlayerHandle) {
         let Some(report) = self.removal_reports.remove(&player) else {
             return;
@@ -2310,7 +2311,7 @@ impl<T: Config> UdpProtocol<T> {
         if let Some(&status) = self.peer_connect_status.get(player.as_usize()) {
             let status = ConnectionStatus {
                 disconnected: true,
-                last_frame: report.last_frame,
+                last_frame: std::cmp::max(report.last_frame, status.last_frame),
                 ..status
             };
             self.store_peer_connect_status(player, status);

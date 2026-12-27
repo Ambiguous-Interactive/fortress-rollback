@@ -2,8 +2,14 @@
 
 use super::census::peer_dropped_key;
 use super::harness::schedule::{Schedule, ScheduleEvent};
+#[cfg(feature = "hot-join")]
+use super::harness::{run, RunOptions, WithholdOptions};
 use super::harness::{RunReport, Withheld};
 use super::withheld_input::{assert_match_continues, longest_freeze, schedule, withhold};
+#[cfg(feature = "hot-join")]
+use crate::common::sim_net::LinkPolicy;
+#[cfg(feature = "hot-join")]
+use std::time::Duration;
 
 /// The last player tells `victims` this from the 150th step on.
 fn lie(schedule: &Schedule, what: Withheld, victims: &[usize]) -> RunReport {
@@ -68,6 +74,51 @@ fn a_player_can_join_the_slot_of_a_false_report() {
             assert!(
                 confirmed.iter().all(|frame| *frame > 540),
                 "{n_players} players, join at {join_at}: {confirmed:?}"
+            );
+        }
+    }
+}
+
+/// A player that has just joined lies, while the others learn late that it joined.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_new_player_stops_nobody_with_a_false_report() {
+    for n_players in 3..=5 {
+        for what in [
+            Withheld::NothingButClaimsRemoved(0),
+            Withheld::NothingButClaimsAllRemoved,
+        ] {
+            let mut schedule = schedule(n_players, 20, 0.0, 1);
+            schedule.config.input_delay = 0;
+            let slot = n_players - 1;
+            for to in 1..slot {
+                let policy = LinkPolicy {
+                    base_delay: Duration::from_millis(120),
+                    ..LinkPolicy::clean()
+                };
+                let from = 0;
+                let slow = ScheduleEvent::SetLink { from, to, policy };
+                schedule.events.push((180, slow));
+            }
+            let join = ScheduleEvent::HotJoin { slot };
+            schedule.events.push((200, join));
+            let options = RunOptions {
+                withhold: Some(WithholdOptions {
+                    liar: slot,
+                    victims: (0..slot).collect(),
+                    from_step: 201,
+                    until_step: u32::MAX,
+                    what,
+                    bad_helper: None,
+                }),
+                ..RunOptions::default()
+            };
+            let report = run(&schedule, &options);
+            report.expect_pass(&schedule);
+            let confirmed = &report.final_confirmed;
+            assert!(
+                confirmed.iter().all(|frame| *frame > 540),
+                "{n_players} players, {what:?}: {confirmed:?}"
             );
         }
     }

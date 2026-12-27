@@ -302,15 +302,22 @@ before the removal, and the removed player cannot vote.
 | 4 | 3 | This session, and the third player |
 | 5 | 3 | This session, or two others |
 
-If this session voted, it has the attempt and gets the certificate. If it did not, another voter
-besides the reporter exists. Its reports of what it received are at or below the cut, because the cut
-is the highest frame that any voter holds. The confirmed frame never passes them, so ignoring the
-reporter confirms nothing beyond the cut. It then reports the removal too, and rule 1 applies. The
-same holds with more members.
+If this session voted, it has the attempt and gets the certificate. If it did not, two others know of
+the removal, and each of them reports it: then rule 1 applies. The same holds with more members.
+Three things cover the time until both reports are here:
+
+- The coordinator waits for the vote of every member that it still hears. So a removal without this
+  session's vote means that the two have not heard each other for a while.
+- The removed player halts when it learns of the removal, and is not heard any more. Then nothing is
+  refuted.
+- The certificate itself is sent again on every poll.
+
+The confirmed frame stays at the last honest report until then. A voter goes on receiving inputs from
+the removed player after its vote, so its reports alone do not stop a session at the cut.
 
 A player that joined can count one member more than a survivor whose certificate needs no second vote
-("Membership epochs during a reactivation"). There the removed player has left or halted, so it is not
-heard any more, and nothing is refuted.
+("Membership epochs during a reactivation"). There the removed player has left or halted. The word of
+a player that has just joined counts like that of any other.
 
 **An agreed cut is final.** A report that names an earlier last frame for a player that this session
 removed is corrected to the cut. Otherwise it would block the next join in that slot.
