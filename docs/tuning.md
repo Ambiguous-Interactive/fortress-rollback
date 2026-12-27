@@ -74,8 +74,8 @@ defaults: input delay 1, max prediction 8, 20 ms of jitter, and a game that wait
 recommends it. Rates are per player. Local input latency is 16 ms (the input delay) in every row.
 
 - **Stalls** and **longest freeze** leave out the first second. **Start freeze** is the longest one
-  that begins in that second: some players start before the others have finished connecting
-  (#1252).
+  that begins in that second. All players start together (#1252). Before, the first ones ran into their
+  window and stood still until the last one started, for up to 800 ms in this table.
 - **Corrections** are rollbacks. Depth and re-simulated frames say how large and how costly they are.
 
 Reproduce the table:
@@ -86,46 +86,46 @@ cargo test --release --test simulation feel_scorecard_full -- --ignored --nocapt
 
 | Inputs | Players | RTT | Loss | Stalls/min | Waits/min | Longest freeze | Start freeze | Corrections/min | Depth p50 / p99 | Re-simulated frames/s | KiB/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| held | 2 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 208 | 2 / 4 | 7.6 | 1.9 |
-| held | 2 | 50 ms | 1% | 0.0 | 0.6 | 0 ms | 128 ms | 203 | 2 / 4 | 7.6 | 1.9 |
-| held | 2 | 50 ms | 5% | 0.0 | 3.9 | 0 ms | 368 ms | 192 | 3 / 7 | 8.0 | 2.0 |
+| held | 2 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 227 | 2 / 4 | 7.4 | 1.9 |
+| held | 2 | 50 ms | 1% | 0.0 | 0.0 | 0 ms | 0 ms | 230 | 2 / 3 | 7.4 | 2.0 |
+| held | 2 | 50 ms | 5% | 0.0 | 0.6 | 48 ms | 0 ms | 222 | 2 / 4 | 7.5 | 2.0 |
 | held | 2 | 100 ms | 0% | 0.0 | 0.6 | 0 ms | 48 ms | 267 | 3 / 6 | 14.7 | 2.2 |
-| held | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 266 | 3 / 6 | 14.7 | 2.2 |
-| held | 2 | 100 ms | 5% | 0.4 | 2.8 | 48 ms | 384 ms | 261 | 3 / 7 | 14.6 | 2.2 |
-| held | 2 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 263 | 5 / 7 | 20.7 | 2.5 |
-| held | 2 | 150 ms | 1% | 0.6 | 0.0 | 16 ms | 144 ms | 262 | 5 / 7 | 20.6 | 2.5 |
-| held | 2 | 150 ms | 5% | 2.4 | 0.0 | 32 ms | 304 ms | 259 | 5 / 7 | 20.6 | 2.5 |
-| held | 3 | 50 ms | 0% | 0.0 | 0.8 | 0 ms | 48 ms | 402 | 2 / 4 | 14.9 | 4.0 |
-| held | 3 | 50 ms | 1% | 0.0 | 3.8 | 0 ms | 176 ms | 378 | 2 / 5 | 15.5 | 4.0 |
-| held | 3 | 50 ms | 5% | 0.0 | 4.5 | 48 ms | 528 ms | 399 | 2 / 6 | 15.2 | 4.0 |
-| held | 3 | 100 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 511 | 3 / 6 | 28.3 | 4.6 |
-| held | 3 | 100 ms | 1% | 0.0 | 4.1 | 48 ms | 160 ms | 506 | 3 / 6 | 28.1 | 4.6 |
-| held | 3 | 100 ms | 5% | 0.5 | 4.5 | 48 ms | 528 ms | 498 | 3 / 7 | 28.2 | 4.5 |
-| held | 3 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 504 | 5 / 7 | 39.8 | 5.2 |
-| held | 3 | 150 ms | 1% | 1.1 | 1.5 | 16 ms | 352 ms | 499 | 5 / 7 | 39.4 | 5.1 |
-| held | 3 | 150 ms | 5% | 3.4 | 1.5 | 32 ms | 432 ms | 493 | 5 / 7 | 39.2 | 5.1 |
-| held | 4 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 603 | 2 / 4 | 21.6 | 6.2 |
-| held | 4 | 50 ms | 1% | 0.0 | 5.6 | 0 ms | 160 ms | 581 | 2 / 5 | 22.1 | 6.2 |
-| held | 4 | 50 ms | 5% | 0.0 | 5.6 | 48 ms | 672 ms | 596 | 2 / 5 | 21.8 | 6.2 |
-| held | 4 | 100 ms | 0% | 0.0 | 1.7 | 48 ms | 48 ms | 740 | 3 / 6 | 41.1 | 7.0 |
-| held | 4 | 100 ms | 1% | 0.2 | 5.6 | 48 ms | 320 ms | 729 | 3 / 6 | 40.7 | 7.0 |
-| held | 4 | 100 ms | 5% | 0.9 | 5.6 | 48 ms | 784 ms | 718 | 3 / 6 | 40.7 | 7.0 |
-| held | 4 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 729 | 5 / 7 | 57.6 | 7.9 |
-| held | 4 | 150 ms | 1% | 1.4 | 4.5 | 16 ms | 336 ms | 723 | 5 / 7 | 57.1 | 7.9 |
-| held | 4 | 150 ms | 5% | 5.7 | 4.5 | 48 ms | 592 ms | 708 | 5 / 7 | 56.4 | 7.8 |
-| held | 8 | 50 ms | 0% | 0.0 | 0.8 | 0 ms | 48 ms | 1268 | 2 / 4 | 44.5 | 16.1 |
-| held | 8 | 50 ms | 1% | 0.0 | 9.3 | 48 ms | 384 ms | 1246 | 2 / 5 | 44.9 | 16.0 |
-| held | 8 | 50 ms | 5% | 0.0 | 8.9 | 48 ms | 560 ms | 1234 | 2 / 6 | 45.4 | 16.1 |
-| held | 8 | 100 ms | 0% | 0.0 | 0.1 | 0 ms | 48 ms | 1485 | 3 / 6 | 84.2 | 18.1 |
-| held | 8 | 100 ms | 1% | 0.0 | 8.3 | 48 ms | 352 ms | 1463 | 3 / 6 | 83.1 | 18.0 |
-| held | 8 | 100 ms | 5% | 1.6 | 7.5 | 48 ms | 784 ms | 1423 | 3 / 6 | 81.7 | 18.0 |
-| held | 8 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 1456 | 5 / 7 | 116.9 | 20.1 |
-| held | 8 | 150 ms | 1% | 1.5 | 5.9 | 16 ms | 400 ms | 1436 | 5 / 7 | 114.9 | 20.0 |
-| held | 8 | 150 ms | 5% | 15.3 | 6.9 | 48 ms | 800 ms | 1398 | 5 / 7 | 112.3 | 19.7 |
-| every frame | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 2803 | 3 / 6 | 158.1 | 3.4 |
-| every frame | 3 | 100 ms | 1% | 0.0 | 4.1 | 48 ms | 160 ms | 3374 | 4 / 6 | 207.5 | 6.9 |
-| every frame | 4 | 100 ms | 1% | 0.2 | 5.6 | 48 ms | 320 ms | 3497 | 4 / 6 | 226.9 | 10.5 |
-| every frame | 8 | 100 ms | 1% | 0.0 | 8.3 | 48 ms | 352 ms | 3523 | 4 / 7 | 247.0 | 26.1 |
+| held | 2 | 100 ms | 1% | 0.0 | 1.1 | 48 ms | 48 ms | 265 | 3 / 6 | 14.8 | 2.2 |
+| held | 2 | 100 ms | 5% | 0.6 | 1.7 | 48 ms | 48 ms | 261 | 3 / 6 | 14.7 | 2.2 |
+| held | 2 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 262 | 5 / 7 | 20.5 | 2.5 |
+| held | 2 | 150 ms | 1% | 0.0 | 0.0 | 0 ms | 48 ms | 261 | 5 / 6 | 20.5 | 2.5 |
+| held | 2 | 150 ms | 5% | 2.1 | 0.0 | 32 ms | 64 ms | 258 | 5 / 7 | 20.4 | 2.5 |
+| held | 3 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 457 | 2 / 4 | 14.2 | 4.5 |
+| held | 3 | 50 ms | 1% | 0.0 | 0.0 | 0 ms | 0 ms | 415 | 2 / 4 | 14.5 | 4.5 |
+| held | 3 | 50 ms | 5% | 0.0 | 0.0 | 0 ms | 0 ms | 427 | 2 / 4 | 14.5 | 4.5 |
+| held | 3 | 100 ms | 0% | 0.0 | 0.4 | 0 ms | 48 ms | 509 | 3 / 6 | 27.9 | 5.0 |
+| held | 3 | 100 ms | 1% | 0.0 | 1.5 | 0 ms | 48 ms | 503 | 3 / 6 | 27.8 | 5.0 |
+| held | 3 | 100 ms | 5% | 0.2 | 1.1 | 16 ms | 48 ms | 493 | 3 / 6 | 27.6 | 5.0 |
+| held | 3 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 501 | 5 / 7 | 39.6 | 5.6 |
+| held | 3 | 150 ms | 1% | 0.4 | 0.4 | 16 ms | 48 ms | 497 | 5 / 6 | 39.2 | 5.6 |
+| held | 3 | 150 ms | 5% | 2.9 | 0.0 | 32 ms | 48 ms | 490 | 5 / 7 | 38.9 | 5.6 |
+| held | 4 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 681 | 2 / 4 | 20.8 | 6.9 |
+| held | 4 | 50 ms | 1% | 0.0 | 0.0 | 0 ms | 0 ms | 658 | 2 / 4 | 21.0 | 6.9 |
+| held | 4 | 50 ms | 5% | 0.0 | 0.3 | 48 ms | 0 ms | 610 | 2 / 4 | 21.3 | 6.9 |
+| held | 4 | 100 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 738 | 3 / 6 | 40.7 | 7.7 |
+| held | 4 | 100 ms | 1% | 0.0 | 1.1 | 0 ms | 48 ms | 728 | 3 / 6 | 40.4 | 7.7 |
+| held | 4 | 100 ms | 5% | 0.7 | 0.3 | 16 ms | 48 ms | 720 | 3 / 6 | 40.5 | 7.7 |
+| held | 4 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 729 | 5 / 7 | 57.7 | 8.6 |
+| held | 4 | 150 ms | 1% | 0.4 | 0.0 | 16 ms | 48 ms | 717 | 5 / 6 | 56.8 | 8.6 |
+| held | 4 | 150 ms | 5% | 4.0 | 0.0 | 32 ms | 64 ms | 702 | 5 / 6 | 56.0 | 8.5 |
+| held | 8 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 1411 | 2 / 3 | 42.3 | 17.8 |
+| held | 8 | 50 ms | 1% | 0.0 | 0.0 | 0 ms | 0 ms | 1328 | 2 / 4 | 43.0 | 17.7 |
+| held | 8 | 50 ms | 5% | 0.0 | 1.0 | 0 ms | 224 ms | 1311 | 2 / 4 | 42.6 | 17.7 |
+| held | 8 | 100 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 1474 | 3 / 5 | 82.5 | 19.7 |
+| held | 8 | 100 ms | 1% | 0.0 | 0.3 | 16 ms | 48 ms | 1446 | 3 / 5 | 81.4 | 19.6 |
+| held | 8 | 100 ms | 5% | 0.8 | 0.7 | 48 ms | 48 ms | 1417 | 3 / 6 | 81.0 | 19.6 |
+| held | 8 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 1451 | 5 / 6 | 115.4 | 21.7 |
+| held | 8 | 150 ms | 1% | 0.3 | 0.0 | 16 ms | 64 ms | 1419 | 5 / 6 | 113.2 | 21.5 |
+| held | 8 | 150 ms | 5% | 9.5 | 0.0 | 32 ms | 80 ms | 1386 | 5 / 6 | 111.3 | 21.4 |
+| every frame | 2 | 100 ms | 1% | 0.0 | 1.1 | 48 ms | 48 ms | 2799 | 3 / 6 | 157.6 | 3.4 |
+| every frame | 3 | 100 ms | 1% | 0.0 | 1.5 | 0 ms | 48 ms | 3371 | 4 / 6 | 204.7 | 7.4 |
+| every frame | 4 | 100 ms | 1% | 0.0 | 1.1 | 0 ms | 48 ms | 3467 | 4 / 6 | 224.3 | 11.2 |
+| every frame | 8 | 100 ms | 1% | 0.0 | 0.3 | 16 ms | 48 ms | 3485 | 4 / 5 | 244.1 | 27.7 |
 
 The last four rows change every input on every frame, the worst case for prediction. The command
 prints that case for every path.
@@ -140,7 +140,7 @@ rows stalled 11 to 26 times a second at 100 ms or more. What it costs with three
 - **Memory:** 17 saved states instead of 9 at the default window. For a 256 KiB state that is 2 MiB
   more. Sparse saving keeps as many, and one of its corrections can re-simulate 16 frames.
 - **Bandwidth:** up to 85% more packets, because the game sends one for each frame it no longer skips.
-  Smaller packets (#1248) more than pay for it: at 100 ms with 1% loss, 4 players send 7.0 KiB/s each
+  Smaller packets (#1248) more than pay for it: at 100 ms with 1% loss, 4 players sent 7.0 KiB/s each
   (11.2 before both changes) and 8 players 18.0 KiB/s (32.5 before).
 
 ### Targets
@@ -149,15 +149,14 @@ These are the goals for held inputs.
 
 | Column | Target for every row | Rows that miss it today |
 | --- | --- | --- |
-| Stalls | at most 5 a minute | 4 players (5.7) and 8 players (15.3) at 150 ms with 5% loss |
+| Stalls | at most 5 a minute | 8 players at 150 ms with 5% loss (9.5) |
 | Longest freeze | at most 50 ms | none |
-| Start freeze | at most 250 ms | every row with 5% loss, and half of those with 1% (#1252) |
+| Start freeze | at most 250 ms | none |
 | Correction depth p99 | at most 8 frames | none |
 | Re-simulated frames | at most 60 a second for up to 4 players | none |
 | Local input latency | at most 16 ms | none |
 
-`gate_rows_reach_the_feel_targets` holds the four rows of the PR gate to every target except the
-start freeze. The PR gate `feel_pr_gate` also holds these rows to `tests/simulation/baselines/feel-v1.json`: 2, 3 and 4
+`gate_rows_reach_the_feel_targets` holds the four rows of the PR gate to every target. The PR gate `feel_pr_gate` also holds these rows to `tests/simulation/baselines/feel-v1.json`: 2, 3 and 4
 players at 100 ms, and 4 players at 50 ms, all with 1% loss and four seeds. It fails when a column
 gets worse by more than 5% and a small margin. If a change trades one column for another, refresh the
 baseline with `FORTRESS_FEEL_BLESS=1` and explain the trade in the PR.
@@ -172,41 +171,40 @@ rollback work that a wider window exposes.
 
 | Cell | Max prediction | Input delay | Advance stalls / 16 s | Resimulated frames | Mean confirmation lag | Final confirmed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 / mobile | 8 | 1 | 0 | 4,954 | 4.32 | 951 |
-| 2 / mobile | 12 | 1 | 0 | 4,954 | 4.32 | 951 |
-| 2 / mobile | 16 | 1 | 0 | 4,954 | 4.32 | 951 |
-| 4 / severe | 8 | 1 | 645 | 19,150 | 14.23 | 733 |
-| 4 / severe | 12 | 1 | 295 | 23,296 | 16.50 | 810 |
-| 4 / severe | 16 | 1 | 165 | 28,327 | 18.46 | 847 |
-| 4 / severe | 24 | 1 | 138 | 41,447 | 22.44 | 849 |
-| 4 / severe | 8 | 3 | 274 | 16,079 | 13.82 | 828 |
-| 4 / lossless 200 ms RTT | 8 | 1 | 24 | 25,114 | 15.35 | 932 |
-| 4 / lossless 200 ms RTT | 4 | 1 | 1,908 | 6,486 | 7.33 | 469 |
-| 4 / 10 ms RTT, 15% loss | 8 | 1 | 78 | 9,257 | 6.03 | 887 |
-| 4 / 10 ms RTT, 15% loss | 4 | 1 | 100 | 4,089 | 4.43 | 892 |
-| 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 4,809 | 4.06 | 979 |
+| 2 / mobile | 8 | 1 | 1 | 4,956 | 4.32 | 947 |
+| 2 / mobile | 12 | 1 | 0 | 4,961 | 4.33 | 947 |
+| 2 / mobile | 16 | 1 | 0 | 4,961 | 4.33 | 947 |
+| 4 / severe | 8 | 1 | 532 | 18,868 | 14.05 | 723 |
+| 4 / severe | 12 | 1 | 6 | 24,121 | 16.33 | 854 |
+| 4 / severe | 16 | 1 | 1 | 26,209 | 17.20 | 854 |
+| 4 / severe | 24 | 1 | 0 | 26,849 | 17.38 | 854 |
+| 4 / severe | 8 | 3 | 159 | 15,739 | 13.72 | 818 |
+| 4 / lossless 200 ms RTT | 8 | 1 | 26 | 24,837 | 15.33 | 923 |
+| 4 / lossless 200 ms RTT | 4 | 1 | 1,886 | 6,236 | 7.27 | 466 |
+| 4 / 10 ms RTT, 15% loss | 8 | 1 | 0 | 4,306 | 4.50 | 900 |
+| 4 / 10 ms RTT, 15% loss | 4 | 1 | 71 | 4,055 | 4.46 | 880 |
+| 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 3,186 | 3.62 | 978 |
 
 The dominant mechanism is confirmation headroom: the confirmed prefix trails by roughly the
 slowest one-way path (plus loss and jitter recovery), and no controller can confirm a frame whose
 inputs have not arrived. The isolation rows separate the terms. The default window covers a
-**lossless** 200 ms path. At half that window the same path cost 1,908 stalls, while 15% loss on a
-10 ms path cost 100. Latency fills the window; loss adds recovery time on top.
+**lossless** 200 ms path. At half that window the same path cost 1,886 stalls, while 15% loss on a
+10 ms path cost 71. Latency fills the window; loss adds recovery time on top.
 
-The mobile row's confirmation tail fits the default window: it records no stalls at any width, and
-widening the window changes neither resimulation nor confirmation lag. Its earlier residual stalls
-came from a session-start decode gap (#1040), not from window headroom. On the severe row the session fills every extra window frame and resimulation grows faster than the stall
-reduction; that row is a capacity boundary, not a default to raise blindly.
+The mobile row's confirmation tail fits the default window: it records one stall, and widening the
+window changes neither resimulation nor confirmation lag. On the severe row 12 frames remove nearly
+all stalls for 28% more resimulation, and more than 16 frames add only work. Before all
+players started together (#1252), that row still stalled 138 times at 24 frames.
 
 `WaitRecommendation` does not substitute for window sizing under uniform high RTT. An application
-that obeys every recommendation (`AppModel::Obey`) saw one recommendation on the severe row, for 3
-frames, and no fewer advance stalls; at a 24-frame window six recommendations produced 47 obeyed
-frames and changed stalls only from 138 to 131. The symmetric `RTT/2` frame-age estimate removes most
+that obeys every recommendation (`AppModel::Obey`) saw no recommendation on the severe row, and
+no fewer advance stalls; at a 24-frame window, which does not stall, it saw two and waited 6 frames. The symmetric `RTT/2` frame-age estimate removes most
 of the transport offset from the *frame-advantage* signal, so the advisory stays near zero even
 while confirmation is a one-way trip behind. Continue polling and draining while obeying it, but
 size the prediction window from the measured path.
 
 Raising input delay is a separate lever. At a fixed eight-frame window, delay 3 cut severe stalls
-by 59% and resimulation by 15% while adding 33 ms of local input latency; it does not remove the
+by 70% and resimulation by 17% while adding 33 ms of local input latency; it does not remove the
 window boundary. This ablation retains no session-controller change: transport headroom explains
 the measured effects, and the input-latency and simulation-cost tradeoffs stay with the
 application.

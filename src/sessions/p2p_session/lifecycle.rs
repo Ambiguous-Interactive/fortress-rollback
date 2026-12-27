@@ -686,6 +686,9 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
+        if !self.everybody_is_ready() {
+            return;
+        }
         self.state = SessionState::Running;
         // Defensive and idempotent: reachable joiner paths record at snapshot
         // apply; this covers any other path to `Running`.

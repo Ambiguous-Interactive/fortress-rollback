@@ -399,6 +399,7 @@ where
     sometimes_state_seen: AtomicU8,
     coordinated_drop: CoordinatedDropState<T::Address>,
     input_relay: input_relay::InputRelay,
+    start: start::Start,
     /// Boxed so the feature does not grow every session.
     #[cfg(feature = "trace-validation")]
     coordinated_drop_trace: Option<Box<CoordinatedDropTraceRecorder>>,
@@ -936,6 +937,7 @@ enum FrameDriveMode {
 mod coordinated_drop;
 mod coordinated_drop_transfer;
 mod input_relay;
+mod start;
 
 #[cfg(feature = "hot-join")]
 mod hot_join;
@@ -1188,6 +1190,7 @@ impl<T: Config> P2PSession<T> {
             sometimes_state_seen: AtomicU8::new(0),
             coordinated_drop: CoordinatedDropState::default(),
             input_relay: input_relay::InputRelay::default(),
+            start: start::Start::default(),
             #[cfg(feature = "trace-validation")]
             coordinated_drop_trace: None,
             coordinated_drop_donor_announcements: 0,
@@ -1876,6 +1879,7 @@ impl<T: Config> P2PSession<T> {
         self.report_input_mismatches();
 
         // After endpoint events and before the final flush, so its messages go out on this poll.
+        self.drive_start();
         self.poll_coordinated_drop();
         // A drop can converge or re-freeze slots without going through `handle_event`.
         if self.coordinated_drop_may_change_confirmation() {

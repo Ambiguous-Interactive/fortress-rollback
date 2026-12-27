@@ -28837,6 +28837,7 @@ mod npeer_mesh {
             MessageBody::DropCommit(_) => "DropCommit",
             MessageBody::DropAbort(_) => "DropAbort",
             MessageBody::InputRequest(_) => "InputRequest",
+            MessageBody::Ready(_) => "Ready",
             MessageBody::RelayedInput(_) => "RelayedInput",
         }
     }
@@ -29431,6 +29432,125 @@ mod npeer_mesh {
                 .expect("local input");
             let requests = session.advance_frame().expect("advance");
             apply_requests(&requests, shadow);
+        }
+    }
+
+    /// The poll in which each of five players starts, over a bus that `prepare` can block.
+    fn starts(prepare: impl Fn(&MeshBus), mut at_poll: impl FnMut(&MeshBus, u32)) -> Vec<u32> {
+        let bus = MeshBus::new();
+        prepare(&bus);
+        let clock = MeshClock::new();
+        let mut sessions: Vec<_> = (0..FiveMesh::PLAYERS)
+            .map(|local| {
+                FiveMesh::builder(&clock, local)
+                    .start_p2p_session(bus.socket(FiveMesh::addrs()[local]))
+                    .expect("session builds")
+            })
+            .collect();
+        let mut starts = vec![u32::MAX; sessions.len()];
+        for poll in 0..400 {
+            at_poll(&bus, poll);
+            for (session, start) in sessions.iter_mut().zip(&mut starts) {
+                session.poll_remote_clients();
+                if session.current_state() == SessionState::Running {
+                    *start = poll.min(*start);
+                }
+            }
+            clock.advance(POLL_INTERVAL);
+        }
+        starts
+    }
+
+    /// One slow connection delays everybody, so nobody plays into its window and freezes (#1252).
+    #[test]
+    fn all_players_start_together() {
+        let [a, .., e] = FiveMesh::addrs();
+        let slow = |bus: &MeshBus| bus.block(e, a, "SyncReply");
+        let starts = starts(slow, |bus, poll| {
+            if poll == 20 {
+                bus.unblock(e, a, "SyncReply");
+            }
+        });
+        let (first, last) = (starts.iter().min(), starts.iter().max());
+        assert!(first > Some(&20), "{starts:?}");
+        assert!(last.unwrap() - first.unwrap() <= 1, "{starts:?}");
+    }
+
+    const WAIT: u32 = 2_000 / POLL_INTERVAL.as_millis() as u32;
+
+    /// It learns from one player that has started that everybody is ready.
+    #[test]
+    fn a_player_that_misses_one_ready_starts_with_the_others() {
+        let [a, .., e] = FiveMesh::addrs();
+        let starts = starts(|bus| bus.block(e, a, "Ready"), |_, _| {});
+        let (first, last) = (starts.iter().min(), starts.iter().max());
+        assert!(last < Some(&WAIT), "{starts:?}");
+        assert!(last.unwrap() - first.unwrap() <= 2, "{starts:?}");
+    }
+
+    /// The others have started and say so no more, unless this player still asks.
+    #[test]
+    fn a_player_that_missed_every_ready_gets_an_answer_later() {
+        let [a, others @ ..] = FiveMesh::addrs();
+        let deaf = |bus: &MeshBus| {
+            for other in &others {
+                bus.block(*other, a, "Ready");
+            }
+        };
+        let starts = starts(deaf, |bus, poll| {
+            if poll == 20 {
+                for other in &others {
+                    bus.unblock(*other, a, "Ready");
+                }
+            }
+        });
+        assert!(starts[1..].iter().all(|start| *start < 20), "{starts:?}");
+        assert!((20..=22).contains(&starts[0]), "{starts:?}");
+    }
+
+    /// It is lost, so the others do not wait the whole time for it.
+    #[test]
+    fn a_player_that_falls_silent_before_the_start_is_not_waited_for() {
+        let addrs = FiveMesh::addrs();
+        let to_others = |bus: &MeshBus, kind| {
+            for to in &addrs[..4] {
+                bus.block(addrs[4], *to, kind);
+            }
+        };
+        let starts = starts(
+            |bus| to_others(bus, "Ready"),
+            |bus, poll| {
+                if poll == 10 {
+                    for kind in [
+                        "Input",
+                        "KeepAlive",
+                        "QualityReport",
+                        "QualityReply",
+                        "InputAck",
+                    ] {
+                        to_others(bus, kind);
+                    }
+                }
+            },
+        );
+        for start in &starts[..4] {
+            assert!((10..WAIT).contains(start), "{starts:?}");
+        }
+    }
+
+    /// After two seconds the others play.
+    #[test]
+    fn a_player_that_is_never_ready_delays_the_start_by_two_seconds() {
+        let addrs = FiveMesh::addrs();
+        let mute = |bus: &MeshBus| {
+            for to in &addrs[..4] {
+                bus.block(addrs[4], *to, "Ready");
+                bus.block(addrs[4], *to, "Input");
+            }
+        };
+        let starts = starts(mute, |_, _| {});
+        for start in &starts[..4] {
+            assert!((WAIT..WAIT + 40).contains(start), "{starts:?}");
         }
     }
 

@@ -160,7 +160,7 @@ fn a_join_right_after_the_withholding_begins_is_no_long_freeze() {
     let mut schedule = schedule(4, 60, 0.0, 1);
     schedule.config.input_delay = 0;
     let join = ScheduleEvent::HotJoin { slot: 2 };
-    schedule.events.push((FROM_STEP + 10, join));
+    schedule.events.push((FROM_STEP + 12, join));
     let report = withhold(&schedule, 3, &[1], Withheld::Inputs, None);
     let freeze = longest_freeze(&report);
     assert!(freeze < 60, "froze for {freeze} steps");

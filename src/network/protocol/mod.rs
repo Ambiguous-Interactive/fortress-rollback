@@ -32,8 +32,8 @@ use crate::network::input_fingerprint::{Claim, InputFingerprint};
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropBackfill, DropCommit, DropPrepare, DropReport,
     DropReportStage, FloorReply, FloorRequest, Goodbye, Input, InputAck, InputRequest, Message,
-    MessageBody, MessageHeader, QualityReply, QualityReport, RelayedInput, SessionConfigBlock,
-    SlotClaim, SyncReply, SyncRequest,
+    MessageBody, MessageHeader, QualityReply, QualityReport, Ready, RelayedInput,
+    SessionConfigBlock, SlotClaim, SyncReply, SyncRequest,
 };
 #[cfg(feature = "hot-join")]
 use crate::network::messages::{
@@ -375,6 +375,11 @@ where
     event_queue: VecDeque<Event<T>>,
     /// Bounded running-state mailbox drained by session-level D14 orchestration.
     received_drop_messages: VecDeque<DropControlMessage>,
+    /// What the peer last said about the start of the match (#1252).
+    peer_ready: Option<Ready>,
+    owes_ready_answer: bool,
+    last_ready_time: Option<Instant>,
+    handshake_round_trip: Duration,
     /// The newest request and answer for each player (#1256).
     input_requests: Vec<InputRequest>,
     first_input: Option<Frame>,
@@ -1045,6 +1050,10 @@ impl<T: Config> UdpProtocol<T> {
             send_queue: VecDeque::new(),
             event_queue: VecDeque::new(),
             received_drop_messages: VecDeque::new(),
+            peer_ready: None,
+            owes_ready_answer: false,
+            last_ready_time: None,
+            handshake_round_trip: Duration::ZERO,
             input_requests: Vec::new(),
             first_input: None,
             last_new_input: None,
@@ -1921,6 +1930,7 @@ impl<T: Config> UdpProtocol<T> {
             MessageBody::DropAbort(body) => {
                 self.on_drop_control_message(DropControlMessage::Abort(body.clone()));
             },
+            MessageBody::Ready(body) => self.on_ready(*body),
             MessageBody::InputRequest(body) => self.on_input_request(*body),
             MessageBody::RelayedInput(body) => self.on_relayed_input(body),
             #[cfg(feature = "hot-join")]
@@ -2114,6 +2124,10 @@ impl<T: Config> UdpProtocol<T> {
             return;
         };
         self.sync_remaining_roundtrips = remaining_roundtrips;
+        // Short after a retry, if the reply answers an older request. Then the start is less exact.
+        self.handshake_round_trip = self
+            .now()
+            .saturating_duration_since(self.last_sync_request_time);
         let elapsed_ms = self
             .now()
             .saturating_duration_since(self.stats_start_time)
@@ -2542,6 +2556,42 @@ impl<T: Config> UdpProtocol<T> {
             // ack lands.
             self.send_input_ack();
         }
+    }
+
+    fn on_ready(&mut self, body: Ready) {
+        self.owes_ready_answer = !body.all;
+        let all = body.all || self.has_started();
+        self.peer_ready = Some(Ready { all });
+    }
+
+    /// Whether the peer has connected to everybody.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.peer_ready.is_some() || self.has_started()
+    }
+
+    /// Whether the peer knows that everybody is ready.
+    pub(crate) fn has_started(&self) -> bool {
+        self.peer_ready.is_some_and(|ready| ready.all) || self.first_input.is_some()
+    }
+
+    /// Whether the peer still waits for somebody, so it may have missed a packet.
+    pub(crate) fn owes_ready_answer(&self) -> bool {
+        self.owes_ready_answer
+    }
+
+    /// At most once a frame. The caller repeats it, because the packet may be lost.
+    pub(crate) fn send_ready(&mut self, all: bool) {
+        let now = self.now();
+        let recent = |at| now.saturating_duration_since(at) < self.floor_request_interval();
+        if !self.last_ready_time.is_some_and(recent) {
+            self.last_ready_time = Some(now);
+            self.owes_ready_answer = false;
+            self.queue_message(MessageBody::Ready(Ready { all }));
+        }
+    }
+
+    pub(crate) fn handshake_round_trip(&self) -> Duration {
+        self.handshake_round_trip
     }
 
     fn on_input_request(&mut self, body: InputRequest) {

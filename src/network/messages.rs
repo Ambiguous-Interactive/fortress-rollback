@@ -349,6 +349,13 @@ impl std::fmt::Debug for BytesDebug<'_> {
     }
 }
 
+/// The sender has connected to every player (#1252).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Ready {
+    /// So has everybody else.
+    pub all: bool,
+}
+
 /// Asks for a copy of the inputs of `player`'s machine, because that machine does not deliver them
 /// (#1256).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
@@ -954,6 +961,7 @@ pub(crate) enum MessageBody {
     DropAbort(DropAbort),
     InputRequest(InputRequest),
     RelayedInput(RelayedInput),
+    Ready(Ready),
 }
 
 /// A message that [`NonBlockingSocket`] sends and receives. When implementing [`NonBlockingSocket`],
@@ -1000,6 +1008,7 @@ impl Serialize for MessageBody {
             Self::DropAbort(body) => tagged(serializer, 22, body),
             Self::InputRequest(body) => tagged(serializer, 23, body),
             Self::RelayedInput(body) => tagged(serializer, 24, body),
+            Self::Ready(body) => tagged(serializer, 25, body),
         }
     }
 }
@@ -1110,6 +1119,7 @@ impl MessageBody {
             },
             Self::InputRequest(_) => 2 + FRAME, // player: u16, frame
             Self::RelayedInput(relayed) => 2 + relayed.input.encoded_len(), // player: u16
+            Self::Ready(_) => 1,                // all: bool
         };
 
         TAG + payload
@@ -1147,6 +1157,7 @@ impl MessageBody {
             Self::DropAbort(_) => MessageKind::DropAbort,
             Self::InputRequest(_) => MessageKind::InputRequest,
             Self::RelayedInput(_) => MessageKind::RelayedInput,
+            Self::Ready(_) => MessageKind::Ready,
         }
     }
 }

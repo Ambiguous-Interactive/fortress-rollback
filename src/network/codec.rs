@@ -53,7 +53,7 @@ use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit,
     DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, FloorReply,
     FloorRequest, Goodbye, Input, InputAck, InputRequest, Message, MessageBody, MessageHeader,
-    QualityReply, QualityReport, RelayedInput, SessionConfigBlock, SlotClaim, SyncReply,
+    QualityReply, QualityReport, Ready, RelayedInput, SessionConfigBlock, SlotClaim, SyncReply,
     SyncRequest,
 };
 use crate::Frame;
@@ -1975,6 +1975,9 @@ pub fn decode_message(bytes: &[u8]) -> CodecResult<(Message, usize)> {
         24 => MessageBody::RelayedInput(RelayedInput {
             player: read_u16(bytes, &mut cursor, "relayed_input.player")?,
             input: decode_input(bytes, &mut cursor)?,
+        }),
+        25 => MessageBody::Ready(Ready {
+            all: read_bool(bytes, &mut cursor, "ready.all")?,
         }),
         other => {
             return Err(decode_message_error(format!(

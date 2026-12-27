@@ -10,7 +10,7 @@ use crate::network::messages::{
     DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, FloorReply,
     FloorRequest, Goodbye, Input, InputAck, InputRequest, JoinAborted, JoinCommitted, JoinRequest,
     Message, MessageBody, MessageHeader, QualityReply, QualityReport, ReactivateSlot,
-    ReactivateSlotAck, RelayedInput, SessionConfigBlock, SlotClaim, StateSnapshot,
+    ReactivateSlotAck, Ready, RelayedInput, SessionConfigBlock, SlotClaim, StateSnapshot,
     StateSnapshotAck, SyncReply, SyncRequest,
 };
 use crate::Frame;
@@ -131,6 +131,7 @@ const DROP_ABORT: &[u8] = &[
 const INPUT_REQUEST: &[u8] = &[
     0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x17, 0x03, 0x00, 0x64, 0x00, 0x00, 0x00,
 ];
+const READY: &[u8] = &[0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x19, 0x01];
 const RELAYED_INPUT: &[u8] = &[
     0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x18, 0x03, 0x00, 0x64, 0x00, 0x00, 0x00, 0xFF,
     0xFF, 0xFF, 0xFF, 0x01, 0x02, 0x20, 0x56, 0x04, 0xAA, 0xBB, 0xCC, 0xDD,
@@ -333,6 +334,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, Message)> {
                 },
             ],
         }),
+        MessageBody::Ready(Ready { all: true }),
         MessageBody::InputRequest(InputRequest {
             player: 3,
             frame: Frame::new(100),
@@ -401,6 +403,7 @@ fn name(body: &MessageBody) -> &'static str {
         MessageBody::DropAbort(_) => "DropAbort",
         MessageBody::InputRequest(_) => "InputRequest",
         MessageBody::RelayedInput(_) => "RelayedInput",
+        MessageBody::Ready(_) => "Ready",
     }
 }
 
@@ -431,6 +434,7 @@ pub(super) fn expected(body: &MessageBody) -> &'static [u8] {
         MessageBody::DropAbort(_) => DROP_ABORT,
         MessageBody::InputRequest(_) => INPUT_REQUEST,
         MessageBody::RelayedInput(_) => RELAYED_INPUT,
+        MessageBody::Ready(_) => READY,
     }
 }
 
