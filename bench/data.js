@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798324883189,
+  "lastUpdate": 1798332383243,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "291196754+bot-auto-commit[bot]@users.noreply.github.com",
-            "name": "bot-auto-commit[bot]",
-            "username": "bot-auto-commit[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "e661878e24df0567e6e348ebea3e92f97bb4d9bb",
-          "message": "Prepare v0.16.0 release (#1144)\n\nAutomated preparation for Fortress Rollback v0.16.0.\n\nCloses #227\n\nThe weekly release workflow waits for CI, merges this PR, and dispatches\npublication.\n\nCo-authored-by: github-actions[bot] <github-actions[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-20T09:29:58Z",
-          "tree_id": "f4f2c5ee166c02a400f2da19d62fb6d293e72962",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e661878e24df0567e6e348ebea3e92f97bb4d9bb"
-        },
-        "date": 1797759815713,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39525,
-            "range": "± 297",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 22946,
-            "range": "± 273",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1090,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 20",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2763,
-            "range": "± 173",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5097,
             "range": "± 147",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "428ffbc5a9bcc9e728d90f6b7fcd0533120b53b9",
+          "message": "fix(hot-join): let a session that can serve also take part in another host's join (#1250) (#1276)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nWith three or more machines, a player could not join a slot that every\nmachine kept free with `add_reserved_player`, although the docs tell\nevery peer to do that. The same happened to a rejoin when every machine\nsets `with_hot_join(true)`. Each attempt paused the match until it timed\nout.\n\n**Cause.** A session that can serve refused every `ReactivateSlot`, so\nit never took part in another host's join.\n\n**Change**\n\n- A session that can serve now also takes part in the joins of other\nhosts, never both at once. While it takes part in one, it defers its\nown.\n- If two hosts start a join at the same time, the one with the lower\nslot goes first. The other aborts its own, which is safe before the\ncommit, and serves its joiner next.\n- With three or more machines a host sends no inputs to a free slot\nbefore the join. They were never acknowledged, so they filled the queue\nand cut the joiner off (#1057).\n- A join that ended without a machine hearing of it no longer blocks\nlater joins.\n- Survivors compare activation frames per host. Before, a joiner that\nchanged to a host that is some frames behind had to wait for a serve\ntimeout.\n\n**Tests.** `tests/sessions/hot_join_mesh.rs` builds full sessions the\nway the docs say: every slot and host with 3 and 4 machines, two and\nthree joins at once, loss and jitter, a host that dies, a lost outcome,\na changed host, a raised input delay, and repeated rejoins. All of the\nfirst tests failed before the change, and each new rule was removed once\nto see a test fail. In the simulation every peer can now serve; the\nnightly tests passed with fresh seeds (15 of 15, before the last two\nbullets).\n\nThe pinned hot-join trace changed on purpose: 4 more frames confirm,\nbecause survivors are ready for the joiner earlier.\n\n**Packed size:** 562,177 → 562,984 bytes (+807).\n\nFixes #1250\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T00:31:40Z",
+          "tree_id": "39f9ce1854baddbdf033cd68b7c758b34a3077b3",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/428ffbc5a9bcc9e728d90f6b7fcd0533120b53b9"
+        },
+        "date": 1798332381095,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61751,
+            "range": "± 2868",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29847,
+            "range": "± 451",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1692,
+            "range": "± 96",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 59",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3133,
+            "range": "± 186",
             "unit": "ns/iter"
           }
         ]
