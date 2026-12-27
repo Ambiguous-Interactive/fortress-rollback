@@ -1334,7 +1334,7 @@ fn same_schedule_produces_identical_trace() {
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
         (7, 0xadf8_c4f1_bb63_f002, [578, 579, 579]),
-        (0x5EED_CAFE, 0x6efc_363e_b251_bb4e, [541, 542, 543]),
+        (0x5EED_CAFE, 0xcec1_693f_fef6_c1f7, [541, 542, 543]),
         (41, 0x2ffe_1155_d40a_d9b6, [565, 566, 567]),
     ];
 

@@ -341,12 +341,14 @@ fault. So nobody is blamed or removed. Instead, the others pass the inputs on:
 **Three machines cannot have both.** If the author withholds its input, the victim sees a silent author
 and one copy. If the author is merely slow and the third player invents an input, it sees exactly the
 same. A rule must take the copy in both cases or in none. The match goes on, as decided for lies with
-three players. A forged copy then shows as different checksums. Only signed inputs solve it (#1261).
+three players. A forged copy then shows as different checksums. The third player can also claim that the
+author's first input is a later one. The frames before it then count as empty. Only signed inputs solve
+it (#1261).
 
 The simulations hold back inputs, all input packets, all but one in 40, or only the reports, with 3 to 5
-players, 0 to 150 ms RTT and 0 to 5% loss, from the start or in the middle: 576 matches. Before, the match
+players, 0 to 150 ms RTT and 0 to 5% loss, from the start or in the middle: 2,304 matches. Before, the match
 stopped for good. Now all go on, with a longest freeze of 0.67 s in play. They also go on if the liar
-sends only a rare keepalive, hides a removal, or another player joins, and with windows of 0 to 12 frames
+sends only a rare keepalive or hides a removal, and with windows of 0 to 12 frames
 and input delays of 0 to 5. At 60 ms and 1% loss:
 
 | Machines | Longest freeze | Traffic of all | Traffic to the victim |
@@ -364,6 +366,9 @@ What still stops a match:
 - An author that sends each helper different inputs, because then no two copies agree. The input
   fingerprints report that.
 - Two liars that work together.
+- Often, a player that joins within about two seconds after the withholding began. The slot opens while
+  an input from before the removal is still missing, and a session then ends with an error. The relay
+  helps in most of these runs (300 of 480; without it, none).
 
 While a machine is joining it cannot answer, so it does not count as another machine. With four machines
 the three-machine rule then holds until the join ends. An answer holds at most 3 KB. Above about 300 bytes

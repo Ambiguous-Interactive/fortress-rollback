@@ -153,6 +153,19 @@ fn a_player_can_join_while_inputs_are_withheld() {
     }
 }
 
+/// During a join, the helper holds inputs that its reports do not show yet.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_join_right_after_the_withholding_begins_is_no_long_freeze() {
+    let mut schedule = schedule(4, 60, 0.0, 1);
+    schedule.config.input_delay = 0;
+    let join = ScheduleEvent::HotJoin { slot: 2 };
+    schedule.events.push((FROM_STEP + 10, join));
+    let report = withhold(&schedule, 3, &[1], Withheld::Inputs, None);
+    let freeze = longest_freeze(&report);
+    assert!(freeze < 60, "froze for {freeze} steps");
+}
+
 /// Two other players still have the inputs.
 #[test]
 fn inputs_withheld_from_two_players_stop_nobody() {

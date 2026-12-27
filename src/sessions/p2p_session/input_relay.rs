@@ -316,7 +316,7 @@ impl<T: Config> P2PSession<T> {
             input: others < 2 && (again.input || inputs >= TRUST_ONE_AFTER),
             reports: others < 2 && (again.reports || reports.max(inputs) >= TRUST_ONE_AFTER),
         };
-        let accepted = self.accept_offers(author, &missing.offers, wanted, needed, trust);
+        let accepted = self.accept_offers(author, &missing.offers, needed, trust);
         // A short gap is loss. It lets a copy in, but does not renew the hurry.
         if accepted.input && silent_for(last_input, ASK_AFTER) {
             missing.inputs_needed_at = Some(now);
@@ -366,7 +366,6 @@ impl<T: Config> P2PSession<T> {
         &mut self,
         author: PlayerHandle,
         offers: &BTreeMap<PlayerHandle, Input>,
-        wanted: Frame,
         needed: Trust,
         one_is_enough: Trust,
     ) -> Trust {
@@ -397,6 +396,8 @@ impl<T: Config> P2PSession<T> {
                 .map(|(slot, agreed)| (PlayerHandle::new(slot), *agreed))
                 .collect();
         let own = self.player_reg.local_player_handles_iter().next();
+        // The other machines may hold more than they report, for example while a player joins.
+        let current = self.sync_layer.current_frame();
         // An honest author stops at its window without this session's inputs, and then so does this
         // session. So it never misses more than two windows.
         let unsure = if one_is_enough.reports {
@@ -443,7 +444,7 @@ impl<T: Config> P2PSession<T> {
             let Some(input) = chosen(&copies, one_is_enough.input) else {
                 return accepted;
             };
-            if next > wanted || !endpoint.accept_relayed_input(next, input) {
+            if next > current || !endpoint.accept_relayed_input(next, input) {
                 return accepted;
             }
             accepted.input = true;
