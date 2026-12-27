@@ -49,77 +49,6 @@ where
 }
 
 impl<T: Config> SyncTestSession<T> {
-    /// Creates a new sync test session with the default queue length.
-    ///
-    /// Note: This function exists for backward compatibility.
-    /// The main construction path uses `with_queue_length` via `SessionBuilder`.
-    #[allow(dead_code)]
-    pub(crate) fn new(
-        num_players: usize,
-        max_prediction: usize,
-        check_distance: usize,
-        input_delay: usize,
-        violation_observer: Option<Arc<dyn ViolationObserver>>,
-    ) -> Self {
-        Self::with_queue_length(
-            num_players,
-            max_prediction,
-            check_distance,
-            input_delay,
-            violation_observer,
-            crate::input_queue::INPUT_QUEUE_LENGTH,
-        )
-    }
-
-    pub(crate) fn with_queue_length(
-        num_players: usize,
-        max_prediction: usize,
-        check_distance: usize,
-        input_delay: usize,
-        violation_observer: Option<Arc<dyn ViolationObserver>>,
-        queue_length: usize,
-    ) -> Self {
-        // Route construction-time violations (e.g. a failed frame-delay setup)
-        // to the configured observer, the same as runtime entry points do.
-        let _violation_scope = violation_observer
-            .as_ref()
-            .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer)));
-        match Self::try_with_queue_length(
-            num_players,
-            max_prediction,
-            check_distance,
-            input_delay,
-            violation_observer,
-            queue_length,
-        ) {
-            Ok(session) => session,
-            Err(error) => {
-                report_violation!(
-                    ViolationSeverity::Error,
-                    ViolationKind::InternalError,
-                    "Failed to create SyncTestSession: {}. Falling back to an empty internal session.",
-                    error
-                );
-                Self {
-                    num_players: 0,
-                    max_prediction: 0,
-                    check_distance,
-                    sync_layer: SyncLayer::with_queue_length(
-                        0,
-                        0,
-                        crate::input_queue::INPUT_QUEUE_LENGTH,
-                    ),
-                    dummy_connect_status: Vec::new(),
-                    checksum_history: BTreeMap::new(),
-                    local_inputs: Vec::new(),
-                    event_queue: VecDeque::new(),
-                    violation_observer: None,
-                    rollback_checkpoint: RollbackCheckpoint::new(),
-                }
-            },
-        }
-    }
-
     pub(crate) fn try_with_queue_length(
         num_players: usize,
         max_prediction: usize,
@@ -128,6 +57,10 @@ impl<T: Config> SyncTestSession<T> {
         violation_observer: Option<Arc<dyn ViolationObserver>>,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
+        // Violations during construction go to the session's observer, like later ones.
+        let _violation_scope = violation_observer
+            .as_ref()
+            .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer)));
         let mut dummy_connect_status = Vec::new();
         dummy_connect_status
             .try_reserve_exact(num_players)

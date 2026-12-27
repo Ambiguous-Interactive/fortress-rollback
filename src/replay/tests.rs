@@ -701,3 +701,17 @@ fn replay_metadata_partial_eq() {
     let meta2 = meta1.clone();
     assert_eq!(meta1, meta2);
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl<I> ReplayRecorder<I> {
+    /// Returns the number of frames recorded so far.
+    pub(crate) fn recorded_frames(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Returns the number of skipped frames recorded so far.
+    pub(crate) fn skipped_frames(&self) -> usize {
+        self.skipped_frames
+    }
+}

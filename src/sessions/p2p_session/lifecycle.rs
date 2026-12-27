@@ -213,16 +213,15 @@ impl<T: Config> P2PSession<T> {
         let halted = self.halt_confirmed_ceiling.is_some();
         #[cfg(feature = "hot-join")]
         let hot_join = &self.hot_join;
-        for (_addr, endpoint) in &mut self.player_reg.remotes {
+        for endpoint in self.player_reg.remotes.values_mut() {
             endpoint.set_hold_timeout(hold);
             // A joiner is refused on its own path, and may still need the news of its commit.
             #[cfg(feature = "hot-join")]
             let halted = halted
                 && !hot_join.endpoint_is_reserved(endpoint)
-                && !hot_join
-                    .npeer_post
-                    .as_ref()
-                    .is_some_and(|post| post.hold_polls_left > 0 && post.joiner_addr == *_addr);
+                && !hot_join.npeer_post.as_ref().is_some_and(|post| {
+                    post.hold_polls_left > 0 && post.joiner_addr == endpoint.peer_addr()
+                });
             endpoint.set_halted(halted);
         }
     }

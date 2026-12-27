@@ -489,7 +489,9 @@ def find_cfg_kani_only_items(project_root: Path) -> frozenset[str]:
         # `pending_cfg_kani` survives only across the attribute/doc/blank lines
         # that may sit between a `#[cfg(kani)]` attribute and the item it gates;
         # any other line resets it so an attribute never "leaks" onto a later item.
-        pending_cfg_kani = False
+        # A `kani_*.rs` file is a module that its parent declares under `#[cfg(kani)]`.
+        in_kani_module = rust_file.name.startswith("kani_")
+        pending_cfg_kani = in_kani_module
         for line in content.splitlines():
             stripped = line.strip()
             if not stripped:
@@ -503,8 +505,11 @@ def find_cfg_kani_only_items(project_root: Path) -> frozenset[str]:
             match = _RUST_ITEM_DECL_RE.match(line)
             if match:
                 name = match.group(1)
+                # Methods such as `iter` share their names with fields and std items.
+                if in_kani_module and line[0].isspace():
+                    continue
                 (kani_gated if pending_cfg_kani else normally_available).add(name)
-            pending_cfg_kani = False
+            pending_cfg_kani = in_kani_module
     return frozenset(kani_gated - normally_available)
 
 

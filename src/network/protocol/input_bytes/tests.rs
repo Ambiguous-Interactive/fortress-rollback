@@ -771,3 +771,45 @@ fn complex_input_roundtrip() {
     assert_eq!(player_inputs[0].input.buttons, 0b1010_1010);
     assert_eq!(player_inputs[0].input.flags, 0xFF);
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl InputBytes {
+    /// Creates an InputBytes from the given inputs.
+    ///
+    /// If serialization fails (which should never happen with a properly implemented Config::Input),
+    /// returns an empty InputBytes and logs an error via the violation reporter.
+    pub fn from_inputs<T: Config>(
+        num_players: usize,
+        inputs: &BTreeMap<PlayerHandle, PlayerInput<T::Input>>,
+    ) -> Self {
+        match Self::try_from_inputs::<T>(num_players, inputs) {
+            Ok(input_bytes) => input_bytes,
+            Err(err) => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "Failed to serialize input bytes: {:?}",
+                    err
+                );
+                Self {
+                    frame: Frame::NULL,
+                    bytes: Vec::new(),
+                }
+            },
+        }
+    }
+
+    /// Converts InputBytes to a vector of PlayerInput.
+    ///
+    /// If the data is malformed or deserialization fails, returns an empty vector and logs an error.
+    pub fn to_player_inputs<T: Config>(&self, num_players: usize) -> Vec<PlayerInput<T::Input>> {
+        match self.try_to_player_inputs_exact::<T>(num_players) {
+            Ok(player_inputs) => player_inputs.into_vec(),
+            Err(err) => {
+                log_input_decode_error(err);
+                Vec::new()
+            },
+        }
+    }
+}

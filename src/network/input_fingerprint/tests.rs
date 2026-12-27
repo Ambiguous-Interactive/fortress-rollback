@@ -520,3 +520,16 @@ fn a_joiners_link_expects_another_difference_after_a_slot_was_reused() {
     record(&mut joiner, 3, 6, 1);
     assert_eq!(exchange(&old, &mut joiner, &at(6)), Some(Frame::new(6)));
 }
+
+/// The tag uses the inverted key, so it is no hash of an input. Both ends of a link change
+/// together, so only a fixed value shows it. A separate SipHash program computed it.
+#[test]
+fn a_reused_slot_has_a_tag_of_its_own() {
+    let mut link = end(4, 1);
+    let player = link.players.iter_mut().find(|it| it.player == 3).unwrap();
+    player.first = Frame::new(50);
+    let key = u128::from_le_bytes(std::array::from_fn(|index| index as u8));
+    assert_eq!(player.start_tag(key), 0, "the slot's first player");
+    player.reused = true;
+    assert_eq!(player.start_tag(key), 0x67102956);
+}

@@ -31,18 +31,6 @@ use std::cmp;
 /// For Kani verification, we use a smaller queue (7 elements) to keep verification tractable.
 /// This is sufficient to prove the invariants hold for the circular buffer logic.
 ///
-/// Why 7 (not 8): this constant also caps the Kani-only
-/// `InlineVec` (defined under `#[cfg(kani)]` in `crate::proof_vec`) that backs the
-/// queue under verification. CBMC
-/// unwinds the `CAP`-element loops that initialize, and (for non-`Copy` elements
-/// such as `SavedStates`' cells) drop, a `[Option<T>; CAP]`; their unwinding
-/// assertion needs an unwind bound of `CAP + 1`. A proof carrying no explicit
-/// `#[kani::unwind]` runs at CI's `--default-unwind 8`, so `CAP <= 7` keeps those
-/// loops tractable. (Proofs whose explicit unwind is lower instead
-/// `core::mem::forget` the layer to skip the drop entirely.) The circular-buffer
-/// invariants are length-independent for any value `>= 2`, so 7 proves exactly
-/// what 8 would.
-///
 /// # Note
 ///
 /// This constant is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
@@ -1098,66 +1086,6 @@ mod input_queue_tests;
 )]
 mod property_tests;
 
-// ###################
-// # KANI PROOFS     #
-// ###################
-
-/// Kani proofs for InputQueue buffer bounds (INV-4, INV-5 from formal-spec.md).
-///
-/// These proofs verify:
-/// - INV-4: Queue length is always bounded by INPUT_QUEUE_LENGTH
-/// - INV-5: Queue indices (head, tail) are always valid (< INPUT_QUEUE_LENGTH)
-/// - Circular buffer wraparound is correct
-/// - Length calculation matches actual buffer usage
-///
-/// # Configurable Constants Alignment (Phase 9/10)
-///
-/// Production code now allows configurable queue lengths via [`InputQueueConfig`]:
-/// - `InputQueueConfig::standard()` - 128 frames (default)
-/// - `InputQueueConfig::high_latency()` - 256 frames
-/// - `InputQueueConfig::minimal()` - 32 frames
-///
-/// Kani uses `INPUT_QUEUE_LENGTH = 7` (via `#[cfg(kani)]`) for tractable verification.
-/// The invariants verified here are **size-independent** - they hold for any queue
-/// length >= 2. The proofs verify:
-/// - Circular buffer arithmetic correctness (wraparound at any boundary)
-/// - Index bounds checking (always < queue_length)
-/// - Length bounds (always <= queue_length)
-///
-/// Therefore, proofs passing for queue_length=7 imply correctness for 32, 128, 256.
-///
-/// Note: Requires Kani verifier. Install with:
-///   cargo install --locked kani-verifier
-///   cargo kani setup
-///
-/// Run proofs with:
-///   cargo kani --tests
-///
-/// ## Unwind Bound Guidelines
-///
-/// Kani proofs require sufficient unwind bounds to verify loops. Key considerations:
-///
-/// 1. **Buffer initialization**: Creating `InputQueue` via `test_queue()` fills its
-///    backing buffer (a `#[cfg(kani)]` heap-free [`ProofVec`](crate::proof_vec::ProofVec)) with
-///    `INPUT_QUEUE_LENGTH` (7 under Kani) blank inputs via a `0..queue_length` push
-///    loop, so the harness needs unwind >= 8 (7 fill iterations + 1 for the
-///    unwinding-assertion check). The proofs here use 10 for margin.
-///
-/// 2. **Additional loops**: Add the maximum loop iterations to the base unwind:
-///    - `for i in 0..N` requires +N iterations
-///    - Nested or sequential loops multiply requirements
-///
-/// 3. **Symbolic ranges**: Large symbolic ranges (e.g., `kani::any()` with 0-100) create
-///    exponential path explosion. Prefer concrete values or very small ranges (1-3).
-///
-/// 4. **Recommended base**: Start with `unwind(10)` for proofs using `test_queue()`,
-///    then add loop iterations and test. If verification times out, simplify the proof
-///    by using concrete values instead of symbolic ranges.
-///
-/// Example calculations:
-/// - `test_queue()` only: unwind(10)
-/// - `test_queue()` + `for i in 0..3`: unwind(10 + 3 + buffer) = unwind(15)
-/// - `test_queue()` + `for i in 0..5`: unwind(10 + 5 + buffer) = unwind(17)
 #[cfg(kani)]
 // Syntax-only cargo-mutants skip marker; Kani owns this cfg-disabled proof module.
 #[cfg_attr(any(), mutants::skip)]

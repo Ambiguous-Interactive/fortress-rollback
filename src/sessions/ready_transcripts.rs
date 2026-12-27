@@ -122,15 +122,6 @@ impl ReadyTranscripts {
         }
     }
 
-    /// The established cut, if any.
-    #[cfg(test)]
-    pub(crate) const fn locked_cut(&self) -> Option<Frame> {
-        match self.lock {
-            Some(lock) => Some(lock.cut),
-            None => None,
-        }
-    }
-
     /// Number of participants counted toward the Ready quorum.
     pub(crate) fn count(&self) -> usize {
         self.counted.len()
@@ -146,24 +137,10 @@ impl ReadyTranscripts {
         &self.counted
     }
 
-    /// Whether any report has been locked against the digest.
-    #[cfg(test)]
-    pub(crate) fn locked_is_empty(&self) -> bool {
-        self.locked.is_empty()
-    }
-
     /// Whether one participant has a locked transcript.
     #[cfg(any(test, kani))]
     pub(crate) fn has_locked_transcript(&self, participant: u16) -> bool {
         self.locked.contains_key(&participant)
-    }
-
-    /// Whether one participant's locked transcript matches this cut and digest.
-    #[cfg(test)]
-    pub(crate) fn transcript_matches(&self, participant: u16, cut: Frame, digest: u64) -> bool {
-        self.locked
-            .get(&participant)
-            .is_some_and(|transcript| transcript.cut() == cut && transcript.digest() == digest)
     }
 
     /// Locked transcripts in participant order, for retransmission.
@@ -342,35 +319,6 @@ impl ReadyTranscripts {
             }
         }
         Ok(())
-    }
-
-    /// Builds arbitrary test fixtures, including the pre-extraction
-    /// inconsistent shapes the regression tests pin.
-    #[cfg(test)]
-    pub(crate) fn from_parts(
-        lock: Option<(Frame, u64)>,
-        locked: impl IntoIterator<Item = (u16, Frame, u64)>,
-        provisional: impl IntoIterator<Item = (u16, Frame, u64)>,
-        counted: impl IntoIterator<Item = u16>,
-    ) -> Self {
-        Self {
-            lock: lock.map(|(cut, digest)| LockedDigest { cut, digest }),
-            locked: locked
-                .into_iter()
-                .map(|(participant, cut, digest)| (participant, ReadyTranscript::new(cut, digest)))
-                .collect(),
-            provisional: provisional
-                .into_iter()
-                .map(|(participant, cut, digest)| (participant, ReadyTranscript::new(cut, digest)))
-                .collect(),
-            counted: counted.into_iter().collect(),
-        }
-    }
-
-    /// Overrides the lock for tests that stage a partial attempt.
-    #[cfg(test)]
-    pub(crate) fn set_lock_for_test(&mut self, lock: Option<(Frame, u64)>) {
-        self.lock = lock.map(|(cut, digest)| LockedDigest { cut, digest });
     }
 }
 

@@ -39,20 +39,15 @@ fn sync_test_session_with_queue_length_creates_valid_session() {
 }
 
 #[test]
-fn construction_falls_back_to_empty_session_on_impossible_player_count() {
-    let observer = Arc::new(CollectingObserver::new());
-    let session: SyncTestSession<TestConfig> =
-        SyncTestSession::with_queue_length(usize::MAX, 8, 2, 0, Some(observer.clone()), 64);
-
-    assert_eq!(session.num_players(), 0);
-    assert_eq!(session.max_prediction(), 0);
-    assert!(
-        observer
-            .violations()
-            .iter()
-            .any(|violation| violation.kind == crate::telemetry::ViolationKind::InternalError),
-        "the allocation failure must be reported before falling back"
-    );
+fn construction_fails_on_an_impossible_player_count() {
+    let session =
+        SyncTestSession::<TestConfig>::try_with_queue_length(usize::MAX, 8, 2, 0, None, 64);
+    assert!(matches!(
+        session.err(),
+        Some(FortressError::InvalidRequestStructured {
+            kind: InvalidRequestKind::AllocationFailed { .. }
+        })
+    ));
 }
 
 #[test]
@@ -65,7 +60,7 @@ fn sync_test_session_with_violation_observer() {
 
 /// session-59: a `report_violation!` emitted during construction (here, a
 /// failed per-player frame-delay setup) routes to the per-session observer —
-/// `with_queue_length` installs a scoped observer for the duration of
+/// `try_with_queue_length` installs a scoped observer for the duration of
 /// construction, the same way the runtime entry points do. Before the
 /// thread-local scoped-observer wiring this went only to the global
 /// `TracingObserver`, so a `CollectingObserver` attached here stayed empty.
@@ -1144,4 +1139,42 @@ fn failed_tail_input_assembly_keeps_the_frame_retryable() {
         .collect();
     assert_eq!(advanced.last(), Some(&vec![6, 6]), "{advanced:?}");
     assert_eq!(session.current_frame(), Frame::new(7));
+}
+
+impl<T: Config> SyncTestSession<T> {
+    fn new(
+        num_players: usize,
+        max_prediction: usize,
+        check_distance: usize,
+        input_delay: usize,
+        violation_observer: Option<Arc<dyn ViolationObserver>>,
+    ) -> Self {
+        Self::with_queue_length(
+            num_players,
+            max_prediction,
+            check_distance,
+            input_delay,
+            violation_observer,
+            crate::input_queue::INPUT_QUEUE_LENGTH,
+        )
+    }
+
+    fn with_queue_length(
+        num_players: usize,
+        max_prediction: usize,
+        check_distance: usize,
+        input_delay: usize,
+        violation_observer: Option<Arc<dyn ViolationObserver>>,
+        queue_length: usize,
+    ) -> Self {
+        Self::try_with_queue_length(
+            num_players,
+            max_prediction,
+            check_distance,
+            input_delay,
+            violation_observer,
+            queue_length,
+        )
+        .expect("session")
+    }
 }

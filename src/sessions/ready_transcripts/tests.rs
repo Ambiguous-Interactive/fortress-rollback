@@ -130,3 +130,54 @@ fn locked_transcripts_are_exposed_in_participant_order() {
     );
     assert_eq!(ready.count(), 2);
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl ReadyTranscripts {
+    /// The established cut, if any.
+    pub(crate) const fn locked_cut(&self) -> Option<Frame> {
+        match self.lock {
+            Some(lock) => Some(lock.cut),
+            None => None,
+        }
+    }
+
+    /// Whether any report has been locked against the digest.
+    pub(crate) fn locked_is_empty(&self) -> bool {
+        self.locked.is_empty()
+    }
+
+    /// Whether one participant's locked transcript matches this cut and digest.
+    pub(crate) fn transcript_matches(&self, participant: u16, cut: Frame, digest: u64) -> bool {
+        self.locked
+            .get(&participant)
+            .is_some_and(|transcript| transcript.cut() == cut && transcript.digest() == digest)
+    }
+
+    /// Builds arbitrary test fixtures, including the pre-extraction
+    /// inconsistent shapes the regression tests pin.
+    pub(crate) fn from_parts(
+        lock: Option<(Frame, u64)>,
+        locked: impl IntoIterator<Item = (u16, Frame, u64)>,
+        provisional: impl IntoIterator<Item = (u16, Frame, u64)>,
+        counted: impl IntoIterator<Item = u16>,
+    ) -> Self {
+        Self {
+            lock: lock.map(|(cut, digest)| LockedDigest { cut, digest }),
+            locked: locked
+                .into_iter()
+                .map(|(participant, cut, digest)| (participant, ReadyTranscript::new(cut, digest)))
+                .collect(),
+            provisional: provisional
+                .into_iter()
+                .map(|(participant, cut, digest)| (participant, ReadyTranscript::new(cut, digest)))
+                .collect(),
+            counted: counted.into_iter().collect(),
+        }
+    }
+
+    /// Overrides the lock for tests that stage a partial attempt.
+    pub(crate) fn set_lock_for_test(&mut self, lock: Option<(Frame, u64)>) {
+        self.lock = lock.map(|(cut, digest)| LockedDigest { cut, digest });
+    }
+}

@@ -458,5 +458,4 @@ Missing:
 - No measurement of clock drift, unequal links, a relay, signatures or the hash itself.
 - No simulation of a lying player with the new rule, and no failing test yet for a lie away from a
   removal. The lie at the cut has one: `survivors_with_different_inputs_at_the_cut_never_commit_both`.
-- No crash test with a lost link at the same time.
 - Memory is computed, not measured.

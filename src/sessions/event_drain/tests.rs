@@ -221,3 +221,21 @@ fn size_hint_for_empty_drain() {
     let drain: EventDrain<'_, TestConfig> = EventDrain::empty();
     assert_eq!(drain.size_hint(), (0, Some(0)));
 }
+
+/// Removes one event to restore a bounded queue after overflow.
+///
+/// The oldest routine event is removed first, wherever it sits in the queue.
+/// If the queue contains only durable events, the oldest durable event is
+/// removed: bounded allocation remains mandatory even during a fault storm.
+/// Relative order among all retained events is preserved.
+pub(crate) fn remove_event_for_overflow<T: Config>(
+    queue: &mut VecDeque<FortressEvent<T>>,
+) -> Option<FortressEvent<T>> {
+    let routine_index = queue
+        .iter()
+        .position(|event| event_retention(event.kind()) == EventRetention::Routine);
+    match routine_index {
+        Some(index) => queue.remove(index),
+        None => queue.pop_front(),
+    }
+}

@@ -2371,14 +2371,6 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn coordinated_drop_accept_report(
-        &mut self,
-        report: DropReport,
-    ) -> Result<(), DropAbortReason> {
-        self.coordinated_drop_accept_report_from(report, None)
-    }
-
     pub(super) fn coordinated_drop_accept_report_from(
         &mut self,
         report: DropReport,

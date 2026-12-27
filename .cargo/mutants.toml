@@ -71,6 +71,7 @@ exclude_globs = [
     # under cfg(kani), so ordinary Nextest mutation runs cannot observe them.
     # Their behavior is covered by the registered Kani harness fleet instead.
     "src/proof_vec.rs",
+    "src/**/kani_*.rs",
 
     # Compiled only under the opt-in `trace-validation` feature, which the
     # mutation build does not enable, so every mutant here is a guaranteed

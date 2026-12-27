@@ -1353,17 +1353,6 @@ impl<T: Config> SessionBuilder<T> {
         self.start_p2p_session_after_mesh_guard(socket)
     }
 
-    /// Starts a P2P session without the hot-join checks of
-    /// [`start_p2p_session`](Self::start_p2p_session), so tests can reach the runtime gates.
-    #[cfg(all(test, feature = "hot-join"))]
-    pub(crate) fn start_p2p_session_skip_hot_join_build_guards_for_test(
-        self,
-        socket: impl NonBlockingSocket<T::Address> + 'static,
-    ) -> Result<P2PSession<T>, FortressError> {
-        self.validate_rollback_config()?;
-        self.start_p2p_session_after_mesh_guard(socket)
-    }
-
     /// The part of [`start_p2p_session`](Self::start_p2p_session) after the hot-join checks.
     fn start_p2p_session_after_mesh_guard(
         mut self,
@@ -1550,20 +1539,6 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        self.finish_hot_join_session(socket, host_addr, local_handle)
-    }
-
-    /// Starts a hot-joiner without the input-delay and lockstep checks of
-    /// [`start_hot_join_session`](Self::start_hot_join_session), for tests. The checks in
-    /// [`finish_hot_join_session`](Self::finish_hot_join_session) still apply.
-    #[cfg(all(test, feature = "hot-join"))]
-    pub(crate) fn start_hot_join_session_skip_build_guards_for_test(
-        self,
-        socket: impl NonBlockingSocket<T::Address> + 'static,
-        host_addr: T::Address,
-    ) -> Result<P2PSession<T>, FortressError> {
-        self.validate_rollback_config()?;
-        let local_handle = self.player_reg.local_player_handle_required()?;
         self.finish_hot_join_session(socket, host_addr, local_handle)
     }
 

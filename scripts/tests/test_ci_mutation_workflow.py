@@ -337,6 +337,7 @@ def test_untrusted_dispatch_values_are_passed_via_env_and_arrays() -> None:
 def test_kani_only_corpus_is_owned_by_formal_verification() -> None:
     config = tomllib.loads(MUTANTS_CONFIG.read_text(encoding="utf-8"))
     assert "src/proof_vec.rs" in config["exclude_globs"]
+    assert "src/**/kani_*.rs" in config["exclude_globs"]
     assert "kani.*proof" in config["exclude_re"]
 
     missing_markers: list[str] = []

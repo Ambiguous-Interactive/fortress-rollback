@@ -7383,3 +7383,23 @@ fn a_lowered_era_hands_frames_above_a_later_drop_to_it_in_either_order() {
     assert_eq!(drop_first[4], (43, InputStatus::Disconnected), "frame 4");
     assert_eq!(drop_first[5].1, InputStatus::Disconnected, "frame 5");
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl<T: Config> SpectatorSession<T> {
+    fn remove_disconnected_hosts(&mut self, mut disconnected_hosts: Vec<usize>) {
+        self.remove_disconnected_hosts_from(&mut disconnected_hosts);
+    }
+
+    /// Trims a queue that a test overfilled, with the eviction order of [`Self::enqueue_event`].
+    fn trim_event_queue(&mut self) {
+        while self.event_queue.len() > self.max_event_queue_size {
+            if let Some(dropped) = remove_event_for_overflow(&mut self.event_queue) {
+                self.record_event_discard(dropped);
+            } else {
+                break;
+            }
+        }
+        self.metrics.observe_event_queue_len(self.event_queue.len());
+    }
+}

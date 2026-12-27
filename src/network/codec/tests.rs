@@ -2029,3 +2029,95 @@ fn test_encode_into_message() {
     let (decoded, _) = decode_message(&buffer[..len]).unwrap();
     assert_eq!(msg, decoded);
 }
+
+pub(super) fn assert_wire_golden_suite(
+    wire_version: u8,
+    fixtures: Vec<(&'static str, Message)>,
+    expected: fn(&MessageBody) -> &'static [u8],
+) {
+    use crate::metrics::MessageKind;
+
+    assert_eq!(wire_version, crate::PROTOCOL_VERSION);
+    assert_eq!(fixtures.len(), MessageKind::COUNT);
+    let mut seen_kinds = [false; MessageKind::COUNT];
+    for (variant, message) in fixtures {
+        let kind = message.kind();
+        let kind_index = MessageKind::ALL
+            .iter()
+            .position(|candidate| *candidate == kind)
+            .expect("message kind must belong to MessageKind::ALL");
+        let seen = seen_kinds
+            .get_mut(kind_index)
+            .expect("message kind index must be in bounds");
+        assert!(!*seen, "duplicate fixture for {kind:?}");
+        *seen = true;
+
+        let expected_bytes = expected(&message.body);
+        let encoded = encode(&message).expect("fixture must encode");
+        assert_eq!(encoded, expected_bytes, "encoded bytes for {variant}");
+        assert_eq!(
+            message.encoded_len(),
+            expected_bytes.len(),
+            "encoded length for {variant}"
+        );
+        if !matches!(
+            &message.body,
+            MessageBody::JoinRequest(_)
+                | MessageBody::StateSnapshot(_)
+                | MessageBody::StateSnapshotAck(_)
+                | MessageBody::ReactivateSlot(_)
+                | MessageBody::ReactivateSlotAck(_)
+                | MessageBody::JoinCommitted(_)
+                | MessageBody::JoinAborted(_)
+        ) || cfg!(feature = "hot-join")
+        {
+            let (manual, consumed) =
+                decode_message(expected_bytes).expect("enabled fixture must manually decode");
+            assert_eq!(manual, message, "manual decode for {variant}");
+            assert_eq!(
+                consumed,
+                expected_bytes.len(),
+                "consumed bytes for {variant}"
+            );
+        }
+    }
+    assert!(seen_kinds.into_iter().all(std::convert::identity));
+}
+
+/// The simulation lies with this helper, so it must change what it says and nothing else.
+#[test]
+fn mutate_input_frame_changes_one_frame_or_the_reference_of_all() {
+    const BLANK: [u8; 2] = [0; 2];
+    // The frame to change, whether the packet has a blank reference, which of the inputs of frames
+    // 10 to 12 change, and what the function returns. Frame 9 is the reference of all three.
+    for (frame, blank_reference, changed, returned) in [
+        (8, false, 0..0, false),
+        (9, false, 0..3, false),
+        (9, true, 0..0, false),
+        (10, false, 0..1, true),
+        (12, true, 2..3, true),
+        (13, false, 0..0, false),
+    ] {
+        let mut inputs: Vec<Vec<u8>> = vec![vec![1, 2], vec![3, 4], vec![5, 6]];
+        let mut message = Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::Input(Input {
+                start_frame: Frame::new(10),
+                blank_reference,
+                bytes: crate::network::compression::try_encode(&BLANK, inputs.iter()).unwrap(),
+                ..Input::default()
+            }),
+        };
+        let result =
+            crate::__internal::mutate_input_frame(&mut message, 2, Frame::new(frame), 0x80);
+        assert_eq!(result, returned, "frame {frame}, blank: {blank_reference}");
+        for input in &mut inputs[changed] {
+            input[0] ^= 0x80;
+        }
+        let MessageBody::Input(input) = message.body else {
+            panic!("the kind of the message changed");
+        };
+        let decoded = crate::network::compression::decode(&BLANK, &input.bytes).unwrap();
+        assert_eq!(decoded, inputs, "frame {frame}, blank: {blank_reference}");
+    }
+}

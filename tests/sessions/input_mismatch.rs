@@ -11,13 +11,52 @@
 use crate::common::stubs::{StateStub, StubConfig, StubInput};
 use crate::common::{SimNet, SimSocket, TestClock};
 use fortress_rollback::{
-    FortressError, FortressEvent, FortressRequest, Frame, Message, NonBlockingSocket, P2PSession,
-    PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder, SessionState,
+    Config, FortressError, FortressEvent, FortressRequest, Frame, Message, NonBlockingSocket,
+    P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
 use web_time::Duration;
 
 const LIE_FRAME: i32 = 40;
+
+impl From<u32> for StubInput {
+    fn from(inp: u32) -> Self {
+        Self { inp }
+    }
+}
+
+thread_local! {
+    /// The machine that [`play_with`] steps now.
+    static MACHINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Machine 0 cannot encode the first input of player 2, as if it had no memory left.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Deserialize)]
+struct FragileInput(u32);
+
+impl From<u32> for FragileInput {
+    fn from(inp: u32) -> Self {
+        Self(inp)
+    }
+}
+
+impl serde::Serialize for FragileInput {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0 == 2 && MACHINE.get() == 0 {
+            return Err(serde::ser::Error::custom("no memory"));
+        }
+        serializer.serialize_newtype_struct("FragileInput", &self.0)
+    }
+}
+
+#[derive(Debug)]
+struct FragileConfig;
+
+impl Config for FragileConfig {
+    type Input = FragileInput;
+    type State = StateStub;
+    type Address = SocketAddr;
+}
 
 /// Changes the first input byte of one frame in everything sent to the victim.
 struct LyingSocket {
@@ -48,7 +87,11 @@ impl NonBlockingSocket<SocketAddr> for LyingSocket {
 
 /// Polls and advances one machine. Returns the mismatches it reports: the frame, and the machine
 /// whose inputs differ.
-fn step(session: &mut P2PSession<StubConfig>, addrs: &[SocketAddr]) -> Vec<(i32, usize)> {
+fn step<C>(session: &mut P2PSession<C>, addrs: &[SocketAddr]) -> Vec<(i32, usize)>
+where
+    C: Config<State = StateStub, Address = SocketAddr> + std::fmt::Debug,
+    C::Input: From<u32>,
+{
     session.poll_remote_clients();
     let mut mismatches = Vec::new();
     for event in session.events() {
@@ -69,7 +112,7 @@ fn step(session: &mut P2PSession<StubConfig>, addrs: &[SocketAddr]) -> Vec<(i32,
     let frame = session.current_frame().as_i32() as u32;
     for slot in session.local_player_handles() {
         let inp = frame * 100 + slot.as_usize() as u32;
-        session.add_local_input(slot, StubInput { inp }).unwrap();
+        session.add_local_input(slot, inp.into()).unwrap();
     }
     match session.advance_frame() {
         Ok(requests) => {
@@ -89,6 +132,15 @@ fn step(session: &mut P2PSession<StubConfig>, addrs: &[SocketAddr]) -> Vec<(i32,
 /// `lie.0` lies to `lie.1`. Returns the mismatches as (who noticed, whose inputs differ), and the
 /// frame that each machine reached.
 fn play(layout: &[usize], lie: Option<(usize, usize)>) -> (Vec<(usize, usize)>, Vec<i32>) {
+    play_with::<StubConfig>(layout, lie)
+}
+
+/// [`play`] with another input type.
+fn play_with<C>(layout: &[usize], lie: Option<(usize, usize)>) -> (Vec<(usize, usize)>, Vec<i32>)
+where
+    C: Config<State = StateStub, Address = SocketAddr> + std::fmt::Debug,
+    C::Input: From<u32>,
+{
     let clock = TestClock::new();
     let net = SimNet::new(1260, clock.as_protocol_clock());
     let addrs: Vec<SocketAddr> = (0..layout.len())
@@ -99,9 +151,9 @@ fn play(layout: &[usize], lie: Option<(usize, usize)>) -> (Vec<(usize, usize)>, 
         .enumerate()
         .flat_map(|(machine, &players)| vec![machine; players])
         .collect();
-    let mut sessions: Vec<P2PSession<StubConfig>> = (0..layout.len())
+    let mut sessions: Vec<P2PSession<C>> = (0..layout.len())
         .map(|machine| {
-            let mut builder = SessionBuilder::<StubConfig>::new()
+            let mut builder = SessionBuilder::<C>::new()
                 .with_num_players(owners.len())
                 .unwrap()
                 .with_protocol_config(ProtocolConfig {
@@ -130,6 +182,7 @@ fn play(layout: &[usize], lie: Option<(usize, usize)>) -> (Vec<(usize, usize)>, 
     let mut mismatches = Vec::new();
     for _ in 0..200 {
         for (machine, session) in sessions.iter_mut().enumerate() {
+            MACHINE.set(machine);
             for (frame, peer) in step(session, &addrs) {
                 assert!(frame >= LIE_FRAME, "{frame}");
                 mismatches.push((machine, peer));
@@ -168,6 +221,21 @@ fn honest_machines_are_not_reported() {
     ] {
         let (mismatches, frames) = play(&layout, None);
         assert_eq!(mismatches, [], "{layout:?}");
+        assert!(frames.iter().all(|&frame| frame > 150), "{frames:?}");
+    }
+}
+
+/// Machine 0 cannot hash one input of player 2. It stops comparing with machine 1, which does hash
+/// it, and blames nobody. Its link with machine 2 goes on: that one compares player 1's inputs.
+#[test]
+fn an_input_that_cannot_be_hashed_ends_only_the_comparison_that_needs_it() {
+    for (lie, expected) in [
+        (None, vec![]),
+        (Some((2, 0)), vec![]),
+        (Some((1, 0)), vec![(0, 2), (2, 0)]),
+    ] {
+        let (mismatches, frames) = play_with::<FragileConfig>(&[1, 1, 1], lie);
+        assert_eq!(mismatches, expected, "{lie:?}");
         assert!(frames.iter().all(|&frame| frame > 150), "{frames:?}");
     }
 }

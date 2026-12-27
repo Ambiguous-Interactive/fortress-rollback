@@ -47477,3 +47477,14 @@ fn an_explicit_request_for_a_sibling_handle_upgrades_a_requeued_removal() {
         assert_eq!(session.local_connect_status[2].disconnected, asked);
     }
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl<T: Config> P2PSession<T> {
+    pub(super) fn coordinated_drop_accept_report(
+        &mut self,
+        report: DropReport,
+    ) -> Result<(), DropAbortReason> {
+        self.coordinated_drop_accept_report_from(report, None)
+    }
+}
