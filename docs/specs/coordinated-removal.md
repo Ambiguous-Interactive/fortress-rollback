@@ -279,7 +279,8 @@ Source: `P2PSession::prepare_timeouts` in `src/sessions/p2p_session/lifecycle.rs
 A session that failed closed under `ContinueWithout` never plays again, but it still answered
 keepalives. Nobody timed it out, and the others waited for its inputs forever. It now says `Goodbye`,
 so the others remove it by the ordinary vote. Its network is often down at that moment, so it repeats
-the goodbye for as long as it still hears the peer. A joiner does not get it before it is told of its
+the goodbye on every keepalive interval. It does so even if it hears nobody: its own packets may still
+arrive, and then nobody times it out. A joiner does not get it before it is told of its
 commit: until then the hot-join path refuses it or owes it that news.
 
 With two players the goodbye is enough for the other one to go on alone, as after any goodbye. That

@@ -5162,7 +5162,7 @@ fn a_held_timeout_asks_a_silent_peer_for_replies() {
     }
 }
 
-/// #1255: a halted session repeats its goodbye while it hears the peer, because one may be lost.
+/// #1255: a halted session repeats its goodbye, also to a peer that it does not hear.
 #[test]
 fn a_halted_session_repeats_its_goodbye() {
     let (config, clock) = mutable_clock_config();
@@ -5187,13 +5187,9 @@ fn a_halted_session_repeats_its_goodbye() {
     };
     assert_eq!(goodbyes(&mut protocol, true), 0);
     protocol.set_halted(true);
-    assert!(
-        goodbyes(&mut protocol, false) > 0,
-        "the first one needs no packet"
-    );
-    assert_eq!(goodbyes(&mut protocol, false), 0, "the peer is gone");
-    assert!(goodbyes(&mut protocol, true) > 0);
-    assert!(goodbyes(&mut protocol, true) > 0);
+    for heard in [false, false, true, true] {
+        assert!(goodbyes(&mut protocol, heard) > 0);
+    }
 }
 
 #[test]

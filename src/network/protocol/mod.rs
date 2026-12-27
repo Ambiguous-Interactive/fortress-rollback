@@ -1385,8 +1385,8 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// Whether to tell the peer that this session has halted for good, so that it does not wait for
-    /// more inputs (#1255). The first goodbye is often lost, because the link is down at that
-    /// moment, so another one follows for as long as the peer is still heard.
+    /// more inputs (#1255). The goodbye repeats, because the link is often down at that moment, and
+    /// may come back in one direction only.
     pub(crate) fn set_halted(&mut self, halted: bool) {
         self.halted = halted;
     }
@@ -1394,8 +1394,7 @@ impl<T: Config> UdpProtocol<T> {
     fn halt_goodbye_due(&self, now: Instant) -> bool {
         self.halted
             && self.last_halt_goodbye.is_none_or(|at| {
-                self.last_recv_time > at
-                    && now.saturating_duration_since(at) > self.sync_config.keepalive_interval
+                now.saturating_duration_since(at) > self.sync_config.keepalive_interval
             })
     }
 

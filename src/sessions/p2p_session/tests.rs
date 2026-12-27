@@ -37318,6 +37318,83 @@ mod npeer_mesh {
         }
     }
 
+    const LINK_KINDS: [&str; 10] = [
+        "Input",
+        "InputAck",
+        "QualityReport",
+        "QualityReply",
+        "ChecksumReport",
+        "KeepAlive",
+        "Goodbye",
+        "DropPrepare",
+        "DropReport",
+        "DropCommit",
+    ];
+
+    /// #1255: player 0 loses its network and halts. Then only its own packets arrive again. Its
+    /// keepalives must not hold the others up forever.
+    #[test]
+    fn a_halted_player_that_hears_nobody_still_says_goodbye() {
+        let addrs = [addr_a(), addr_b(), addr_c()];
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let mut seats = Vec::new();
+        for local in 0..3 {
+            let mut builder = SessionBuilder::<TestConfig>::new()
+                .with_num_players(3)
+                .expect("num players")
+                .with_protocol_config(clock.protocol_config())
+                .with_disconnect_timeout(Duration::from_secs(2))
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+            for (slot, addr) in addrs.into_iter().enumerate() {
+                let player = if slot == local {
+                    PlayerType::Local
+                } else {
+                    PlayerType::Remote(addr)
+                };
+                builder = builder
+                    .add_player(player, PlayerHandle::new(slot))
+                    .expect("player");
+            }
+            let session = builder.start_p2p_session(bus.socket(addrs[local]));
+            seats.push(Seat::new(session.expect("session")));
+        }
+        drive(&clock, &mut seats, 60);
+        let others = [addrs[1], addrs[2]];
+        for (kind, other) in LINK_KINDS
+            .iter()
+            .flat_map(|kind| others.map(|it| (kind, it)))
+        {
+            bus.block(other, addrs[0], kind);
+        }
+        // Its own packets fail later, so it halts before the others time it out.
+        drive(&clock, &mut seats, 40);
+        for (kind, other) in LINK_KINDS
+            .iter()
+            .flat_map(|kind| others.map(|it| (kind, it)))
+        {
+            bus.block(addrs[0], other, kind);
+        }
+        let mut rounds = 0;
+        while seats[0].session.halt_confirmed_ceiling.is_none() {
+            drive(&clock, &mut seats, 1);
+            rounds += 1;
+            assert!(rounds < 200, "player 0 never halted");
+        }
+        drive(&clock, &mut seats, 5);
+        for (kind, other) in LINK_KINDS
+            .iter()
+            .flat_map(|kind| others.map(|it| (kind, it)))
+        {
+            bus.unblock(addrs[0], other, kind);
+        }
+        drive(&clock, &mut seats, 250);
+        let before = seats[1].session.confirmed_frame();
+        drive(&clock, &mut seats, 63);
+        let after = seats[1].session.confirmed_frame();
+        assert!(after > before + 30, "stopped: {before} to {after}");
+    }
+
     /// #1255: two players lose each other for about the timeout. Whatever the timing, nobody waits
     /// forever: both play on, both stop, or one hears that the other stopped and plays on alone.
     #[test]
@@ -37351,29 +37428,17 @@ mod npeer_mesh {
                     Seat::new(session.expect("session"))
                 })
                 .into();
-            const KINDS: [&str; 10] = [
-                "Input",
-                "InputAck",
-                "QualityReport",
-                "QualityReply",
-                "ChecksumReport",
-                "KeepAlive",
-                "Goodbye",
-                "DropPrepare",
-                "DropReport",
-                "DropCommit",
-            ];
             drive(&clock, &mut seats, 60);
             // One direction fails `lag` polls before the other.
-            for kind in KINDS {
+            for kind in LINK_KINDS {
                 bus.block(addrs[0], addrs[1], kind);
             }
             drive(&clock, &mut seats, lag);
-            for kind in KINDS {
+            for kind in LINK_KINDS {
                 bus.block(addrs[1], addrs[0], kind);
             }
             drive(&clock, &mut seats, outage);
-            for kind in KINDS {
+            for kind in LINK_KINDS {
                 bus.unblock(addrs[0], addrs[1], kind);
                 bus.unblock(addrs[1], addrs[0], kind);
             }
