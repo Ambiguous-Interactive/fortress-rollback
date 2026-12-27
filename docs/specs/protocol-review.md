@@ -371,7 +371,8 @@ a claim arrives late
 
 **Change two things:**
 
-- **The lie at the cut.** Survivors with different last inputs halt today. They should **cut back to the
+- **The lie at the cut.** If survivors hold different last inputs, those without a majority halt, and all
+  halt if the coordinator is one of them (#1255). They should **cut back to the
   last frame on which all of them agree**. A missing input is no disagreement: it is filled in, as today.
   Only two different versions of one input move the cut back, and never below a frame that a survivor
   has confirmed. The player who left loses a few last inputs. A survivor can still invent an input that no
@@ -456,6 +457,6 @@ Missing:
 
 - No measurement of clock drift, unequal links, a relay, signatures or the hash itself.
 - No simulation of a lying player with the new rule, and no failing test yet for a lie away from a
-  removal. The lie at the cut has one: `survivors_with_different_inputs_at_the_cut_commit_no_removal`.
+  removal. The lie at the cut has one: `survivors_with_different_inputs_at_the_cut_never_commit_both`.
 - No crash test with a lost link at the same time.
 - Memory is computed, not measured.
