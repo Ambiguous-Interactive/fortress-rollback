@@ -467,16 +467,9 @@ and draining events. The pace only makes frames longer. It must not pause networ
 draining.
 
 A game that cannot change its frame time uses the `WaitRecommendation` event instead. It then stops for
-3 or more frames at once. Take `frame_duration` for the accumulator. Give `EventPolicy` a
-`recommended_skips: u32` that holds the `skip_frames` of the newest event, and put this before the local
-input:
-
-```rust
-if event_policy.recommended_skips > 0 {
-    event_policy.recommended_skips = event_policy.recommended_skips.saturating_sub(1);
-    continue;
-}
-```
+3 or more frames at once. Take `frame_duration` for the accumulator, and give `EventPolicy` a
+`recommended_skips: u32` that holds the `skip_frames` of the newest event. While it is above zero, do not
+advance, and lower it once per frame with `saturating_sub(1)`.
 
 Use one of the two, not both.
 
