@@ -562,5 +562,4 @@ pub(crate) fn backfill_plan(
 mod tests;
 
 #[cfg(kani)]
-#[cfg_attr(any(), mutants::skip)]
 mod kani_proofs;

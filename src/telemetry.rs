@@ -740,6 +740,7 @@ impl CollectingObserver {
 
     /// Returns a copy of all collected violations (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn violations(&self) -> Vec<SpecViolation> {
         self.violations.lock().unwrap().clone()
@@ -754,6 +755,7 @@ impl CollectingObserver {
 
     /// Returns the number of collected violations (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.violations.lock().unwrap().len()
@@ -768,6 +770,7 @@ impl CollectingObserver {
 
     /// Returns true if no violations have been collected (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.violations.lock().unwrap().is_empty()
@@ -782,6 +785,7 @@ impl CollectingObserver {
 
     /// Checks if any violation of the specified kind has been collected (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn has_violation(&self, kind: ViolationKind) -> bool {
         self.violations
@@ -803,6 +807,7 @@ impl CollectingObserver {
 
     /// Checks if any violation with the specified severity has been collected (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn has_severity(&self, severity: ViolationSeverity) -> bool {
         self.violations
@@ -826,6 +831,7 @@ impl CollectingObserver {
 
     /// Returns all violations matching the specified kind (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn violations_of_kind(&self, kind: ViolationKind) -> Vec<SpecViolation> {
         self.violations
@@ -851,6 +857,7 @@ impl CollectingObserver {
 
     /// Returns all violations at or above the specified severity (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn violations_at_severity(&self, min_severity: ViolationSeverity) -> Vec<SpecViolation> {
         self.violations
@@ -870,6 +877,7 @@ impl CollectingObserver {
 
     /// Clears all collected violations (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     pub fn clear(&self) {
         self.violations.lock().unwrap().clear();
     }
@@ -883,6 +891,7 @@ impl ViolationObserver for CollectingObserver {
 }
 
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 impl ViolationObserver for CollectingObserver {
     fn on_violation(&self, violation: &SpecViolation) {
         self.violations.lock().unwrap().push(violation.clone());
@@ -2075,6 +2084,7 @@ impl CollectingTelemetry {
 
     /// Returns a copy of all collected events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn events(&self) -> Vec<TelemetryEvent> {
         self.events.lock().unwrap().clone()
@@ -2089,6 +2099,7 @@ impl CollectingTelemetry {
 
     /// Returns the number of collected events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.events.lock().unwrap().len()
@@ -2103,6 +2114,7 @@ impl CollectingTelemetry {
 
     /// Returns true if no events have been collected (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.events.lock().unwrap().is_empty()
@@ -2122,6 +2134,7 @@ impl CollectingTelemetry {
 
     /// Returns all rollback events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn rollbacks(&self) -> Vec<TelemetryEvent> {
         self.events
@@ -2147,6 +2160,7 @@ impl CollectingTelemetry {
 
     /// Returns all prediction miss events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn prediction_misses(&self) -> Vec<TelemetryEvent> {
         self.events
@@ -2172,6 +2186,7 @@ impl CollectingTelemetry {
 
     /// Returns all network stats update events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn network_stats_updates(&self) -> Vec<TelemetryEvent> {
         self.events
@@ -2197,6 +2212,7 @@ impl CollectingTelemetry {
 
     /// Returns all frame advance events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub fn frame_advances(&self) -> Vec<TelemetryEvent> {
         self.events
@@ -2216,6 +2232,7 @@ impl CollectingTelemetry {
 
     /// Clears all collected events (loom version).
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     pub fn clear(&self) {
         self.events.lock().unwrap().clear();
     }
@@ -2250,6 +2267,7 @@ impl SessionTelemetry for CollectingTelemetry {
 }
 
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 impl SessionTelemetry for CollectingTelemetry {
     fn on_rollback(&self, depth: usize, frame: Frame) {
         self.events

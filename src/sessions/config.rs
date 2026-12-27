@@ -1219,6 +1219,4 @@ impl std::fmt::Display for DisconnectBehavior {
 mod tests;
 
 #[cfg(kani)]
-// cargo-mutants skips this proof module, which only Kani builds.
-#[cfg_attr(any(), mutants::skip)]
 mod kani_config_proofs;

@@ -959,8 +959,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
 mod sync_layer_tests;
 
 #[cfg(kani)]
-// Syntax-only cargo-mutants skip marker; Kani owns this cfg-disabled proof module.
-#[cfg_attr(any(), mutants::skip)]
 mod kani_sync_layer_proofs;
 
 #[cfg(all(test, feature = "hot-join"))]

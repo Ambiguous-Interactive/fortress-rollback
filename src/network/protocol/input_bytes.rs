@@ -453,6 +453,4 @@ mod tests;
 // directly by instantiating it and verifying its structural invariants.
 // =============================================================================
 #[cfg(kani)]
-// Syntax-only cargo-mutants skip marker; Kani owns this cfg-disabled proof module.
-#[cfg_attr(any(), mutants::skip)]
 mod kani_proofs;
