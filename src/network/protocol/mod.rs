@@ -414,7 +414,7 @@ where
     disconnect_event_sent: bool,
     /// See [`Self::set_hold_timeout`].
     hold_timeout: bool,
-    /// See [`Self::announce_halt`].
+    /// See [`Self::set_halted`].
     halted: bool,
     last_halt_goodbye: Option<Instant>,
 
@@ -591,7 +591,9 @@ where
     /// replies also leave a synchronizing endpoint and would postpone the retry (#1194).
     last_sync_request_time: Instant,
     last_recv_time: Instant,
-    /// When the peer was heard again after a silence of [`Self::recent_silence_limit`].
+    /// A poll found the peer silent for longer than [`Self::recent_silence_limit`].
+    was_silent: bool,
+    /// When the peer was heard again after such a silence.
     heard_again_at: Option<Instant>,
 
     // debug desync
@@ -1143,6 +1145,7 @@ impl<T: Config> UdpProtocol<T> {
             last_send_time: now,
             last_sync_request_time: now,
             last_recv_time: now,
+            was_silent: false,
             heard_again_at: None,
 
             pending_checksums: BTreeMap::new(),
@@ -1375,15 +1378,25 @@ impl<T: Config> UdpProtocol<T> {
             .then(|| now.saturating_duration_since(self.last_recv_time))
     }
 
-    /// Whether the next poll must not report a silence timeout yet (#1255).
+    /// Whether the next poll must not report a silence timeout yet (#1255). Meanwhile the endpoint
+    /// asks a silent peer for a reply on every frame, because a stalled peer sends little by itself.
     pub(crate) fn set_hold_timeout(&mut self, hold: bool) {
         self.hold_timeout = hold;
     }
 
-    /// Tells the peer from now on that this session has halted for good, so that it does not wait
-    /// for more inputs (#1255). Repeated, because the link is often down at that moment.
-    pub(crate) fn announce_halt(&mut self) {
-        self.halted = true;
+    /// Whether to tell the peer that this session has halted for good, so that it does not wait for
+    /// more inputs (#1255). The first goodbye is often lost, because the link is down at that
+    /// moment, so another one follows for as long as the peer is still heard.
+    pub(crate) fn set_halted(&mut self, halted: bool) {
+        self.halted = halted;
+    }
+
+    fn halt_goodbye_due(&self, now: Instant) -> bool {
+        self.halted
+            && self.last_halt_goodbye.is_none_or(|at| {
+                self.last_recv_time > at
+                    && now.saturating_duration_since(at) > self.sync_config.keepalive_interval
+            })
     }
 
     /// When a silent peer stops counting as heard. A stalled peer sends only keepalives, so one of
@@ -1418,8 +1431,14 @@ impl<T: Config> UdpProtocol<T> {
                 .is_none_or(|at| now.saturating_duration_since(at) > limit)
     }
 
+    /// Only a poll after the receive can tell a silent peer from an application that rarely polls.
+    pub(crate) fn note_silence(&mut self, now: Instant) {
+        self.was_silent |=
+            now.saturating_duration_since(self.last_recv_time) > self.recent_silence_limit();
+    }
+
     fn note_received(&mut self, now: Instant) {
-        if now.saturating_duration_since(self.last_recv_time) > self.recent_silence_limit() {
+        if std::mem::take(&mut self.was_silent) {
             self.heard_again_at = Some(now);
         }
         self.last_recv_time = now;

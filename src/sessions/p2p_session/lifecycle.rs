@@ -197,35 +197,45 @@ impl<T: Config> P2PSession<T> {
         if self.state != SessionState::Synchronizing {
             self.state = SessionState::Synchronizing;
         }
-        if self.disconnect_behavior == DisconnectBehavior::ContinueWithout {
+    }
+
+    /// Prepares each player's endpoint for its next poll: may a timeout count, and must the peer
+    /// hear that this session has halted?
+    pub(super) fn prepare_timeouts(&mut self) {
+        if self.disconnect_behavior != DisconnectBehavior::ContinueWithout {
+            return;
+        }
+        let now = self.coordinated_drop_now();
+        for endpoint in self.player_reg.remotes.values_mut() {
+            endpoint.note_silence(now);
+        }
+        let hold = self.timeouts_must_wait();
+        let halted = self.halt_confirmed_ceiling.is_some();
+        #[cfg(feature = "hot-join")]
+        let hot_join = &self.hot_join;
+        for (_addr, endpoint) in &mut self.player_reg.remotes {
+            endpoint.set_hold_timeout(hold);
             // A joiner is refused on its own path, and may still need the news of its commit.
             #[cfg(feature = "hot-join")]
-            let hot_join = &self.hot_join;
-            for (_addr, endpoint) in &mut self.player_reg.remotes {
-                #[cfg(feature = "hot-join")]
-                if hot_join
+            let halted = halted
+                && !hot_join.endpoint_is_reserved(endpoint)
+                && !hot_join
                     .npeer_post
                     .as_ref()
-                    .is_some_and(|post| post.joiner_addr == *_addr)
-                    || endpoint
-                        .handles()
-                        .iter()
-                        .all(|handle| hot_join.reserved_slots.contains(handle))
-                {
-                    continue;
-                }
-                endpoint.announce_halt();
-            }
+                    .is_some_and(|post| post.hold_polls_left > 0 && post.joiner_addr == *_addr);
+            endpoint.set_halted(halted);
         }
     }
 
     /// Whether no timeout may count yet, because the majority that has to remove the silent
     /// player hangs on others that are silent as well (#1255). If they speak, it can be removed.
-    /// If they time out too, this session is the one that is cut off. See "Who is cut off" in
+    /// If they time out too, this session is the one that is cut off. Once a removal runs, a
+    /// timeout only excuses a vote, so it counts at once. See "Who is cut off" in
     /// `docs/specs/coordinated-removal.md`.
     pub(super) fn timeouts_must_wait(&self) -> bool {
         if self.disconnect_behavior != DisconnectBehavior::ContinueWithout
             || self.state != SessionState::Running
+            || self.coordinated_drop.active.is_some()
         {
             return false;
         }

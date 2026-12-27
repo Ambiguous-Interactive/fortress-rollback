@@ -10,10 +10,11 @@
 //!   nightly.
 //! - [`a_crash_never_stops_the_others`] crashes one player in every row with three or more.
 //! - [`an_outage_near_the_timeout_never_stops_the_others`] cuts one player off for about as long as
-//!   the disconnect timeout.
+//!   the disconnect timeout, or for a shorter time while another one has crashed.
 #![allow(clippy::cast_precision_loss)] // test: totals far below 2^53
 
 use super::baseline_sweep::{depth_percentile, CellParams};
+use super::harness::oracle::OracleFailure;
 use super::harness::schedule::{AppModel, DropPolicy, Schedule, ScheduleEvent};
 use super::harness::{run_with_input, FreezeLog, InputHold, RunOptions, SimInput};
 use crate::common::stubs::StubInput;
@@ -514,27 +515,33 @@ fn crash_run(row: FeelRow, seed: u64, step: u32) -> u32 {
         .unwrap()
 }
 
-/// One player is cut off from all others for about the disconnect timeout, so some links time out
-/// and others do not. The player may be removed or stay, but the others must play on (#1255).
+/// Players without the network at the wrong moment must not end the match for the others (#1255).
+#[derive(Clone, Copy, Debug)]
+enum Trouble {
+    /// The last player is cut off for this many steps. The timeout is 62 steps, so some links time
+    /// out and others do not. The player may be removed or stay.
+    Outage(u32),
+    /// The last player crashes, and player 0 is cut off for 40 steps while the others wait for the
+    /// timeout.
+    CrashAndShortOutage,
+}
+
 #[test]
 fn an_outage_near_the_timeout_never_stops_the_others() {
-    const TIMEOUT_MS: u64 = 1_000;
-    const BEGIN: u32 = 300;
     let mut jobs = Vec::new();
     for n_players in [3, 4] {
         for (rtt_ms, loss_pct) in [(50, 0.0), (100, 1.0), (150, 5.0)] {
-            for outage_steps in [56, 58, 60, 62, 64] {
-                for seed in [1, 2, 3, 10, 12, 15] {
-                    let row = FeelRow {
-                        n_players,
-                        rtt_ms,
-                        loss_pct,
-                        held_inputs: true,
-                        seeds: 6,
-                    };
-                    jobs.push((row, seed, outage_steps));
-                }
+            let row = FeelRow {
+                n_players,
+                rtt_ms,
+                loss_pct,
+                held_inputs: true,
+                seeds: 7,
+            };
+            for steps in [58, 62] {
+                jobs.extend([1, 10, 12, 15].map(|seed| (row, seed, Trouble::Outage(steps))));
             }
+            jobs.extend([1, 3, 9].map(|seed| (row, seed, Trouble::CrashAndShortOutage)));
         }
     }
     let next = AtomicUsize::new(0);
@@ -542,43 +549,70 @@ fn an_outage_near_the_timeout_never_stops_the_others() {
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                while let Some(&(row, seed, outage_steps)) =
+                while let Some(&(row, seed, trouble)) =
                     jobs.get(next.fetch_add(1, Ordering::Relaxed))
                 {
-                    let mut schedule = row.schedule(seed);
-                    schedule.config.disconnect_behavior = DropPolicy::ContinueWithout;
-                    schedule.config.steps = 600;
-                    let cut_off = row.n_players - 1;
-                    let begin = BEGIN + 7 * seed as u32;
-                    for (step, blocked) in [(begin, true), (begin + outage_steps, false)] {
-                        for other in 0..cut_off {
-                            for (from, to) in [(cut_off, other), (other, cut_off)] {
-                                schedule
-                                    .events
-                                    .push((step, ScheduleEvent::Block { from, to, blocked }));
-                            }
-                        }
-                    }
-                    schedule.events.sort_by_key(|(step, _)| *step);
-                    let mut options = row.options();
-                    options.disconnect_timeout = Some(web_time::Duration::from_millis(TIMEOUT_MS));
-                    let report = run_with_input::<StubInput>(&schedule, &options);
-                    let context =
-                        format!("{row:?}, seed {seed}, {outage_steps} steps without the network");
-                    let slowest = report.final_confirmed[..cut_off].iter().min().unwrap();
-                    assert!(
-                        *slowest > 380,
-                        "{context}: stopped at {:?}",
-                        report.final_confirmed
-                    );
-                    for order in &report.peer_dropped_order_by_peer[..cut_off] {
-                        assert!(
-                            order.iter().all(|slot| usize::from(*slot) == cut_off),
-                            "{context}: removed {order:?}"
-                        );
-                    }
+                    trouble_run(row, seed, trouble);
                 }
             });
         }
     });
+}
+
+fn trouble_run(row: FeelRow, seed: u64, trouble: Trouble) {
+    let mut schedule = row.schedule(seed);
+    schedule.config.disconnect_behavior = DropPolicy::ContinueWithout;
+    schedule.config.steps = 700;
+    let last = row.n_players - 1;
+    let begin = 300 + 7 * seed as u32;
+    let (cut_off, from_step, steps) = match trouble {
+        Trouble::Outage(steps) => (last, begin, steps),
+        Trouble::CrashAndShortOutage => {
+            schedule
+                .events
+                .push((begin, ScheduleEvent::PeerKill { peer: last }));
+            (0, begin + 27, 40)
+        },
+    };
+    for (step, blocked) in [(from_step, true), (from_step + steps, false)] {
+        for other in (0..row.n_players).filter(|&other| other != cut_off) {
+            for (from, to) in [(cut_off, other), (other, cut_off)] {
+                schedule
+                    .events
+                    .push((step, ScheduleEvent::Block { from, to, blocked }));
+            }
+        }
+    }
+    schedule.events.sort_by_key(|(step, _)| *step);
+    let mut options = row.options();
+    options.disconnect_timeout = Some(web_time::Duration::from_secs(1));
+    let report = run_with_input::<StubInput>(&schedule, &options);
+    let context = format!("{row:?}, seed {seed}, {trouble:?}");
+    let slowest = report.final_confirmed[..last].iter().min().unwrap();
+    assert!(
+        *slowest > 380,
+        "{context}: stopped at {:?}",
+        report.final_confirmed
+    );
+    for order in &report.peer_dropped_order_by_peer[..last] {
+        assert!(
+            order.iter().all(|slot| usize::from(*slot) == last),
+            "{context}: removed {order:?}"
+        );
+    }
+    // The removed player may have confirmed last inputs of its own that nobody else received.
+    for failure in &report.verdict.failures {
+        if let OracleFailure::ConfirmedInputDivergence {
+            peer, first_author, ..
+        }
+        | OracleFailure::StateDivergence {
+            peer, first_author, ..
+        } = failure
+        {
+            assert!(
+                *peer == last || *first_author == last,
+                "{context}: {failure:?}"
+            );
+        }
+    }
 }

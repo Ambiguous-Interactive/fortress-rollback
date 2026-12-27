@@ -262,17 +262,29 @@ no longer silence ended just before. Recent means a quarter of the disconnect ti
 two and a half keepalive intervals, because a stalled member sends only keepalives. The wait ends
 after twice that time, so a member heard only now and then cannot keep a dead one in the match.
 
+During the wait, the session asks silent members for a reply on every frame. A member that lost its
+network for a shorter time is then noticed at once, and does not look timed out because it had little
+to send.
+
+Nothing waits while a removal runs. There a timeout excuses a missing vote, and the deadline of the
+removal counts on it (see the next sections).
+
 This only delays a request. The votes and the certificate are unchanged.
 
 ## A halted player
 
-Source: `UdpProtocol::announce_halt` in `src/network/protocol/mod.rs`.
+Source: `P2PSession::prepare_timeouts` in `src/sessions/p2p_session/lifecycle.rs` and
+`UdpProtocol::halt_goodbye_due` in `src/network/protocol/mod.rs`.
 
 A session that failed closed under `ContinueWithout` never plays again, but it still answered
-keepalives. Nobody timed it out, and the others waited for its inputs forever. It now sends a
-`Goodbye` on every keepalive interval, so the others remove it by the ordinary vote. It repeats it
-because its network is often down at that moment. Joiners do not get it: the hot-join path refuses
-them, or still owes them the news of a commit.
+keepalives. Nobody timed it out, and the others waited for its inputs forever. It now says `Goodbye`,
+so the others remove it by the ordinary vote. Its network is often down at that moment, so it repeats
+the goodbye for as long as it still hears the peer. A joiner does not get it before it is told of its
+commit: until then the hot-join path refuses it or owes it that news.
+
+With two players the goodbye is enough for the other one to go on alone, as after any goodbye. That
+cannot split the match, because the halted player never plays again. Which of the two goes on, or
+whether both halt, depends on the timing of the outage.
 
 ## Waiting for a silent participant
 

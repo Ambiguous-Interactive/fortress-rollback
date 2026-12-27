@@ -136,11 +136,12 @@ Membership is **CP** by design:
   target included, so from three players up neither half of an even split can certify
   (#980) and a minority cannot fork the confirmed history. A two-player session is the
   documented exception: its lone survivor certifies an explicit `remove_player` or the
-  peer's goodbye. A partition does not end that way on its own. The disconnect timeout
-  fails closed, because the automatic path needs a strict majority of the epoch to be
-  reachable and one of two members never is, and a halted session refuses a later
-  `remove_player`. A survivor continues alone only if the application removes the peer
-  before the timeout fires. If both sides do, each certifies alone and the histories
+  peer's goodbye. The disconnect timeout fails closed, because the automatic path needs
+  a strict majority of the epoch to be reachable and one of two members never is, and a
+  halted session refuses a later `remove_player`. A halted session says goodbye, so if
+  the link returns before the other side times out, that side continues alone (#1255).
+  Otherwise a survivor continues alone only if the application removes the peer before
+  the timeout fires. If both sides do, each certifies alone and the histories
   split, so the application must let at most one side make that call. A split-view heal
   that finds two incompatible cuts fails closed.
 - **Availability**: a reachable strict majority can certify a removal only when a

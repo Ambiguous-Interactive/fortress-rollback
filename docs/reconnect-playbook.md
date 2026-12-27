@@ -39,9 +39,10 @@ majority of that epoch with the target counted (three of four, four of six). A t
 the exception: its one survivor certifies an explicit `remove_player` or the peer's goodbye alone.
 A partition does not take that path on its own: the disconnect timeout fails closed there, because
 the automatic path needs a strict majority of the epoch to be reachable and one of two members
-never is, and a halted session refuses a later `remove_player`. To let a two-player survivor
-continue, the application must remove the peer before the timeout fires, which trades away the
-`NetworkInterrupted` advice above. If both sides of a partition do that, each certifies alone and
+never is, and a halted session refuses a later `remove_player`. If the link returns after only one
+side has timed out, that side says goodbye and the other continues alone. To be sure that a two-player
+survivor continues, the application must remove the peer before the timeout fires, which trades away
+the `NetworkInterrupted` advice above. If both sides of a partition do that, each certifies alone and
 the two continue on separate histories, so the application needs an outside rule, such as a host
 or server decision, that lets at most one side remove the other. In sessions of three or
 more players, an isolated minority, or either half of an even split, fails closed instead of

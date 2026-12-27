@@ -158,14 +158,18 @@ impl<T: Config> UdpProtocol<T> {
                     self.send_quality_report();
                 }
 
-                let interval = self.sync_config.keepalive_interval;
-                if self.halted
-                    && self
-                        .last_halt_goodbye
-                        .is_none_or(|at| now.saturating_duration_since(at) > interval)
-                {
+                if self.halt_goodbye_due(now) {
                     self.last_halt_goodbye = Some(now);
                     self.queue_goodbye(0);
+                }
+
+                if self.hold_timeout
+                    && now.saturating_duration_since(self.last_recv_time)
+                        > self.sync_config.keepalive_interval
+                    && now.saturating_duration_since(self.running_last_quality_report)
+                        >= self.frame_interval()
+                {
+                    self.send_quality_report();
                 }
 
                 // send keep alive packet if we didn't send a packet for some time
