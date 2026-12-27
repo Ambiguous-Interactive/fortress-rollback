@@ -322,10 +322,10 @@ a player that has just joined counts like that of any other.
 **An agreed cut is final.** A report that names an earlier last frame for a player that this session
 removed is corrected to the cut. Otherwise it would block the next join in that slot.
 
-The simulations let one of 3 to 5 players lie to one or to all others, with 0 to 150 ms RTT and 0 to
-5% loss, alone, with a crash, or with a join: 3,024 matches with a lie. Before, the victim halted. Now all
-go on. The lie costs a freeze of 0.2 s at most, and next to a join 0.8 s instead of 0.5 s. Matches without a lie send the same bytes at the same
-time as before.
+The simulations let one of 3 to 5 players lie to one or to all others, with 0 to 150 ms RTT and 0 to 5%
+loss, alone, with a crash, or with a join: 3,024 matches with a lie. Before, the victim halted. Now all
+go on. The lie costs a freeze of 0.2 s at most, and next to a join 0.8 s instead of 0.5 s. Matches
+without a lie send the same bytes at the same time as before.
 
 Two liars can still halt a session. An explicit `remove_player` of one player is still carried out by
 the others without a check of their own.
