@@ -98,6 +98,22 @@ impl InputPacket {
         }
     }
 
+    /// Sets the removed flag of one status, and clears the fingerprint, which covers the statuses.
+    fn claim_removed(&mut self, slot: usize) {
+        let extra = (self.flags & 2 != 0) as usize * 4 + (self.flags & 4 != 0) as usize * 4;
+        self.reports.drain(..extra);
+        self.flags &= 1;
+        let mut at = 1;
+        for _ in 0..slot {
+            at += if self.reports[at] == 0x80 { 8 } else { 1 };
+        }
+        if self.reports[at] == 0x80 {
+            self.reports[at + 1] = 1;
+        } else {
+            self.reports[at] |= 0x40;
+        }
+    }
+
     fn join(&self) -> Message {
         fortress_rollback::codec::decode_message(&self.bytes())
             .expect("a valid message")
@@ -204,6 +220,16 @@ impl NonBlockingSocket<SocketAddr> for WithholdSocket {
             Withheld::InputPackets | Withheld::AllButOneStepIn(_) => {},
             Withheld::Removals => {
                 packet.hide_removals();
+                self.inner.send_to(&packet.join(), addr);
+            },
+            Withheld::NothingButClaimsRemoved(slot) => {
+                packet.claim_removed(slot);
+                self.inner.send_to(&packet.join(), addr);
+            },
+            Withheld::NothingButClaimsAllRemoved => {
+                for slot in (0..self.addrs.len()).filter(|slot| *slot != self.options.liar) {
+                    packet.claim_removed(slot);
+                }
                 self.inner.send_to(&packet.join(), addr);
             },
             Withheld::MostInputPackets(steps) => {

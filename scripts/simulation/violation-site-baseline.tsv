@@ -150,6 +150,7 @@ site_id	kind	message_json
 6d2c4d79cf4a39e9	NetworkProtocol	"\"InputBytes length {} is not divisible by num_players {}\""
 6d66f36b05f1b2b9	NetworkProtocol	"\"JoinCommitted for slot {} frame {} from {:?} arrived before this survivor reopened/acked AND the activation frame is no longer past the frozen bound {}, confirmed frame {}, and discard high-water {}; cancelling the pending reactivation fail-closed (the slot stays frozen/reserved)\""
 6e0ac2dc93b99716	NetworkProtocol	"\"Hot-join snapshot at frame {} encodes to {} bytes (state {} bytes, bridge inputs {} bytes), exceeding configured max {}\""
+6e46297355ad1b97	NetworkProtocol	"\"Ignoring that {:?} reports player {} removed: nobody else does, and that \\\n                     player is still heard\""
 7027a0497d2be5dd	InputQueue	"\"Invalid previous_position {} in advance_queue_head\""
 70b59da6dbe5d0ef	StateManagement	"\"Checksum cell for frame {} is unavailable: {}\""
 70c1eab4e3ffe6fa	NetworkProtocol	"\"Received input with {} connection-status entries, expected {}\""

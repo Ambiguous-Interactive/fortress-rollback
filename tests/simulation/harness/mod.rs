@@ -297,6 +297,10 @@ pub enum Withheld {
     Reports,
     /// Never reports that a player was removed.
     Removals,
+    /// Withholds nothing, but reports that this healthy player was removed (#1283).
+    NothingButClaimsRemoved(usize),
+    /// The same about every other player at once.
+    NothingButClaimsAllRemoved,
 }
 
 /// One [`FortressEvent::InputMismatch`] that a peer received.

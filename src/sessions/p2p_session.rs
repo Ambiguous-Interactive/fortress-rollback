@@ -937,6 +937,7 @@ enum FrameDriveMode {
 mod coordinated_drop;
 mod coordinated_drop_transfer;
 mod input_relay;
+mod removal_reports;
 mod start;
 
 #[cfg(feature = "hot-join")]
@@ -1343,6 +1344,8 @@ impl<T: Config> P2PSession<T> {
         let _violation_scope = self.scoped_violation_observer();
         self.poll_remote_clients();
 
+        // The poll may have applied a removal that others already reported.
+        self.judge_removal_reports();
         // Before the state gate: under Halt, a remote-reported drop must fail closed on this call
         // instead of advancing one extra frame.
         if self.update_player_disconnects() {
@@ -1758,6 +1761,7 @@ impl<T: Config> P2PSession<T> {
             self.hot_join_timing.polls_while_joining =
                 self.hot_join_timing.polls_while_joining.saturating_add(1);
         }
+        self.hold_removal_reports();
         for (from_addr, msg) in &self.socket.receive_all_messages() {
             let mut known_source = false;
             if let Some(endpoint) = self.player_reg.remotes.get_mut(from_addr) {
@@ -1799,6 +1803,7 @@ impl<T: Config> P2PSession<T> {
         // with a fully acked queue never delivers the `disconnected` gossip that agreement waits
         // for. Set before the endpoint poll, so it applies to this poll.
         self.confirmed_frame_cache = None;
+        self.judge_removal_reports();
         let nudge_needed = self.connect_status_nudge_needed();
         for remote_endpoint in self.player_reg.remotes.values_mut() {
             // A reserved endpoint is outside every confirmation fold, so a nudge releases no hold,
@@ -2086,8 +2091,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// The session never advances again, whatever its [`DisconnectBehavior`], and emits no event for
     /// the disconnect. Under [`DisconnectBehavior::ContinueWithout`] it tells the other peers that it
-    /// has halted, so they remove it and play on. A peer that learns of the disconnect before that,
-    /// or under [`DisconnectBehavior::Halt`], holds no certificate for it and fails closed (#1003).
+    /// has halted, so they remove it and play on. Under [`DisconnectBehavior::Halt`], a peer that
+    /// learns of the disconnect fails closed (#1003).
     /// To drop one player and keep playing, use [`remove_player`](Self::remove_player).
     ///
     /// A spectator handle is the exception: only that spectator is disconnected, and the session

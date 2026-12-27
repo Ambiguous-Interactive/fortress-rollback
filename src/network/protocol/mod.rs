@@ -356,6 +356,16 @@ fn narrow_u32(field: &'static str, value: usize) -> Result<u32, FortressError> {
     })
 }
 
+/// A removal that the peer reports and the session has not accepted (#1283).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RemovalReport {
+    status: ConnectionStatus,
+    /// When the peer first reported it.
+    pub(crate) since: Instant,
+    /// The session has disbelieved it.
+    pub(crate) refuted: bool,
+}
+
 /// UDP protocol handler for peer-to-peer communication.
 ///
 /// # Note
@@ -465,6 +475,10 @@ where
     /// rebuild resets it. Lets the per-advance disconnect fold skip the full-mesh scan
     /// while every view is healthy.
     peer_connect_status_has_disconnect: bool,
+    /// Whether [`Self::removal_reports`] keeps the peer's reports of removals out of its view.
+    hold_removal_reports: bool,
+    /// Removals that the peer reported and the session has not accepted (#1283).
+    removal_reports: BTreeMap<PlayerHandle, RemovalReport>,
     /// How many [`Self::peer_connect_status`] entries are disconnected. Every write must
     /// keep it exact: release builds do not recount, and the session's relay gate (#995)
     /// and its handling of uncertified gossip (#1003) rely on it.
@@ -1105,6 +1119,8 @@ impl<T: Config> UdpProtocol<T> {
             remote_conn_id: 0,
             peer_connect_status,
             peer_connect_status_has_disconnect: false,
+            hold_removal_reports: false,
+            removal_reports: BTreeMap::new(),
             peer_disconnected_count: 0,
             #[cfg(test)]
             ack_classifications: std::sync::atomic::AtomicU64::new(0),
@@ -2212,6 +2228,7 @@ impl<T: Config> UdpProtocol<T> {
     fn merge_peer_connect_status(&mut self, body: &Input) {
         #[cfg(feature = "hot-join")]
         let floors = &self.reactivation_floor;
+        let now = self.now();
         let mut has_disconnect = self.peer_connect_status_has_disconnect;
         let mut newly_disconnected = 0_usize;
         let mut new_report = false;
@@ -2232,8 +2249,21 @@ impl<T: Config> UdpProtocol<T> {
             {
                 continue;
             }
-            #[cfg(not(feature = "hot-join"))]
-            let _ = slot;
+            if self.hold_removal_reports && remote.disconnected && !local.disconnected {
+                // alloc-bound: one entry per player; the statuses were checked for their length.
+                self.removal_reports
+                    .entry(PlayerHandle::new(slot))
+                    .and_modify(|report| {
+                        let frame = &mut report.status.last_frame;
+                        *frame = std::cmp::min(*frame, remote.last_frame);
+                    })
+                    .or_insert(RemovalReport {
+                        status: *remote,
+                        since: now,
+                        refuted: false,
+                    });
+                continue;
+            }
             if remote.disconnected || local.disconnected {
                 if local.disconnected && remote.disconnected {
                     // The lower freeze wins, so a stale higher one cannot undo convergence.
@@ -2259,8 +2289,48 @@ impl<T: Config> UdpProtocol<T> {
         self.peer_connect_status_has_disconnect = has_disconnect;
         self.peer_disconnected_count += newly_disconnected;
         if new_report {
-            self.last_new_report = Some(self.now());
+            self.last_new_report = Some(now);
         }
+    }
+
+    /// Keeps the removals that the peer reports from now on out of its view, until the session
+    /// accepts them ([`Self::accept_removal_report`]).
+    pub(crate) fn hold_removal_reports(&mut self, hold: bool) {
+        self.hold_removal_reports = hold;
+    }
+
+    pub(crate) fn removal_reports(&self) -> &BTreeMap<PlayerHandle, RemovalReport> {
+        &self.removal_reports
+    }
+
+    /// Believes a held report. Does nothing if there is none.
+    pub(crate) fn accept_removal_report(&mut self, player: PlayerHandle) {
+        if let Some(report) = self.removal_reports.remove(&player) {
+            self.store_peer_connect_status(player, report.status);
+        }
+    }
+
+    /// All players agreed that `cut` is the last frame of the removed `player`, so a report that
+    /// names an earlier one is wrong.
+    pub(crate) fn correct_removal_frame(&mut self, player: PlayerHandle, cut: Frame) {
+        if let Some(status) = self.peer_connect_status.get_mut(player.as_usize()) {
+            if status.disconnected {
+                status.last_frame = std::cmp::max(status.last_frame, cut);
+            }
+        }
+    }
+
+    /// Disbelieves a held report. The peer then says nothing about `player` any more, so its view
+    /// follows what this session has `received` and holds no frame back. Returns whether this is new.
+    pub(crate) fn refute_removal_report(&mut self, player: PlayerHandle, received: Frame) -> bool {
+        let Some(report) = self.removal_reports.get_mut(&player) else {
+            return false;
+        };
+        let new = !std::mem::replace(&mut report.refuted, true);
+        if let Some(status) = self.peer_connect_status.get_mut(player.as_usize()) {
+            status.last_frame = std::cmp::max(status.last_frame, received);
+        }
+        new
     }
 
     /// Makes every `Event::Input` carry the packet's connect-status snapshot, which the
@@ -3321,6 +3391,7 @@ impl<T: Config> UdpProtocol<T> {
         handle: PlayerHandle,
         last_frame: Frame,
     ) {
+        self.removal_reports.remove(&handle);
         if let Some(&status) = self.peer_connect_status.get(handle.as_usize()) {
             self.store_peer_connect_status(
                 handle,
@@ -3349,6 +3420,7 @@ impl<T: Config> UdpProtocol<T> {
         handle: PlayerHandle,
         status: ConnectionStatus,
     ) {
+        self.removal_reports.remove(&handle);
         self.store_peer_connect_status(handle, status);
     }
 
