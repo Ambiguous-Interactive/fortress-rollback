@@ -243,7 +243,7 @@ frozen frames in between, its last live frame (#968).
 
 ## Who is cut off
 
-Source: `P2PSession::timeouts_must_wait` in `src/sessions/p2p_session/coordinated_drop.rs` and
+Source: `P2PSession::timeouts_must_wait` in `src/sessions/p2p_session/lifecycle.rs` and
 `UdpProtocol::silence_timed_out` in `src/network/protocol/mod.rs`.
 
 A player whose network fails hears nobody, but its timeouts do not fire at the same moment. When the
