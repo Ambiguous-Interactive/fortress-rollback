@@ -1,8 +1,19 @@
 //! The rule for copies, checked over every case of one input and two versions.
 
-use super::{chosen, supported, Late, Usage, BYTES_PER_SECOND};
-use crate::Frame;
+use super::{
+    chosen, supported, Input, InputRequest, Late, Missing, RelayedInput, Trust, Usage, BURST_BYTES,
+    BYTES_PER_SECOND, MAX_BYTES, TRUST_ONE_AFTER,
+};
+use crate::frame_info::PlayerInput;
+use crate::network::messages::{ConnectionStatus, DropPrepare};
+use crate::sessions::coordinated_drop::DeferredDropPrepare;
+use crate::{
+    Config, Frame, Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType,
+    SessionBuilder, SessionState,
+};
 use smallvec::smallvec;
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -121,4 +132,238 @@ fn the_usage_of_an_asker_fades_at_the_allowed_rate() {
     assert!(usage.bytes.abs_diff(BYTES_PER_SECOND) <= 1000);
     usage.fade(start + Duration::from_secs(9));
     assert_eq!(usage.bytes, 0);
+}
+
+/// 32 bytes, so that [`MAX_BYTES`] is a whole number of frames that the input queue can hold.
+struct WideConfig;
+
+impl Config for WideConfig {
+    type Input = [u64; 4];
+    type State = u8;
+    type Address = SocketAddr;
+}
+
+struct NoSocket;
+
+impl NonBlockingSocket<SocketAddr> for NoSocket {
+    fn send_to(&mut self, _: &Message, _: &SocketAddr) {}
+    fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+        Vec::new()
+    }
+}
+
+const ASKER: PlayerHandle = PlayerHandle::new(1);
+const AUTHOR: PlayerHandle = PlayerHandle::new(2);
+
+/// Four machines. This one is player 0, and holds `frames` inputs of [`AUTHOR`].
+fn session(frames: i32) -> P2PSession<WideConfig> {
+    let mut builder = SessionBuilder::<WideConfig>::new()
+        .with_num_players(4)
+        .unwrap()
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .unwrap();
+    for player in 1..4 {
+        let addr = (Ipv4Addr::LOCALHOST, 7000 + player as u16).into();
+        builder = builder
+            .add_player(PlayerType::Remote(addr), PlayerHandle::new(player))
+            .unwrap();
+    }
+    let mut session = builder.start_p2p_session(NoSocket).unwrap();
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.force_running_for_tests();
+    }
+    session.state = SessionState::Running;
+    for frame in 0..frames {
+        let input = PlayerInput::new(Frame::new(frame), [u64::MAX; 4]);
+        session.sync_layer.add_remote_input(AUTHOR, input);
+    }
+    session.local_connect_status[2].last_frame = Frame::new(frames - 1);
+    session
+}
+
+fn ask(frame: i32) -> InputRequest {
+    InputRequest {
+        player: 2,
+        frame: Frame::new(frame),
+    }
+}
+
+#[test]
+fn an_answer_holds_as_many_frames_as_fit() {
+    let width = crate::network::codec::encode(&[u64::MAX; 4]).unwrap().len();
+    let fit = MAX_BYTES / width;
+    assert_eq!(
+        fit * width,
+        MAX_BYTES,
+        "the limit is a whole number of frames"
+    );
+    for (held, sent) in [
+        (3, 3),
+        (fit - 1, fit - 1),
+        (fit, fit),
+        (fit + 1, fit),
+        (fit + 9, fit),
+    ] {
+        let session = session(held as i32);
+        let answer = session.relayed_input(ASKER, ask(0)).unwrap();
+        assert_eq!(answer.input.bytes.len(), sent * width, "{held} frames held");
+        assert_eq!(answer.input.start_frame, Frame::new(0));
+        // Its bytes stand alone.
+        assert!(answer.input.blank_reference);
+    }
+    let answer = session(9).relayed_input(ASKER, ask(7)).unwrap();
+    assert_eq!(answer.input.bytes.len(), 2 * width);
+    assert_eq!(answer.input.start_frame, Frame::new(7));
+}
+
+#[test]
+fn an_asker_gets_no_more_answers_above_its_limit() {
+    let mut session = session(8);
+    let mut answered = |bytes| {
+        let at = session.coordinated_drop_now();
+        let usage = Usage { bytes, at };
+        session.input_relay.usage.insert(ASKER, usage);
+        let endpoint = session.endpoint_of_mut(ASKER).unwrap();
+        endpoint.request_input_for_tests(ask(0));
+        session.answer_input_requests();
+        session.input_relay.usage[&ASKER].bytes > bytes
+    };
+    assert!(answered(0));
+    // A second above the limit, so that the time that passes here does not matter.
+    assert!(!answered(BURST_BYTES + BYTES_PER_SECOND));
+}
+
+#[test]
+fn a_session_that_does_not_run_answers_nobody() {
+    for (state, waiting) in [(SessionState::Running, 0), (SessionState::Synchronizing, 1)] {
+        let mut session = session(8);
+        session.state = state;
+        let endpoint = session.endpoint_of_mut(ASKER).unwrap();
+        endpoint.request_input_for_tests(ask(0));
+        session.drive_input_relay();
+        let endpoint = session.endpoint_of_mut(ASKER).unwrap();
+        assert_eq!(endpoint.take_input_requests().count(), waiting, "{state:?}");
+    }
+}
+
+/// A copy that nobody asked for may be old, or part of a flood.
+#[test]
+fn a_copy_counts_only_after_a_request_and_not_from_its_author() {
+    for (from, asked, taken) in [(ASKER, true, 1), (ASKER, false, 0), (AUTHOR, true, 0)] {
+        let mut session = session(8);
+        let missing = Missing {
+            asked_at: asked.then(Instant::now),
+            ..Missing::default()
+        };
+        session.input_relay.missing.insert(AUTHOR, missing);
+        let copy = RelayedInput {
+            player: 2,
+            input: Input::default(),
+        };
+        let endpoint = session.endpoint_of_mut(from).unwrap();
+        endpoint.relay_input_for_tests(&copy);
+        session.recover_withheld_inputs();
+        let offers = &session.input_relay.missing[&AUTHOR].offers;
+        assert_eq!(offers.len(), taken, "from {from}, asked: {asked}");
+    }
+}
+
+/// Each sign of a removal is enough.
+#[test]
+fn nothing_is_recovered_while_a_removal_is_near() {
+    let recovers = |change: fn(&mut P2PSession<WideConfig>)| {
+        let mut session = session(8);
+        change(&mut session);
+        session.recover_withheld_inputs();
+        !session.input_relay.missing.is_empty()
+    };
+    assert!(recovers(|_| {}));
+    assert!(!recovers(|session| {
+        session.begin_coordinated_drop(AUTHOR).unwrap();
+        assert!(session.coordinated_drop.active.is_some());
+    }));
+    assert!(!recovers(|session| {
+        session.coordinated_drop.queued.insert(AUTHOR);
+    }));
+    assert!(!recovers(|session| {
+        let prepare = DropPrepare::default();
+        let source = None;
+        let deferred = DeferredDropPrepare { prepare, source };
+        session
+            .coordinated_drop
+            .deferred_prepares
+            .push_back(deferred);
+    }));
+}
+
+/// With four machines the removal and the last frame must both match, in two copies.
+#[test]
+fn only_two_copies_of_the_agreed_removal_complete_it() {
+    let gone = |disconnected, last_frame| ConnectionStatus {
+        disconnected,
+        last_frame: Frame::new(last_frame),
+        epoch: 0,
+    };
+    let accepted = |copies: &[ConnectionStatus]| {
+        let mut session = session(8);
+        session.local_connect_status[3] = gone(true, 5);
+        let mut offers = BTreeMap::new();
+        for (from, copy) in [1, 3].into_iter().zip(copies) {
+            let mut input = Input {
+                peer_connect_status: vec![ConnectionStatus::default(); 4],
+                ..Input::default()
+            };
+            input.peer_connect_status[3] = *copy;
+            offers.insert(PlayerHandle::new(from), input);
+        }
+        let needed = Trust {
+            input: false,
+            reports: true,
+        };
+        let accepted = session.accept_offers(AUTHOR, &offers, needed, Trust::default());
+        let endpoint = session.endpoint_of_mut(AUTHOR).unwrap();
+        let removed = endpoint
+            .peer_connect_status(PlayerHandle::new(3))
+            .disconnected;
+        assert_eq!(accepted.reports, removed);
+        removed
+    };
+    assert!(accepted(&[gone(true, 5), gone(true, 5)]));
+    assert!(!accepted(&[gone(true, 5)]));
+    assert!(!accepted(&[gone(true, 5), gone(false, 5)]));
+    assert!(!accepted(&[gone(true, 5), gone(true, 6)]));
+}
+
+/// Two others answer, and one of them lies. Its word alone never moves a report.
+#[test]
+fn with_four_machines_one_copy_of_a_report_is_not_enough() {
+    let mut session = session(8);
+    for _ in 0..60 {
+        session.sync_layer.advance_frame();
+    }
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(60);
+    }
+    let long_ago = Instant::now().checked_sub(TRUST_ONE_AFTER * 8).unwrap();
+    let mut copy = Input {
+        peer_connect_status: vec![ConnectionStatus::default(); 4],
+        ..Input::default()
+    };
+    for status in &mut copy.peer_connect_status {
+        status.last_frame = Frame::new(40);
+    }
+    let mut missing = Missing {
+        reports: Late(Some((long_ago, Frame::new(60)))),
+        offers: BTreeMap::from([(ASKER, copy.clone())]),
+        ..Missing::default()
+    };
+    let mut reported = |missing: &mut Missing| {
+        let now = Instant::now();
+        session.recover_from(AUTHOR, missing, now).unwrap();
+        let endpoint = session.endpoint_of_mut(AUTHOR).unwrap();
+        endpoint.peer_connect_status(ASKER).last_frame
+    };
+    assert_eq!(reported(&mut missing), Frame::NULL);
+    missing.offers.insert(PlayerHandle::new(3), copy);
+    assert_eq!(reported(&mut missing), Frame::new(40));
 }

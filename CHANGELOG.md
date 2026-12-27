@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `P2PSession::paced_frame_time` returns the frame time to use, up to 5% longer while this player runs ahead. A game that uses it needs no `WaitRecommendation`, which freezes the game for 3 or more frames at once (#1247).
 
+### Changed
+
+- A player on one slow link in a match of three asks for less than half as many needless copies of inputs. A player that asks for copies all the time gets 64 KiB per second from each other player at most (#1284).
+
 ### Fixed
 
 - **Pre-existing:** under `ContinueWithout`, one player can no longer stop another one by reporting that somebody was removed. The report is ignored after 0.2 s if that player is still heard. Real removals take as long as before (#1283).

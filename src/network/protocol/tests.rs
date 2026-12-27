@@ -10628,6 +10628,16 @@ impl<T: Config> UdpProtocol<T> {
             .unwrap_or(Frame::NULL)
     }
 
+    /// The peer asks for a copy.
+    pub(crate) fn request_input_for_tests(&mut self, request: InputRequest) {
+        self.on_input_request(request);
+    }
+
+    /// The peer sends a copy.
+    pub(crate) fn relay_input_for_tests(&mut self, copy: &RelayedInput) {
+        self.on_relayed_input(copy);
+    }
+
     /// Direct pending-output length for unit tests that must observe queue
     /// growth without waiting for the public metrics sampling window.
     pub(crate) fn pending_output_len_for_tests(&self) -> usize {
@@ -10693,6 +10703,10 @@ fn a_copy_of_the_wrong_size_is_refused() {
     assert!(at_the_end.accept_relayed_input(last, &vec![0; width]));
     assert!(!at_the_end.accept_relayed_input(last, &vec![0; width]));
 
+    // A gap would never be filled, and an invalid frame is no start.
+    assert!(!protocol.accept_relayed_input(Frame::new(5), &vec![0; width]));
+    assert_eq!(protocol.next_input_frame(), Some(Frame::new(1)));
+
     // It is not from the peer, so it does not show that the peer sends inputs.
     assert_eq!(protocol.last_new_input(), None);
 }
@@ -10755,4 +10769,29 @@ fn an_unsure_relayed_ack_keeps_the_newest_inputs() {
     assert_eq!(kept.collect::<Vec<_>>(), [3, 4, 5, 6, 7]);
     protocol.accept_relayed_ack(Frame::new(7), 5);
     assert_eq!(protocol.pending_output.len(), 5);
+}
+
+/// The session repeats the message on every poll, but one per frame is enough.
+#[test]
+fn the_ready_message_goes_out_at_most_once_a_frame() {
+    let (config, clock) = mutable_clock_config();
+    let mut protocol = create_protocol_with_config(
+        vec![PlayerHandle::new(1)],
+        3,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    let interval = protocol.floor_request_interval();
+    let mut sent = |after: Duration| {
+        *clock.lock().unwrap() += after;
+        let before = protocol.send_queue.len();
+        protocol.send_ready(true);
+        protocol.send_queue.len() - before
+    };
+    assert_eq!(sent(Duration::ZERO), 1);
+    assert_eq!(sent(interval / 2), 0);
+    assert_eq!(sent(interval / 2 + Duration::from_nanos(1)), 1);
+    assert_eq!(sent(interval), 1);
 }
