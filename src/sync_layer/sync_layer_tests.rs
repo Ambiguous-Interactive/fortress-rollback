@@ -1902,3 +1902,47 @@ fn test_players_with_incorrect_predictions_includes_boundary_frame() {
         "null disconnect_frame should include all mispredictions"
     );
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl<T: Config> SyncLayer<T> {
+    /// Earliest frame from which every live input queue still retains confirmed
+    /// inputs.
+    ///
+    /// Rollback can clamp a below-window target up to
+    /// [`Self::rollback_window_floor`], but confirmation may already have
+    /// discarded frames down to `confirmed - 1`. A re-simulation must start no
+    /// earlier than this shared retained floor. Empty queues do not constrain
+    /// it; returns [`Frame::NULL`] when no queue retains an input.
+    pub(crate) fn oldest_retained_input_frame(&self) -> Frame {
+        let mut oldest: Option<Frame> = None;
+        for queue in self.input_queues.iter() {
+            // Empty queues (a peer dropped before its first input, or a
+            // hot-join reactivated slot whose ring is blanked) do not constrain
+            // the floor: `synchronized_inputs` serves them from frozen/default
+            // or reactivation-floor semantics. Only queues with retained ring
+            // history can make an earlier target unloadable.
+            let Some(range) = queue.retained_input_range() else {
+                continue;
+            };
+            oldest = Some(oldest.map_or(range.first, |current| current.max(range.first)));
+        }
+        oldest.unwrap_or(Frame::NULL)
+    }
+
+    /// Test-only invariant fault injection for disconnect error-path regressions.
+    pub(crate) fn truncate_input_queues_for_test(&mut self, len: usize) {
+        self.input_queues.truncate(len);
+    }
+
+    /// Lets the next `calls` calls to `synchronized_inputs` succeed and fails
+    /// every later one (#918 fault injection).
+    pub(crate) fn fail_synchronized_inputs_after_for_test(&mut self, calls: usize) {
+        self.synchronized_inputs_budget_for_test = Some(calls);
+    }
+
+    /// Test-only view of the input queues, for whole-state comparisons.
+    pub(crate) fn input_queues_for_test(&self) -> &[InputQueue<T>] {
+        &self.input_queues
+    }
+}

@@ -1,3 +1,76 @@
+//! Kani proofs for SyncLayer state consistency.
+//!
+//! These proofs verify:
+//! - INV-1: Frame monotonicity (current_frame never decreases except during rollback)
+//! - INV-7: Confirmed frame consistency (last_confirmed_frame <= current_frame)
+//! - INV-8: Saved frame consistency (last_saved_frame <= current_frame)
+//! - State cell management and rollback bounds
+//!
+//! Note: Requires Kani verifier. Install with:
+//!   cargo install --locked kani-verifier
+//!   cargo kani setup
+//!
+//! Run proofs with:
+//!   cargo kani --tests
+//!
+//! ## Unwind Bound Guidelines for SyncLayer Proofs
+//!
+//! SyncLayer construction is more expensive than InputQueue because it creates:
+//! - Multiple InputQueues (one per player), each with Vec of INPUT_QUEUE_LENGTH elements
+//! - SavedStates with (max_prediction + 1) cells
+//!
+//! Recommended unwind bounds for `SyncLayer::new(num_players, max_prediction)`:
+//! - Base: 12-15 for construction with small num_players (1-2) and max_prediction (1-3)
+//! - Add loop iterations for any additional loops in the proof
+//!
+//! If proofs timeout:
+//! 1. Use concrete values instead of symbolic (kani::any())
+//! 2. Reduce loop iteration counts
+//! 3. Avoid calling complex methods like `add_remote_input` which involve InputQueue operations
+//! 4. Test one behavior at a time rather than multiple assertions in one proof
+//!
+//! ## Measured CBMC cost breakdown for SyncLayer proofs (2026-06)
+//!
+//! The Tier-3 SyncLayer proofs were observed to blow up CBMC. Controlled
+//! before/after measurement isolated TWO independent, additive costs:
+//!
+//! 1. **Symbolic-execution (symex) time** — dominated by modeling
+//!    `GameStateCell`'s `Arc<parking_lot::Mutex<GameState>>` (atomic refcounts,
+//!    `Weak` teardown, parking_lot's word-lock). This is addressed by the
+//!    `#[cfg(kani)]` representation of `GameStateCell` (see `game_state_cell.rs`),
+//!    which swaps the atomic `Arc<Mutex>` for a single-threaded `Rc<RefCell>`
+//!    under Kani only (sound: proofs are single-threaded; zero production
+//!    impact because `cfg(kani)` is inactive in every normal build). Measured
+//!    effect on `proof_confirmed_frame_bounded`: symex 265s -> 8s.
+//! 2. **Propositional-reduction (SAT) memory** — dominated by modeling Rust's
+//!    heap-`Vec` allocator (`RawVec`, `Layout::array`'s SAT-hard 64-bit
+//!    `size_of::<U>() * count` multiply, plus the capacity-overflow / `grow` /
+//!    `deallocate` paths) reached via `SavedStates::try_new`,
+//!    `InputQueue::try_with_queue_length`, and the `input_queues` vector — all
+//!    routed through `crate::error::try_with_capacity`. This is a *per-operation*
+//!    cost, independent of the element count, so shrinking sizes does not help.
+//!    It is addressed by backing those vectors with the `#[cfg(kani)]`
+//!    `InlineVec` (in `crate::proof_vec`): a stack `[Option<T>; CAP]` with no heap
+//!    allocation, so CBMC models a fixed-size object with no allocator circuit at
+//!    all. Kani-only; zero production impact (`ProofVec<T>` is exactly `Vec<T>`
+//!    in every real build). Measured: the rollback proofs went from ~20 GB / OOM
+//!    to a few seconds each.
+//!
+//! Practical rule: build every runtime-sized collection through
+//! `try_with_capacity` (so it gets the heap-free `InlineVec` backing under Kani),
+//! concretize construction parameters to the minimum that still exercises the
+//! asserted invariant, and `core::mem::forget` the constructed layer at the end
+//! of a proof when its only remaining cost is the `[Option<T>; CAP]` drop loop
+//! (orthogonal to the asserted property; needed when the proof's unwind bound is
+//! below `CAP + 1`).
+//!
+//! Critical anti-pattern (regression caught 2026-05-09): a `kani::any()` value
+//! that flows into a function and becomes a *loop bound* causes CBMC path
+//! explosion. Symbolic values are safe when they only size data structures
+//! (single allocation), but lethal when they bound loops the verifier must
+//! unroll. If a proof using kani::any() hangs or causes runner shutdown,
+//! concretize the parameter that flows into the loop bound.
+
 //! Kani proofs for `SyncLayer` state consistency.
 //!
 //! Moved out of `sync_layer/mod.rs` as a behavior-preserving module split

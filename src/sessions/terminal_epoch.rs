@@ -164,12 +164,6 @@ impl CanonicalTargetSet {
         handles.truncate(canonical_len);
         Self { handles }
     }
-
-    /// The canonical handles in ascending order.
-    #[cfg(test)]
-    fn as_slice(&self) -> &[u16] {
-        &self.handles
-    }
 }
 
 /// Identity of one authority-scoped terminal-epoch space.
@@ -189,11 +183,6 @@ impl TerminalEpochKey {
             handles: CanonicalTargetSet::from_targets(targets),
             authority: EpochSpaceIdentity::new(coordinator, coordinator_generation),
         }
-    }
-
-    #[cfg(test)]
-    fn handles(&self) -> &[u16] {
-        self.handles.as_slice()
     }
 }
 
@@ -375,36 +364,6 @@ impl TerminalEpochTable {
             },
         );
         Ok(())
-    }
-
-    /// The number of live epoch spaces, used to pin the roster-derived bound.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// The stored targets for one exact space, used to pin entry/key
-    /// consistency across a target-generation refresh.
-    #[cfg(test)]
-    pub(crate) fn entry_targets(
-        &self,
-        coordinator: u16,
-        coordinator_generation: u16,
-        targets: &[DropTarget],
-    ) -> Option<&[DropTarget]> {
-        self.entries
-            .get(&TerminalEpochKey::from_targets(
-                coordinator,
-                coordinator_generation,
-                targets,
-            ))
-            .map(|entry| entry.targets.as_slice())
-    }
-
-    /// Whether any live space is scoped to exactly `handles`.
-    #[cfg(test)]
-    pub(crate) fn contains_handle_set(&self, handles: &[u16]) -> bool {
-        self.entries.keys().any(|key| key.handles() == handles)
     }
 }
 

@@ -1340,22 +1340,6 @@ impl<T: Config> P2PSession<T> {
         observation.bound
     }
 
-    /// Test convenience: [`Self::remote_slot_confirmed_bound_with_topology`]
-    /// with this session's own relay gate and fold endpoints.
-    #[cfg(test)]
-    pub(super) fn remote_slot_confirmed_bound(
-        &self,
-        handle: PlayerHandle,
-        local_status: &ConnectionStatus,
-    ) -> Option<Frame> {
-        self.remote_slot_confirmed_bound_with_topology(
-            handle,
-            local_status,
-            self.pessimistic_floor_relay_topology(),
-            self.fold_endpoints(),
-        )
-    }
-
     /// The production fold and its lower-floor predicate, without recording the
     /// observation, so reading diagnostics never manufactures coverage.
     pub(super) fn remote_slot_confirmed_bound_observation(

@@ -36,25 +36,6 @@ const fn event_retention(kind: EventKind) -> EventRetention {
     }
 }
 
-/// Removes one event to restore a bounded queue after overflow.
-///
-/// The oldest routine event is removed first, wherever it sits in the queue.
-/// If the queue contains only durable events, the oldest durable event is
-/// removed: bounded allocation remains mandatory even during a fault storm.
-/// Relative order among all retained events is preserved.
-#[cfg(test)]
-pub(crate) fn remove_event_for_overflow<T: Config>(
-    queue: &mut VecDeque<FortressEvent<T>>,
-) -> Option<FortressEvent<T>> {
-    let routine_index = queue
-        .iter()
-        .position(|event| event_retention(event.kind()) == EventRetention::Routine);
-    match routine_index {
-        Some(index) => queue.remove(index),
-        None => queue.pop_front(),
-    }
-}
-
 /// Inserts an event without ever letting the queue exceed its reserved cap.
 ///
 /// Callers reserve `cap` elements fallibly during session construction. At
@@ -200,3 +181,5 @@ impl<T: Config> std::fmt::Debug for EventDrain<'_, T> {
     clippy::iter_with_drain
 )]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::remove_event_for_overflow;

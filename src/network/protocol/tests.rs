@@ -10338,3 +10338,168 @@ fn a_batch_showing_half_the_pending_output_limit_is_acknowledged_at_once() {
     receiver.on_input(&send(&mut sender, 0));
     assert_eq!(acks(&receiver), vec![Frame::new(0)]);
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl<T: Config> UdpProtocol<T> {
+    /// Makes the peer look silent without advancing an injected clock.
+    pub(crate) fn set_last_recv_time_for_tests(&mut self, at: Instant) {
+        self.last_recv_time = at;
+    }
+
+    pub(crate) fn force_running_for_tests(&mut self) {
+        self.state = ProtocolState::Running;
+        self.remote_conn_id = 1;
+    }
+
+    /// Seeds the acknowledged frame that a connect-status nudge needs.
+    pub(crate) fn seed_last_acked_input_frame_for_tests(&mut self, frame: Frame) {
+        self.last_acked_input.frame = frame;
+    }
+
+    /// Forces `Synchronizing` without resetting `peer_connect_status`, which a real re-arm
+    /// does. Production cannot reach the resulting state; tests use it to prove that only
+    /// the `is_running()` filter in `update_player_disconnects` excludes such an endpoint
+    /// from the global minimum.
+    pub(crate) fn force_synchronizing_for_tests(&mut self) {
+        self.state = ProtocolState::Synchronizing;
+    }
+
+    /// Seeds the cached status without a packet exchange.
+    pub(crate) fn set_peer_connect_status_for_tests(
+        &mut self,
+        handle: PlayerHandle,
+        status: ConnectionStatus,
+    ) {
+        self.store_peer_connect_status(handle, status);
+    }
+
+    /// Seeds a slot's cached floor as if a fresh post-prune `FloorReply` had been accepted.
+    /// Ignores out-of-range handles.
+    pub(crate) fn set_round_floor_for_tests(&mut self, handle: PlayerHandle, floor: Frame) {
+        if let Some(slot) = self.round_floor.get_mut(handle.as_usize()) {
+            *slot = floor;
+        }
+        self.floor_reply_seq = next_floor_round_seq(self.floor_prune_seq);
+        self.floor_round_fresh = true;
+        // A reply is only accepted for an issued request.
+        if floor_round_seq_is_newer(self.floor_reply_seq, self.floor_request_seq) {
+            self.floor_request_seq = self.floor_reply_seq;
+        }
+        self.check_floor_round_invariants();
+    }
+
+    /// Makes [`Self::average_frame_advantage`] return exactly `target`.
+    pub(crate) fn seed_frame_advantage_for_tests(&mut self, target: i32) {
+        self.time_sync_layer.seed_average_for_tests(target);
+    }
+
+    pub(crate) fn ack_classifications(&self) -> u64 {
+        self.ack_classifications
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Encodes `inputs` for this endpoint alone and sends them. Sessions use
+    /// [`Self::send_encoded_input`] so one encoding serves every endpoint
+    /// (#893); unit tests drive a single endpoint with this.
+    pub(crate) fn send_input(
+        &mut self,
+        inputs: &(impl InputSource<T> + ?Sized),
+        connect_status: &[ConnectionStatus],
+    ) {
+        if !self.ready_to_send_input() {
+            return;
+        }
+
+        let endpoint_data = match InputBytes::try_from_inputs::<T>(self.num_players, inputs) {
+            Ok(endpoint_data) => endpoint_data,
+            Err(err) => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "send_input failed to serialize input bytes: {:?}",
+                    err
+                );
+                return;
+            },
+        };
+        self.queue_and_send_input(endpoint_data, connect_status);
+    }
+
+    /// Test-only: reads back the nudge flag so session-level tests can assert
+    /// the per-poll wiring in `poll_remote_clients`.
+    pub(crate) fn connect_status_nudge_for_tests(&self) -> bool {
+        self.connect_status_nudge
+    }
+}
+
+#[cfg(feature = "hot-join")]
+impl<T: Config> UdpProtocol<T> {
+    /// Handshake state for stall diagnostics: `(state, remaining roundtrips, outstanding
+    /// request IDs, local conn_id, remote conn_id)`.
+    pub(crate) fn sync_debug_snapshot(&self) -> (&'static str, u32, usize, u32, u32) {
+        (
+            self.state.as_str(),
+            self.sync_remaining_roundtrips,
+            self.sync_random_requests.len(),
+            self.conn_id,
+            self.remote_conn_id,
+        )
+    }
+
+    /// States slots this session did not register, also in the sync requests queued already. For
+    /// tests of what a session does behind the handshake.
+    pub(crate) fn forge_slots_for_tests(
+        &mut self,
+        local_slots: &[PlayerHandle],
+        remote_slots: &[PlayerHandle],
+    ) {
+        self.local_handshake.slots = slot_claim(local_slots, remote_slots);
+        self.expected_slots = slot_claim(remote_slots, local_slots);
+        for message in &mut self.send_queue {
+            if let MessageBody::SyncRequest(request) = &mut message.body {
+                request.slots = self.local_handshake.slots;
+            }
+        }
+    }
+
+    /// Stages a `JoinRequest` as if one had arrived, without the sync and message path.
+    pub(crate) fn set_pending_join_request_for_test(&mut self, handle: usize) {
+        self.pending_join_request = Some(handle);
+    }
+
+    /// Stages a `ReactivateSlot` as if one had arrived, without forging the wire path.
+    pub(crate) fn set_received_reactivate_slot_for_test(&mut self, body: ReactivateSlot) {
+        self.received_reactivate_slot = Some(body);
+    }
+
+    pub(crate) fn set_received_join_committed_for_test(&mut self, body: JoinCommitted) {
+        self.received_join_committed = Some(body);
+    }
+
+    pub(crate) fn set_received_join_aborted_for_test(&mut self, body: JoinAborted) {
+        self.received_join_aborted = Some(body);
+    }
+
+    pub(crate) fn set_received_snapshot_for_test(&mut self, body: StateSnapshot) {
+        self.received_snapshot = Some(body);
+    }
+
+    pub(crate) fn defers_input_processing(&self) -> bool {
+        self.defer_input_processing
+    }
+
+    /// The slot's floor, or [`Frame::NULL`] when unarmed or out of range.
+    pub(crate) fn reactivation_floor_for_test(&self, handle: PlayerHandle) -> Frame {
+        self.reactivation_floor
+            .get(handle.as_usize())
+            .copied()
+            .unwrap_or(Frame::NULL)
+    }
+
+    /// Direct pending-output length for unit tests that must observe queue
+    /// growth without waiting for the public metrics sampling window.
+    pub(crate) fn pending_output_len_for_tests(&self) -> usize {
+        self.pending_output.len()
+    }
+}

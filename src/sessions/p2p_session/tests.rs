@@ -47477,3 +47477,29 @@ fn an_explicit_request_for_a_sibling_handle_upgrades_a_requeued_removal() {
         assert_eq!(session.local_connect_status[2].disconnected, asked);
     }
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl<T: Config> P2PSession<T> {
+    /// Test convenience: [`Self::remote_slot_confirmed_bound_with_topology`]
+    /// with this session's own relay gate and fold endpoints.
+    pub(super) fn remote_slot_confirmed_bound(
+        &self,
+        handle: PlayerHandle,
+        local_status: &ConnectionStatus,
+    ) -> Option<Frame> {
+        self.remote_slot_confirmed_bound_with_topology(
+            handle,
+            local_status,
+            self.pessimistic_floor_relay_topology(),
+            self.fold_endpoints(),
+        )
+    }
+
+    pub(super) fn coordinated_drop_accept_report(
+        &mut self,
+        report: DropReport,
+    ) -> Result<(), DropAbortReason> {
+        self.coordinated_drop_accept_report_from(report, None)
+    }
+}

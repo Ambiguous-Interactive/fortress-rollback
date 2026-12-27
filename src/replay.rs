@@ -824,18 +824,6 @@ impl<I> ReplayRecorder<I> {
         Ok(())
     }
 
-    /// Returns the number of frames recorded so far.
-    #[cfg(test)]
-    pub(crate) fn recorded_frames(&self) -> usize {
-        self.frames.len()
-    }
-
-    /// Returns the number of skipped frames recorded so far.
-    #[cfg(test)]
-    pub(crate) fn skipped_frames(&self) -> usize {
-        self.skipped_frames
-    }
-
     /// Consumes this recorder and produces a [`Replay`].
     pub(crate) fn into_replay(self) -> Replay<I> {
         let total_frames = self.frames.len();

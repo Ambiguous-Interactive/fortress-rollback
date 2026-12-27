@@ -303,32 +303,6 @@ impl InputBytes {
         Ok(frame)
     }
 
-    /// Creates an InputBytes from the given inputs.
-    ///
-    /// If serialization fails (which should never happen with a properly implemented Config::Input),
-    /// returns an empty InputBytes and logs an error via the violation reporter.
-    #[cfg(test)]
-    pub fn from_inputs<T: Config>(
-        num_players: usize,
-        inputs: &BTreeMap<PlayerHandle, PlayerInput<T::Input>>,
-    ) -> Self {
-        match Self::try_from_inputs::<T>(num_players, inputs) {
-            Ok(input_bytes) => input_bytes,
-            Err(err) => {
-                report_violation!(
-                    ViolationSeverity::Error,
-                    ViolationKind::NetworkProtocol,
-                    "Failed to serialize input bytes: {:?}",
-                    err
-                );
-                Self {
-                    frame: Frame::NULL,
-                    bytes: Vec::new(),
-                }
-            },
-        }
-    }
-
     /// Converts InputBytes to a vector of PlayerInput, rejecting malformed data
     /// without returning partial results.
     pub fn try_to_player_inputs_exact<T: Config>(
@@ -373,20 +347,6 @@ impl InputBytes {
             }
         }
         Ok(player_inputs)
-    }
-
-    /// Converts InputBytes to a vector of PlayerInput.
-    ///
-    /// If the data is malformed or deserialization fails, returns an empty vector and logs an error.
-    #[cfg(test)]
-    pub fn to_player_inputs<T: Config>(&self, num_players: usize) -> Vec<PlayerInput<T::Input>> {
-        match self.try_to_player_inputs_exact::<T>(num_players) {
-            Ok(player_inputs) => player_inputs.into_vec(),
-            Err(err) => {
-                log_input_decode_error(err);
-                Vec::new()
-            },
-        }
     }
 }
 

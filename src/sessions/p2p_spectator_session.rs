@@ -1179,11 +1179,6 @@ impl<T: Config> SpectatorSession<T> {
         self.try_commit_ready_frames();
     }
 
-    #[cfg(test)]
-    fn remove_disconnected_hosts(&mut self, mut disconnected_hosts: Vec<usize>) {
-        self.remove_disconnected_hosts_from(&mut disconnected_hosts);
-    }
-
     fn remove_disconnected_hosts_from(&mut self, disconnected_hosts: &mut Vec<usize>) {
         if disconnected_hosts.is_empty() {
             return;
@@ -1411,19 +1406,6 @@ impl<T: Config> SpectatorSession<T> {
             player,
             _marker: std::marker::PhantomData,
         });
-    }
-
-    /// Trims a queue that a test overfilled, with the eviction order of [`Self::enqueue_event`].
-    #[cfg(test)]
-    fn trim_event_queue(&mut self) {
-        while self.event_queue.len() > self.max_event_queue_size {
-            if let Some(dropped) = remove_event_for_overflow(&mut self.event_queue) {
-                self.record_event_discard(dropped);
-            } else {
-                break;
-            }
-        }
-        self.metrics.observe_event_queue_len(self.event_queue.len());
     }
 
     /// Enqueues within the reserved cap; see [`enqueue_event_bounded`] for what is evicted. A

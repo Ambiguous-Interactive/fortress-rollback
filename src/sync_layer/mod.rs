@@ -529,31 +529,6 @@ impl<T: Config> SyncLayer<T> {
         )
     }
 
-    /// Earliest frame from which every live input queue still retains confirmed
-    /// inputs.
-    ///
-    /// Rollback can clamp a below-window target up to
-    /// [`Self::rollback_window_floor`], but confirmation may already have
-    /// discarded frames down to `confirmed - 1`. A re-simulation must start no
-    /// earlier than this shared retained floor. Empty queues do not constrain
-    /// it; returns [`Frame::NULL`] when no queue retains an input.
-    #[cfg(test)]
-    pub(crate) fn oldest_retained_input_frame(&self) -> Frame {
-        let mut oldest: Option<Frame> = None;
-        for queue in self.input_queues.iter() {
-            // Empty queues (a peer dropped before its first input, or a
-            // hot-join reactivated slot whose ring is blanked) do not constrain
-            // the floor: `synchronized_inputs` serves them from frozen/default
-            // or reactivation-floor semantics. Only queues with retained ring
-            // history can make an earlier target unloadable.
-            let Some(range) = queue.retained_input_range() else {
-                continue;
-            };
-            oldest = Some(oldest.map_or(range.first, |current| current.max(range.first)));
-        }
-        oldest.unwrap_or(Frame::NULL)
-    }
-
     /// Oldest frame every live queue can actually serve, including
     /// pre-activation frames provided by a hot-join reactivation floor.
     ///
@@ -948,25 +923,6 @@ impl<T: Config> SyncLayer<T> {
             }
         }
         Ok(())
-    }
-
-    /// Test-only invariant fault injection for disconnect error-path regressions.
-    #[cfg(test)]
-    pub(crate) fn truncate_input_queues_for_test(&mut self, len: usize) {
-        self.input_queues.truncate(len);
-    }
-
-    /// Lets the next `calls` calls to `synchronized_inputs` succeed and fails
-    /// every later one (#918 fault injection).
-    #[cfg(test)]
-    pub(crate) fn fail_synchronized_inputs_after_for_test(&mut self, calls: usize) {
-        self.synchronized_inputs_budget_for_test = Some(calls);
-    }
-
-    /// Test-only view of the input queues, for whole-state comparisons.
-    #[cfg(test)]
-    pub(crate) fn input_queues_for_test(&self) -> &[InputQueue<T>] {
-        &self.input_queues
     }
 
     /// Resets the prediction state for all input queues.
@@ -1374,82 +1330,6 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
 )]
 mod sync_layer_tests;
 
-// ###################
-// # KANI PROOFS     #
-// ###################
-
-/// Kani proofs for SyncLayer state consistency.
-///
-/// These proofs verify:
-/// - INV-1: Frame monotonicity (current_frame never decreases except during rollback)
-/// - INV-7: Confirmed frame consistency (last_confirmed_frame <= current_frame)
-/// - INV-8: Saved frame consistency (last_saved_frame <= current_frame)
-/// - State cell management and rollback bounds
-///
-/// Note: Requires Kani verifier. Install with:
-///   cargo install --locked kani-verifier
-///   cargo kani setup
-///
-/// Run proofs with:
-///   cargo kani --tests
-///
-/// ## Unwind Bound Guidelines for SyncLayer Proofs
-///
-/// SyncLayer construction is more expensive than InputQueue because it creates:
-/// - Multiple InputQueues (one per player), each with Vec of INPUT_QUEUE_LENGTH elements
-/// - SavedStates with (max_prediction + 1) cells
-///
-/// Recommended unwind bounds for `SyncLayer::new(num_players, max_prediction)`:
-/// - Base: 12-15 for construction with small num_players (1-2) and max_prediction (1-3)
-/// - Add loop iterations for any additional loops in the proof
-///
-/// If proofs timeout:
-/// 1. Use concrete values instead of symbolic (kani::any())
-/// 2. Reduce loop iteration counts
-/// 3. Avoid calling complex methods like `add_remote_input` which involve InputQueue operations
-/// 4. Test one behavior at a time rather than multiple assertions in one proof
-///
-/// ## Measured CBMC cost breakdown for SyncLayer proofs (2026-06)
-///
-/// The Tier-3 SyncLayer proofs were observed to blow up CBMC. Controlled
-/// before/after measurement isolated TWO independent, additive costs:
-///
-/// 1. **Symbolic-execution (symex) time** — dominated by modeling
-///    `GameStateCell`'s `Arc<parking_lot::Mutex<GameState>>` (atomic refcounts,
-///    `Weak` teardown, parking_lot's word-lock). This is addressed by the
-///    `#[cfg(kani)]` representation of `GameStateCell` (see `game_state_cell.rs`),
-///    which swaps the atomic `Arc<Mutex>` for a single-threaded `Rc<RefCell>`
-///    under Kani only (sound: proofs are single-threaded; zero production
-///    impact because `cfg(kani)` is inactive in every normal build). Measured
-///    effect on `proof_confirmed_frame_bounded`: symex 265s -> 8s.
-/// 2. **Propositional-reduction (SAT) memory** — dominated by modeling Rust's
-///    heap-`Vec` allocator (`RawVec`, `Layout::array`'s SAT-hard 64-bit
-///    `size_of::<U>() * count` multiply, plus the capacity-overflow / `grow` /
-///    `deallocate` paths) reached via `SavedStates::try_new`,
-///    `InputQueue::try_with_queue_length`, and the `input_queues` vector — all
-///    routed through `crate::error::try_with_capacity`. This is a *per-operation*
-///    cost, independent of the element count, so shrinking sizes does not help.
-///    It is addressed by backing those vectors with the `#[cfg(kani)]`
-///    `InlineVec` (in `crate::proof_vec`): a stack `[Option<T>; CAP]` with no heap
-///    allocation, so CBMC models a fixed-size object with no allocator circuit at
-///    all. Kani-only; zero production impact (`ProofVec<T>` is exactly `Vec<T>`
-///    in every real build). Measured: the rollback proofs went from ~20 GB / OOM
-///    to a few seconds each.
-///
-/// Practical rule: build every runtime-sized collection through
-/// `try_with_capacity` (so it gets the heap-free `InlineVec` backing under Kani),
-/// concretize construction parameters to the minimum that still exercises the
-/// asserted invariant, and `core::mem::forget` the constructed layer at the end
-/// of a proof when its only remaining cost is the `[Option<T>; CAP]` drop loop
-/// (orthogonal to the asserted property; needed when the proof's unwind bound is
-/// below `CAP + 1`).
-///
-/// Critical anti-pattern (regression caught 2026-05-09): a `kani::any()` value
-/// that flows into a function and becomes a *loop bound* causes CBMC path
-/// explosion. Symbolic values are safe when they only size data structures
-/// (single allocation), but lethal when they bound loops the verifier must
-/// unroll. If a proof using kani::any() hangs or causes runner shutdown,
-/// concretize the parameter that flows into the loop bound.
 #[cfg(kani)]
 // Syntax-only cargo-mutants skip marker; Kani owns this cfg-disabled proof module.
 #[cfg_attr(any(), mutants::skip)]

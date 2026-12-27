@@ -271,3 +271,47 @@ fn admission_requires_empty_state_for_fallback_adoption() {
         "a participant admits the authority's at-or-above epoch"
     );
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl CanonicalTargetSet {
+    /// The canonical handles in ascending order.
+    fn as_slice(&self) -> &[u16] {
+        &self.handles
+    }
+}
+
+impl TerminalEpochKey {
+    fn handles(&self) -> &[u16] {
+        self.handles.as_slice()
+    }
+}
+
+impl TerminalEpochTable {
+    /// The number of live epoch spaces, used to pin the roster-derived bound.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The stored targets for one exact space, used to pin entry/key
+    /// consistency across a target-generation refresh.
+    pub(crate) fn entry_targets(
+        &self,
+        coordinator: u16,
+        coordinator_generation: u16,
+        targets: &[DropTarget],
+    ) -> Option<&[DropTarget]> {
+        self.entries
+            .get(&TerminalEpochKey::from_targets(
+                coordinator,
+                coordinator_generation,
+                targets,
+            ))
+            .map(|entry| entry.targets.as_slice())
+    }
+
+    /// Whether any live space is scoped to exactly `handles`.
+    pub(crate) fn contains_handle_set(&self, handles: &[u16]) -> bool {
+        self.entries.keys().any(|key| key.handles() == handles)
+    }
+}

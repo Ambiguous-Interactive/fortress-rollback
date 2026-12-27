@@ -429,3 +429,24 @@ fn test_frame_zero() {
     assert_eq!(ts.local[0], 42, "Frame 0 should map to index 0");
     assert_eq!(ts.remote[0], -42, "Frame 0 should map to index 0");
 }
+
+// Methods that only tests call. They live here because the package leaves this file out (#1269).
+
+impl TimeSync {
+    /// Test-only: deterministically seeds the rolling window so that
+    /// [`average_frame_advantage`](Self::average_frame_advantage) returns exactly
+    /// `target`.
+    ///
+    /// Fills every remote slot with `2 * target` and every local slot with `0`,
+    /// so the average reduces to `(remote_sum - local_sum) / (2 * count)`
+    /// `= (2 * target * count) / (2 * count) = target`. This lets session-level
+    /// tests pin a known frame advantage without running a full sync handshake.
+    pub(crate) fn seed_average_for_tests(&mut self, target: i32) {
+        let doubled = target.saturating_mul(2);
+        self.remote.fill(doubled);
+        self.local.fill(0);
+        let count = i128::try_from(self.remote.len()).unwrap_or(i128::MAX);
+        self.remote_sum = i128::from(doubled) * count;
+        self.local_sum = 0;
+    }
+}

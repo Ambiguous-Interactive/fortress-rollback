@@ -340,34 +340,6 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
-    /// Encodes `inputs` for this endpoint alone and sends them. Sessions use
-    /// [`Self::send_encoded_input`] so one encoding serves every endpoint
-    /// (#893); unit tests drive a single endpoint with this.
-    #[cfg(test)]
-    pub(crate) fn send_input(
-        &mut self,
-        inputs: &(impl InputSource<T> + ?Sized),
-        connect_status: &[ConnectionStatus],
-    ) {
-        if !self.ready_to_send_input() {
-            return;
-        }
-
-        let endpoint_data = match InputBytes::try_from_inputs::<T>(self.num_players, inputs) {
-            Ok(endpoint_data) => endpoint_data,
-            Err(err) => {
-                report_violation!(
-                    ViolationSeverity::Error,
-                    ViolationKind::NetworkProtocol,
-                    "send_input failed to serialize input bytes: {:?}",
-                    err
-                );
-                return;
-            },
-        };
-        self.queue_and_send_input(endpoint_data, connect_status);
-    }
-
     /// Sends one frame of input that the session already encoded with
     /// [`super::encode_shared_input`] for every endpoint, so the inputs are
     /// serialized once per frame rather than once per endpoint (#893). The
@@ -425,7 +397,7 @@ impl<T: Config> UdpProtocol<T> {
         true
     }
 
-    fn queue_and_send_input(
+    pub(super) fn queue_and_send_input(
         &mut self,
         endpoint_data: InputBytes,
         connect_status: &[ConnectionStatus],
@@ -603,13 +575,6 @@ impl<T: Config> UdpProtocol<T> {
         self.protocol_config
             .pending_output_limit
             .saturating_sub(self.pending_output.len())
-    }
-
-    /// Direct pending-output length for unit tests that must observe queue
-    /// growth without waiting for the public metrics sampling window.
-    #[cfg(all(test, feature = "hot-join"))]
-    pub(crate) fn pending_output_len_for_tests(&self) -> usize {
-        self.pending_output.len()
     }
 
     pub(super) fn pending_input_matches_reference_len(
@@ -864,13 +829,6 @@ impl<T: Config> UdpProtocol<T> {
     /// [`send_connect_status_nudge`](Self::send_connect_status_nudge).
     pub(crate) fn set_connect_status_nudge(&mut self, enabled: bool) {
         self.connect_status_nudge = enabled;
-    }
-
-    /// Test-only: reads back the nudge flag so session-level tests can assert
-    /// the per-poll wiring in `poll_remote_clients`.
-    #[cfg(test)]
-    pub(crate) fn connect_status_nudge_for_tests(&self) -> bool {
-        self.connect_status_nudge
     }
 
     /// Returns whether this endpoint has ever successfully queued a
