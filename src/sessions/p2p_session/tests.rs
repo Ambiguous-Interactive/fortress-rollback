@@ -3855,12 +3855,12 @@ fn an_open_join_of_another_host_is_kept_until_it_is_over() {
         session.handle_reactivate_directive(&second_host, &directive);
         let pending = session.hot_join.pending_reactivation.as_ref();
         let expected = if gives_way {
-            (second_host, Frame::new(6))
+            (PlayerHandle::new(3), second_host, Frame::new(6))
         } else {
-            (first_host, Frame::new(frame))
+            (PlayerHandle::new(3), first_host, Frame::new(frame))
         };
         assert_eq!(
-            pending.map(|it| (it.coordinator_addr, it.frame)),
+            pending.map(|it| (it.handle, it.coordinator_addr, it.frame)),
             Some(expected),
             "{case}"
         );
