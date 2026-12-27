@@ -5133,6 +5133,76 @@ fn a_peer_is_heard_steadily_only_some_time_after_a_silence() {
     }
 }
 
+/// #1255: a limit counts once it has passed, not when it is reached.
+#[test]
+fn the_silence_limits_count_only_once_they_have_passed() {
+    let connect_status = [ConnectionStatus::default(); 2];
+    let protocol_silent_for = |millis: u64| {
+        let (config, clock) = mutable_clock_config();
+        let mut protocol = create_protocol_with_config(
+            vec![PlayerHandle::new(0)],
+            2,
+            1,
+            8,
+            SyncConfig::default(),
+            config,
+        );
+        protocol.state = ProtocolState::Running;
+        protocol.disconnect_timeout = Duration::from_secs(2);
+        let now = advance_test_clock(&clock, Duration::from_millis(millis));
+        (protocol, clock, now)
+    };
+    for (wait, passed) in [(500, false), (501, true)] {
+        let (mut protocol, _clock, now) = protocol_silent_for(wait);
+        protocol.note_silence(now);
+        protocol.note_received(now);
+        assert_eq!(protocol.heard_again_at.is_some(), passed, "{wait} ms");
+    }
+    // The keepalive interval is 200 ms.
+    for (wait, passed) in [(200, false), (201, true)] {
+        let (mut protocol, _clock, now) = protocol_silent_for(wait);
+        protocol.set_hold_timeout(true);
+        // An ordinary report is not due.
+        protocol.running_last_quality_report = now - Duration::from_millis(100);
+        drop(protocol.poll(&connect_status));
+        let is_report = |message: &Message| matches!(message.body, MessageBody::QualityReport(_));
+        let asked = protocol.send_queue.iter().any(is_report);
+        assert_eq!(asked, passed, "{wait} ms");
+
+        let (mut protocol, clock, now) = protocol_silent_for(0);
+        protocol.set_halted(true);
+        protocol.last_halt_goodbye = Some(now);
+        let now = advance_test_clock(&clock, Duration::from_millis(wait));
+        assert_eq!(protocol.halt_goodbye_due(now), passed, "{wait} ms");
+    }
+}
+
+/// Only a running peer without a verdict has a silence that can still time out.
+#[test]
+fn a_silence_is_reported_only_before_the_verdict() {
+    for (state, reported, expected) in [
+        (ProtocolState::Running, false, true),
+        (ProtocolState::Running, true, false),
+        (ProtocolState::Synchronizing, false, false),
+        (ProtocolState::Disconnected, true, false),
+    ] {
+        let (config, clock) = mutable_clock_config();
+        let mut protocol = create_protocol_with_config(
+            vec![PlayerHandle::new(0)],
+            2,
+            1,
+            8,
+            SyncConfig::default(),
+            config,
+        );
+        protocol.state = state;
+        protocol.disconnect_event_sent = reported;
+        let now = advance_test_clock(&clock, Duration::from_millis(70));
+        let silence = expected.then_some(Duration::from_millis(70));
+        assert_eq!(protocol.silence(now), silence, "{state:?}, {reported}");
+    }
+}
+
 /// An application that polls every second finds packets at each poll. The peer was never silent.
 #[test]
 fn a_peer_is_heard_steadily_by_an_application_that_rarely_polls() {

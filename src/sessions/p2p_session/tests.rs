@@ -3784,6 +3784,89 @@ fn staged_survivor_reactivation_reports_pending_and_reopen_guards() {
     }
 }
 
+/// #1250: which attempt of another host holds back a serve here, and which one gives way to a
+/// directive from a third host.
+#[test]
+#[cfg(feature = "hot-join")]
+fn an_open_join_of_another_host_is_kept_until_it_is_over() {
+    use crate::network::messages::ReactivateSlot;
+
+    let [first_host, second_host, joiner] = [8080, 8081, 8082].map(test_addr);
+    let session_with = |reopened: bool, frame: i32, host_alive: bool| {
+        let mut builder = SessionBuilder::<TestConfig>::new()
+            .with_num_players(4)
+            .expect("num players")
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player");
+        for (slot, addr) in (1..).zip([first_host, second_host]) {
+            builder = builder
+                .add_player(PlayerType::Remote(addr), PlayerHandle::new(slot))
+                .expect("remote player");
+        }
+        builder = builder
+            .add_reserved_player(PlayerHandle::new(3), joiner)
+            .expect("reserved player");
+        let mut session = builder.start_p2p_session(DummySocket).expect("session");
+        if host_alive {
+            let endpoint = session.player_reg.remotes.get_mut(&first_host);
+            endpoint.expect("first host").force_running_for_tests();
+        }
+        session.hot_join.pending_reactivation = Some(PendingReactivation {
+            handle: PlayerHandle::new(3),
+            frame: Frame::new(frame),
+            coordinator_addr: first_host,
+            joiner_addr: joiner,
+            pre_freeze_status: ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(0),
+                ..ConnectionStatus::default()
+            },
+            pre_freeze_input: Some(1),
+            reopened,
+            backfill_refused: false,
+        });
+        session
+    };
+    // An attempt is over if this session has confirmed its frame, or never can reopen at it. Frame
+    // 0 is such a frame, because the slot was cut there.
+    for (reopened, frame, host_alive, holds_back, gives_way) in [
+        (false, 5, true, true, false),
+        (false, 5, false, true, true),
+        (false, 0, true, false, true),
+        (false, 0, false, false, true),
+        (true, 5, true, true, false),
+        (true, 0, true, true, false),
+        (true, 0, false, true, false),
+    ] {
+        let case = format!("reopened {reopened}, frame {frame}, host alive {host_alive}");
+        let mut session = session_with(reopened, frame, host_alive);
+        assert_eq!(session.takes_part_in_another_join(), holds_back, "{case}");
+        assert_eq!(
+            session.hot_join.pending_reactivation.is_some(),
+            holds_back,
+            "{case}"
+        );
+
+        let mut session = session_with(reopened, frame, host_alive);
+        let directive = ReactivateSlot {
+            handle: 3,
+            frame: Frame::new(6),
+        };
+        session.handle_reactivate_directive(&second_host, &directive);
+        let pending = session.hot_join.pending_reactivation.as_ref();
+        let expected = if gives_way {
+            (PlayerHandle::new(3), second_host, Frame::new(6))
+        } else {
+            (PlayerHandle::new(3), first_host, Frame::new(frame))
+        };
+        assert_eq!(
+            pending.map(|it| (it.handle, it.coordinator_addr, it.frame)),
+            Some(expected),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn construction_reports_frame_delay_and_reserved_slot_guards() {
@@ -18637,6 +18720,7 @@ fn a_timeout_waits_while_the_majority_is_silent_but_not_timed_out() {
         (&[0, 5_001], false),
         (&[1_250, 5_001], false),
         (&[1_251, 5_001], true),
+        (&[5_000, 5_000], false),
         (&[5_000, 5_001], true),
         (&[5_001, 5_001], false),
         // Self and one other are half of four.
