@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798355192060,
+  "lastUpdate": 1798365120523,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0ab41b161980334c4d8c570c6fa507f98cef1d32",
-          "message": "chore(crate): trim p2p_session/hot_join.rs comments to their why (#593) (#1161)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Next slice of #593: shrink what we ship to crates.io and make\n`src/sessions/p2p_session/hot_join.rs` readable. Its comments had grown\nto 1,904 of 4,719 lines.\n\n- Comments are cut to the non-obvious \"why\" (616 lines remain). The file\ngoes from 245 KB to 160 KB.\n- The 22 longest design arguments (commit evidence, freeze convergence,\nactivation-window backfill, joiner teardown and others) move to a new\nnote, `docs/specs/hot-join-lifecycle.md`, which the crates.io archive\ndoes not include. The code keeps a summary and names the section. The\nnote has small edits where the old text pointed at \"the comment above\"\nor was inaccurate.\n- One comment in `p2p_session.rs` now points at the note instead of a\nrustdoc section that moved.\n\n**Package size** (`cargo package`): 672,677 to 645,126 bytes compressed\n(-27,551, -4.1%).\n\n**No code changes.** The token stream of both `.rs` files is identical\nto `main` with comments stripped, by two independently written lexers. A\ncontrol edit to one code token is reported as different.\n\nA fresh-context review compared the new comments with the code and found\neight minor inaccuracies, all fixed here. It also found an older\nvalidation gap, filed separately rather than fixed in a comment-only PR.\n\n**Risk.** A shortened comment could mislead. **Rollback.** Revert;\nnothing at run time depends on this.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (n/a: comments only)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: no user-facing change)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- (None)\n\n**Manual testing performed:**\n\n- On the final tree: `cargo tfull` 4,159 passed; private-items rustdoc\nwith `-D warnings`; public API census unchanged; model impact none; link\nand doc-claim checks; full agent preflight.\n- On the first commit, before the comment corrections: nextest with\n`tokio,json,hot-join` 4,144 passed; doctests 171 passed; script tests\n3,675 passed, 2 skipped.\n\n## Related Issues\n\nRelates to #593\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-23T18:49:01Z",
-          "tree_id": "d5f65b3f28d325645ce673ad427b4176fdecf737",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0ab41b161980334c4d8c570c6fa507f98cef1d32"
-        },
-        "date": 1798052684814,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39730,
-            "range": "± 155",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23742,
-            "range": "± 311",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2846,
-            "range": "± 296",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6945,
             "range": "± 285",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "291196754+bot-auto-commit[bot]@users.noreply.github.com",
+            "name": "bot-auto-commit[bot]",
+            "username": "bot-auto-commit[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "329441cfeaa137e858137fe5e70f0d4ad93e6409",
+          "message": "Prepare v0.17.0 release (#1288)\n\nAutomated preparation for Fortress Rollback v0.17.0.\n\nCloses #227\n\nThe weekly release workflow waits for CI, merges this PR, and dispatches\npublication.\n\nCo-authored-by: github-actions[bot] <github-actions[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-27T09:33:25Z",
+          "tree_id": "31f2bc6578e3763be80906088ccdd17c91068832",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/329441cfeaa137e858137fe5e70f0d4ad93e6409"
+        },
+        "date": 1798365118090,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61116,
+            "range": "± 2630",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29890,
+            "range": "± 325",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 95",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 58",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3140,
+            "range": "± 181",
             "unit": "ns/iter"
           }
         ]
