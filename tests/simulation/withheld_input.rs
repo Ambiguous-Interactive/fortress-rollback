@@ -3,8 +3,11 @@
 use super::baseline_sweep::CellParams;
 use super::census::peer_dropped_key;
 use super::harness::schedule::{AppModel, DropPolicy, Schedule, ScheduleEvent};
-use super::harness::{run, BadHelper, RunOptions, RunReport, Withheld, WithholdOptions};
+use super::harness::{
+    run, run_with_input, BadHelper, RunOptions, RunReport, WideStubInput, Withheld, WithholdOptions,
+};
 use fortress_rollback::{EventKind, MessageKind};
+use std::time::Duration;
 
 const STEPS: u32 = 700;
 const FROM_STEP: u32 = 150;
@@ -239,4 +242,51 @@ fn an_honest_match_asks_for_no_copies() {
         assert_eq!(sent(&report, MessageKind::InputRequest), 0);
         assert_eq!(sent(&report, MessageKind::RelayedInput), 0);
     }
+}
+
+/// A player that asks for everything, all the time, gets 64 KiB per second from each other one.
+#[test]
+fn the_copies_for_one_asker_are_limited() {
+    let schedule = schedule(5, 60, 0.0, 1);
+    let options = |what| RunOptions {
+        withhold: Some(WithholdOptions {
+            liar: 0,
+            victims: vec![1, 2, 3, 4],
+            from_step: FROM_STEP,
+            until_step: u32::MAX,
+            what,
+            bad_helper: None,
+        }),
+        ..RunOptions::default()
+    };
+    let bytes = |what| {
+        let report = run_with_input::<WideStubInput>(&schedule, &options(what));
+        assert_match_continues(&report, &format!("{what:?}"));
+        report.peer_wire[1].bytes_sent
+    };
+    let usual = bytes(Withheld::Removals);
+    let extra = bytes(Withheld::NothingButAsksForCopies(100)) - usual;
+    let seconds = u64::from(STEPS - FROM_STEP) * 16 / 1000;
+    let allowed = (seconds + 1) * 64 * 1024;
+    assert!(
+        extra < allowed + allowed / 4,
+        "{extra} bytes, {allowed} allowed"
+    );
+    // The asker does get copies.
+    assert!(extra > allowed / 4, "{extra} bytes");
+}
+
+/// With three players, one of them on a slow link, the copies bring nothing. Then few are asked for.
+#[test]
+fn useless_copies_are_soon_asked_for_less_often() {
+    let mut schedule = schedule(3, 20, 0.0, 1);
+    for (from, to, link) in &mut schedule.initial_links {
+        if *from + *to == 1 {
+            link.base_delay = Duration::from_millis(250);
+        }
+    }
+    let report = run(&schedule, &RunOptions::default());
+    report.expect_pass(&schedule);
+    let requests = sent(&report, MessageKind::InputRequest);
+    assert!((1..200).contains(&requests), "{requests} requests");
 }

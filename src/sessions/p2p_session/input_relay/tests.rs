@@ -1,6 +1,6 @@
 //! The rule for copies, checked over every case of one input and two versions.
 
-use super::{chosen, supported, Late};
+use super::{chosen, supported, Late, Usage, BYTES_PER_SECOND};
 use crate::Frame;
 use smallvec::smallvec;
 use std::time::Duration;
@@ -100,4 +100,25 @@ fn late_counts_until_the_first_missing_frame_arrives() {
     assert_eq!(by(910, 910, 20, 90), 0);
     assert_eq!(by(940, 940, 89, 95), 30);
     assert_eq!(by(950, 950, 95, 95), 0);
+}
+
+#[test]
+fn the_usage_of_an_asker_fades_at_the_allowed_rate() {
+    let start = Instant::now();
+    let mut usage = Usage {
+        bytes: 3 * BYTES_PER_SECOND,
+        at: start,
+    };
+    usage.fade(start);
+    assert_eq!(usage.bytes, 3 * BYTES_PER_SECOND);
+    // Many short steps count as much as a long one, except for parts of a byte.
+    for step in 1..=10_000 {
+        usage.fade(start + Duration::from_micros(100) * step);
+    }
+    let left = usage.bytes.abs_diff(2 * BYTES_PER_SECOND);
+    assert!(left <= 1000, "{left}");
+    usage.fade(start + Duration::from_secs(2));
+    assert!(usage.bytes.abs_diff(BYTES_PER_SECOND) <= 1000);
+    usage.fade(start + Duration::from_secs(9));
+    assert_eq!(usage.bytes, 0);
 }
