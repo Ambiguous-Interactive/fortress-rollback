@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798338986430,
+  "lastUpdate": 1798340215596,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "74219413f89c553afad7efe0197edd78c835c386",
-          "message": "fix(spectator): drop a failover host that runs a ring past an unresolved frame (#1147) (#1150)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1147 (P1). A failover spectator wedged for good after one\nhost link failed. It now either keeps following, or ends its stream\nvisibly.\n\n**Bug.** A multi-host spectator keeps its highest-priority connected\nhost canonical. While that primary is silent but not yet timed out, the\nspectator commits nothing, yet lower-priority hosts keep forwarding.\nEach host's staging ring holds `buffer_size` frames. A newer frame\noverwrote an *unresolved* frame in the same slot, and the protocol had\nalready acked that frame, so the host never re-sent it. After the\nprimary timed out, the promoted host's slot for `last_recv_frame + 1`\nheld a later frame, so `advance_frame` returned `PredictionThreshold`\nforever with no event or error. Defaults are enough to trigger it: 60\nframes of buffer against a 2 s timeout, which is about 120 frames at 60\nFPS, when only the primary's link to the spectator fails while the game\nkeeps running.\n\n**Fix.** `handle_host_input` (`convergence.rs`) no longer stages over an\nunresolved frame. Instead it reports a `FrameSync` warning and returns\n`false`, and the caller drops the host with a `Disconnected` event, as\n#1121 does for an acked input the spectator cannot stage. Such a host\ncan't be followed anyway. It is more than `buffer_size` frames past\n`last_recv_frame`, and the spectator's playback is at most\n`last_recv_frame + 1`, so once promoted its frames would overwrite\ninputs not yet played (`SpectatorTooFarBehind`). There is no protocol or\nwire change. With the default buffer, the red scenario now ends in\n`SpectatorStreamEnded` once the primary times out. With a buffer that\ncovers the lag, the spectator keeps following the promoted host.\n\n**Design considered and backed out.** I first tried a protocol receive\nceiling: the spectator withholds acks above `last_recv_frame +\nbuffer_size`, so the host re-sends. It made held-back hosts resend up to\n`pending_output_limit` frames in every packet, which tripped the\nError-severity IPv4 fragmentation alarm, and the promoted host still\nended in `SpectatorTooFarBehind`. See #1147 comment 7893671184.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed (`python3\nscripts/verification/model-impact.py affected --base origin/main`: \"No\nmapped verification impact\")\n- [ ] `updated: <spec/proof>`: the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>`: a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::spectator::multi_host_spectator_after_a_primary_link_fails_mid_game_never_wedges`:\ntwo hosts and a multi-host spectator on `FilterSocket`s with default\nconfigs, a `TestClock` advanced 16 ms per frame, and `addr1 -> addr3`\nblocked at step 30 while the hosts keep running.\n- Default buffer row: the spectator reports `Disconnected` for the\nsecondary, then for the primary, and ends with `SpectatorStreamEnded`.\n**Red on `main`:** `error None, spectator at Frame(28), primary removed\nat Some(Frame(28)), host2 at Frame(355)`.\n- `buffer_size: 256` row: only the primary leaves, and the spectator\nplays more than 50 frames past host2's frame at the failover. That frame\nbounds anything buffered by then; this run goes from 156 to 228. This is\nthe control, and it passes on `main` too. The frontier assertion was\ntightened in f47936e6 after CodeRabbit's review.\n-\n`sessions::p2p_spectator_session::tests::spectator_drops_a_secondary_host_that_runs_a_ring_past_an_unresolved_frame`:\na 4-slot ring. A full ring from the secondary is kept and commits once\nthat host is promoted. A slot holding the last resolved frame is reused.\nTwo overrunning frames (four input events) drop the host with one\n`Disconnected` event and exactly one `FrameSync` warning. **Red on\n`main`:** `the host past the ring is dropped: left 2, right 1`. Hand\nmutants are killed: `>` → `>=`, the unresolved filter → `true`, and\nalways reporting (`one report per dropped host: left 4, right 1`).\n-\n`sessions::p2p_spectator_session::tests::spectator_keeps_hosts_that_overrun_after_a_divergence_latch`:\nafter `SpectatorDivergence` nothing commits again, so no host is dropped\n(and no misleading `Disconnected` is emitted) for running past the\nfrozen frontier. Hand mutant killed: dropping the latch check gives\n`left: 1, right: 2`.\n-\n`simulation::fleet::spectator_failover_survives_configured_host_kill_under_partition`:\nthe partition-only control now expects `spectator_final_hosts ==\nSome(1)` instead of `Some(3)`. In that control the stale host 0 stays\nconnected and canonical while the majority's hosts run about 700 frames\npast it. On `main` those hosts stayed connected only because their\nunresolved, acked frames had already been overwritten, so promoting\neither one would have wedged. Every other assertion in the test is\nunchanged and passes, including the killed variant: failover, 2 hosts\nkept, the spectator still displaying.\n- `scripts/simulation/violation-site-baseline.tsv`: +1 site, from 333 to\n334.\n\n**Validation (local devcontainer, 8 cores):**\n\n- `cargo tfull`: 4,158 passed, 78 skipped. `cargo nextest run --features\nhot-join`: 4,108 passed, 78 skipped. `cargo test --doc`: 160 passed.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: clean. `cargo\nclippy --workspace --all-targets -- -D warnings` with no features, and\n`cargo c`: clean. `cargo check --target wasm32-unknown-unknown --lib`:\nclean.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: 34 PASS, no\nchanges. `pytest scripts/tests`: 3,535 passed, 2 skipped (after the\nbaseline update). `public_api_census.py --check`: matches (2,983).\n`check-changelog-release-ready.py`: max entry 267 characters.\n- **Nightly lane, locally (release, `--features hot-join`):** the full\nCI `-E` filter (8 seed shards plus 5 targeted probes) passed 13/13 at\nseed bases 20261220 (232 s), 31337 (292 s) and 50579325281 (228 s, the\nlatest scheduled run), and `merge_nightly_sometimes_state_census`\npasses. These runs used the 5bf4e727 source. The review-round commit\n4e64c3c3 changes only what happens after a divergence latch and how many\ntimes an overrun is reported. The same two fresh bases also passed 8/8\nshards on `main` before the change.\n\n**Cross-platform:** this touches spectator membership (the sessions\ngate). The change is one `Frame` comparison and an existing drop path,\nwith no float, width or time dependence. The wasm32 check ran locally.\nThe wasm-browser and Godot lanes run in this PR's CI and the merge\nqueue.\n\n## Risks\n\n- A failover spectator now drops a lower-priority host that runs more\nthan `buffer_size` frames past the last resolved frame. Before, that\nhost stayed connected with corrupted staging. If the canonical host\nlater recovers, the spectator continues without that redundancy. If it\ndies instead, the stream ends (`SpectatorStreamEnded`) where it used to\nwedge. The guide and the `buffer_size` rustdoc say to size the buffer\nfor the frames played during `disconnect_timeout`.\n- CAP/PACELC: spectator presentation (PA/EL). No mesh membership or\nconfirmation logic changes.\n- Not covered here: letting a spectator that is more than a buffer\nbehind catch up instead of reporting `SpectatorTooFarBehind` would need\nplayback-aware backpressure, which changes behaviour for every slow\nspectator. That is recorded on #1147 for an operator decision.\n\n## Rollback\n\nRevert the squash commit. The production change is the drop branch in\n`handle_host_input` plus doc text. No wire, API or config change is\ninvolved.\n\n## Review\n\nA fresh-context reviewer read the diff and the explain-back, without\nbuilding, and found nothing Critical or Major. They confirmed that the\ndrop cannot fire for a host that is behind, a duplicate frame, a NULL\n`last_recv_frame`, a slot holding the last resolved frame, or the\n`seek_to_frame`/rewind and hot-join paths. They also confirmed the\n\"cannot be followed\" claim: a commit burst does not wait for playback,\nso one of more than `buffer_size` frames overwrites unplayed slots,\nwhich leads to `SpectatorTooFarBehind`. Finally, they confirmed the\n`Some(3)` → `Some(1)` change as a legitimate consequence. Their Minors\nare addressed in 4e64c3c3:\n- no drop after a divergence latch, with a new test;\n- one report per dropped host, with an asserted count;\n- a sizing margin in the docs (frames played during the timeout plus\n`stream_delay`; the example uses 180);\n- the `PLAN.md` text.\n\nThey also flagged other simulation tests that assume every host is\nretained (`differential.rs`, `census.rs`). The whole simulation suite\nruns in `cargo tfull` and the `hot-join` run above, and it passes.\n\n## Related Issues\n\nFixes #1147. Found in the manual membership lens pass, digest #1149,\nwhich also filed #1148.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T21:00:07Z",
-          "tree_id": "7c3dae1c6cc6eccdd0fbbd442b1251998af6c70c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/74219413f89c553afad7efe0197edd78c835c386"
-        },
-        "date": 1797801252325,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41696,
-            "range": "± 224",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25655,
-            "range": "± 427",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 682,
-            "range": "± 73",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 869,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6981,
-            "range": "± 270",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3113,
             "range": "± 414",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "bfb672673a58e56aa9b5c2a72c1159e085bdbe1e",
+          "message": "refactor: move test-only and Kani-only code out of the shipped files, and test the input fingerprint (#1269, #1275) (#1278)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1269\nFixes #1275\n\n**#1269: test-only and proof-only code leaves the shipped files**\n\n- Methods that only tests use move to the tests file of their module,\nwhich the package leaves out.\n- Code that only Kani uses moves to files of its own\n(`kani_inline_vec.rs`, `kani_cell.rs`) and to the proof files.\n- `SyncTestSession` had two test-only constructors in its shipped file.\nWhile moving them I found that the real builder path did not report\nviolations during construction to the session's observer. It does now.\n\n**#1275: tests for the input fingerprint's untested paths**\n\nFour new tests: a reused slot gets its own tag, each seed gives its own\nsecret, an input that cannot be hashed ends only the comparison that\nneeds it, and the test helper that changes inputs. All 7 mutants I tried\nby hand are caught.\n\nA fresh reviewer checked the package builds, the test list and each new\ntest. Their three findings are fixed: the mutation exclusion of the\nmoved Kani files, a link rule that was too wide, and a missing CHANGELOG\nentry.\n\nThe released golden wire files are unchanged, and `cargo kani\n--only-codegen` passes.\n\n**Also: main is red since #1277.** The \"No Panics Check\" lane runs\nClippy on the library without `hot-join`, where a loop in\n`prepare_timeouts` did not use the key of the map. It iterates over the\nvalues now. No pull request check runs that combination.\n\n**Packed size:** 564,772 → 553,904 bytes (−10,868).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T02:42:48Z",
+          "tree_id": "c6cbd65cefd347afd217d974cea722b2cb468ec2",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/bfb672673a58e56aa9b5c2a72c1159e085bdbe1e"
+        },
+        "date": 1798340213558,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 38648,
+            "range": "± 190",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24806,
+            "range": "± 418",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1245,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2800,
+            "range": "± 188",
             "unit": "ns/iter"
           }
         ]
