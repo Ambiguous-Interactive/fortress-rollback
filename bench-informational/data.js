@@ -1,506 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798354091572,
+  "lastUpdate": 1798355195208,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Informational Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f8e9ff6a1b449c83de2ef07b138ec93f264a8934",
-          "message": "test(network): run the real-UDP tests again and keep the soak spectator alive (#1157) (#1158)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1157: make the nightly network lane green for the right\nreason, and make the real-UDP tests run again.\n\n**1. Every multi-process test was a silent no-op.** `find_peer_binary`\nassumed test executables sit one level below the profile directory. Rust\n1.100 moved them to `build/<package>/<hash>/out/`, so the lookup failed,\nand each test printed `SKIP` and passed. The per-PR lane reported 62\npasses in 0.2 s and the nightly lane 47 in 0.2 s, on every OS. The\nnightly run of 2026-11-12 (Rust 1.99.1) had no skips; the run of\n2026-11-28 (1.100.1) had 47.\n\n- The lookup now searches every directory above the test executable, so\nit does not depend on the layout.\n- When `FORTRESS_NETWORK_TIER` is set, a missing binary fails the test\ninstead of skipping it. `ci-network.yml` and the nightly lane already\nset it; `ci-rust.yml`, which also builds the binary, now does too. A\nlocal run without the variable still skips.\n\n**2. The soak has been red for three nights.** Bisect: 985d1d63 passes,\n74219413 (#1150) fails with `SpectatorStreamEnded { frame: 100001 }`.\nThe cause is the soak, not #1150. Before #1150 its spectator wedged\nsilently at the first hot join (frame 100000 for N=2, 100005 for N=4)\nand stayed there for the rest of the run, because the only check was\n`current_frame > 0`. #1150 made that wedge visible, as the user guide\ndocuments: the default 60-frame buffer does not cover the 125 frames\nplayed during the 2 s disconnect timeout.\n\n- The soak's spectator now has a 256-frame buffer and `catchup_speed:\n2`.\n- Every checkpoint asserts that the spectator is within 32 frames of the\nmesh's confirmed frame.\n- Each phase stages one spectator failover: every hot join replaces slot\n0, and the spectator does not re-add a removed host.\n\nNo production code changes.\n\n**Risks.** The per-PR lanes now spend real time on UDP tests (33 s\nlocally in release) and can surface real failures that were hidden. That\nis the intent.\n\n**Rollback.** Revert this commit; the lanes go back to skipping and the\nsoak goes back to red.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (n/a)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: tests and CI only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`find_peer_binary_above_finds_the_profile_directory_in_every_cargo_layout`\nreplaces `test_find_peer_binary_when_exists`, which passed whether or\nnot the binary was found.\n- `peer_binary_is_required_exactly_when_a_tier_is_set`.\n- `four_million_frame_soak_preserves_bounds_replay_and_lifecycle`:\nspectator buffer and follow assertion.\n\n**Manual testing performed (Linux, cargo 1.100.0, release):**\n\n- Red: the soak on `main` fails at frame 100001. Green: passes in 144 s.\n- Control: this soak on 985d1d63 with the buffer set back to 60 fails\nthe new assertion (`at frame 100000 with 150000 confirmed`), where the\nold assertion passed.\n- Binary removed, `FORTRESS_NETWORK_TIER=smoke`: 20 tests fail with the\nbuild command. Without the variable: all pass by skipping.\n- Smoke tier with the binary: 63 passed in 33 s, 0 skips. Nightly tier:\n47 passed in 459 s, 0 skips.\n- `cargo tfull`: 4,159 passed. Doctests: 171 passed. Script tests: 3,675\npassed. `agent-preflight.py --full`: pass.\n- Nightly workflow dispatched on this branch: run 51399838778 (Ubuntu\nand Docker passed; macOS and Windows were still running when this was\nwritten).\n\n## Related Issues\n\nFixes #1157. Relates to #1147, #1150.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-23T18:19:22Z",
-          "tree_id": "ce7c59558c48319f70e194221176e73cdb66c736",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f8e9ff6a1b449c83de2ef07b138ec93f264a8934"
-        },
-        "date": 1798050824144,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Frame/new",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_null",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_valid",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/10",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/100",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1000",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/4",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/8",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/16",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/64",
-            "value": 39,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/256",
-            "value": 106,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/4",
-            "value": 27,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/8",
-            "value": 29,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/16",
-            "value": 31,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/64",
-            "value": 47,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/256",
-            "value": 124,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/4",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/8",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/16",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/64",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/256",
-            "value": 28,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/8",
-            "value": 78,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/8",
-            "value": 95,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/8",
-            "value": 122,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/16",
-            "value": 139,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/16",
-            "value": 197,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/16",
-            "value": 284,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/32",
-            "value": 250,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/32",
-            "value": 358,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/32",
-            "value": 522,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/8",
-            "value": 159,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/8",
-            "value": 156,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/8",
-            "value": 190,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/16",
-            "value": 274,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/16",
-            "value": 335,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/16",
-            "value": 427,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/32",
-            "value": 475,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/32",
-            "value": 578,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/32",
-            "value": 782,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/idle",
-            "value": 334,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/active",
-            "value": 448,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/fighting",
-            "value": 636,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/analog",
-            "value": 817,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/2",
-            "value": 109,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/4",
-            "value": 151,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/2",
-            "value": 435,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/4",
-            "value": 736,
-            "range": "± 26",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/7",
-            "value": 1034,
-            "range": "± 25",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/metrics",
-            "value": 38,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message/encoded_len",
-            "value": 2,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/receive_input_with_stale_frames/0",
-            "value": 726,
-            "range": "± 21",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/receive_input_with_stale_frames/5",
-            "value": 730,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=2",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=4",
-            "value": 44,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=8",
-            "value": 113,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=16",
-            "value": 354,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=8",
-            "value": 42968,
-            "range": "± 247",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=16",
-            "value": 191796,
-            "range": "± 1168",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=8",
-            "value": 35666,
-            "range": "± 193",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/survivor_mesh/N=7",
-            "value": 32718,
-            "range": "± 150",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=16",
-            "value": 179449,
-            "range": "± 1237",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/survivor_mesh/N=15",
-            "value": 169815,
-            "range": "± 477",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/memory/N=8",
-            "value": 67428,
-            "range": "± 1049",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/udp/N=8",
-            "value": 450221,
-            "range": "± 4714",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/memory/N=16",
-            "value": 310601,
-            "range": "± 2289",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/udp/N=16",
-            "value": 1931569,
-            "range": "± 53465",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_receive/N=8/k=1",
-            "value": 64369,
-            "range": "± 159",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_ack/N=8/k=1",
-            "value": 68474,
-            "range": "± 232",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_ack/N=8/k=2",
-            "value": 120364,
-            "range": "± 544",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_ack/N=8/k=4",
-            "value": 227939,
-            "range": "± 1743",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/desync_compare/N=8/batch=1",
-            "value": 83451,
-            "range": "± 386",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/desync_compare/N=8/batch=4",
-            "value": 278149,
-            "range": "± 2473",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_receive/N=16/k=1",
-            "value": 306326,
-            "range": "± 1323",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_ack/N=16/k=1",
-            "value": 317344,
-            "range": "± 1294",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_ack/N=16/k=2",
-            "value": 547147,
-            "range": "± 4647",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/batched_ack/N=16/k=4",
-            "value": 1019453,
-            "range": "± 13428",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/desync_compare/N=16/batch=1",
-            "value": 371076,
-            "range": "± 1614",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P hot path/desync_compare/N=16/batch=4",
-            "value": 1210449,
-            "range": "± 11746",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -24899,6 +24401,504 @@ window.BENCHMARK_DATA = {
             "name": "H-16P hot path/desync_compare/N=16/batch=4",
             "value": 1738515,
             "range": "± 6056",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "3cf2bbb4b141df58d43a4ab51288e4ea0c44b8db",
+          "message": "docs: trim the comments of the input queue and the sync layer (#593) (#1286)\n\n## Description\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nPart of #593. Shortens the comments of `src/input_queue/mod.rs` and\n`src/sync_layer/mod.rs`. No code changes: `scripts/dev/crate_size.py\nsame-tokens` finds the same code tokens in both files.\n\n| | main | this PR |\n| --- | --- | --- |\n| Packed crate | 553,904 bytes | 540,921 bytes (-12,983) |\n| Unpacked | 2,405,070 bytes | 2,360,611 bytes (-44,459) |\n\nMeasured against main at d4fab3b3.\n\nSome old comments were wrong, so these say something new now:\n\n- `InputQueue::head` is the slot of the next input, not of the newest\none.\n- The Z3 proofs live in `tests/verification/z3.rs`, not\n`tests/test_z3_verification.rs`.\n- `SyncLayer::max_prediction` holds the rollback window of a P2P\nsession, which can be twice the configured value (#1244).\n- `last_saved_frame` is the frame that was saved or loaded last.\n- `players_with_incorrect_predictions` has no limit for a NULL frame.\n\nA fresh reviewer checked every new comment against the code. It found 12\ninexact claims and four lost facts, and then one mistake in the fixes.\nAll are corrected.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>`\n- [ ] `waived: <reason + approver>`\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (comments only)\n- [ ] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (formatted; Clippy is left to\nCI)\n- [ ] I have run `cargo nextest run` and all tests pass (left to CI: the\ncode tokens are identical)\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\nRustdoc with warnings as errors (with and without private items), the\nrustdoc link check, the public API snapshot, and the docs contract tests\npass.\n\n## Related Issues\n\nPart of #593.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T06:50:17Z",
+          "tree_id": "40285d9621c107a65b74016934abc3daf3b75d71",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3cf2bbb4b141df58d43a4ab51288e4ea0c44b8db"
+        },
+        "date": 1798355195055,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Frame/new",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_null",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_valid",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/10",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/100",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1000",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/4",
+            "value": 19,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/8",
+            "value": 19,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/16",
+            "value": 19,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/64",
+            "value": 33,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/256",
+            "value": 103,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/4",
+            "value": 20,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/8",
+            "value": 23,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/16",
+            "value": 25,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/64",
+            "value": 44,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/256",
+            "value": 148,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/4",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/8",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/16",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/64",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/256",
+            "value": 31,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/8",
+            "value": 64,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/8",
+            "value": 82,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/8",
+            "value": 109,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/16",
+            "value": 106,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/16",
+            "value": 146,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/16",
+            "value": 217,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/32",
+            "value": 189,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/32",
+            "value": 275,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/32",
+            "value": 428,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/8",
+            "value": 92,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/8",
+            "value": 112,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/8",
+            "value": 134,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/16",
+            "value": 166,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/16",
+            "value": 205,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/16",
+            "value": 276,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/32",
+            "value": 323,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/32",
+            "value": 406,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/32",
+            "value": 552,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/idle",
+            "value": 245,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/active",
+            "value": 338,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/fighting",
+            "value": 506,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/analog",
+            "value": 647,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/2",
+            "value": 97,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/4",
+            "value": 136,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/2",
+            "value": 567,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/4",
+            "value": 955,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/7",
+            "value": 1407,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/metrics",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message/encoded_len",
+            "value": 7,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/0",
+            "value": 727,
+            "range": "± 41",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/5",
+            "value": 719,
+            "range": "± 25",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=2",
+            "value": 19,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=4",
+            "value": 38,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=8",
+            "value": 104,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=16",
+            "value": 338,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=8",
+            "value": 55540,
+            "range": "± 209",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=16",
+            "value": 338952,
+            "range": "± 1452",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=8",
+            "value": 46319,
+            "range": "± 1151",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/survivor_mesh/N=7",
+            "value": 41273,
+            "range": "± 299",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=16",
+            "value": 308417,
+            "range": "± 1700",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/survivor_mesh/N=15",
+            "value": 285222,
+            "range": "± 1503",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/memory/N=8",
+            "value": 97498,
+            "range": "± 99",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/udp/N=8",
+            "value": 299830,
+            "range": "± 1581",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/memory/N=16",
+            "value": 616649,
+            "range": "± 2001",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/udp/N=16",
+            "value": 1526270,
+            "range": "± 32474",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_receive/N=8/k=1",
+            "value": 95243,
+            "range": "± 288",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=1",
+            "value": 98422,
+            "range": "± 587",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=2",
+            "value": 166067,
+            "range": "± 382",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=4",
+            "value": 309937,
+            "range": "± 646",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=8/batch=1",
+            "value": 110604,
+            "range": "± 316",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=8/batch=4",
+            "value": 355622,
+            "range": "± 1203",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_receive/N=16/k=1",
+            "value": 607982,
+            "range": "± 1691",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=1",
+            "value": 643644,
+            "range": "± 3810",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=2",
+            "value": 1080383,
+            "range": "± 10748",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=4",
+            "value": 1946115,
+            "range": "± 6871",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=16/batch=1",
+            "value": 690393,
+            "range": "± 2940",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=16/batch=4",
+            "value": 2213231,
+            "range": "± 7233",
             "unit": "ns/iter"
           }
         ]
