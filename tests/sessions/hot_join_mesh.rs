@@ -365,9 +365,13 @@ fn a_join_whose_end_was_lost_does_not_block_the_next_host() {
         mesh.run(60);
         mesh.net.set_blocked(mesh.addrs[3], mesh.addrs[deaf], true);
         mesh.join(3, 0);
-        while mesh.machines[&0].serves == 0 {
+        for _ in 0..200 {
+            if mesh.machines[&0].serves > 0 {
+                break;
+            }
             mesh.run(1);
         }
+        assert_eq!(mesh.machines[&0].serves, 1, "no join started");
         mesh.run(3);
         assert_eq!(mesh.joined(0), [0; 0]);
         mesh.net.partition(&[mesh.addrs[0]], &[mesh.addrs[deaf]]);
@@ -406,9 +410,13 @@ fn a_joiner_can_change_to_a_host_that_is_behind() {
             }
             mesh.clock.advance(Duration::from_millis(16));
         };
-        while mesh.machines[&1].serves == 0 {
+        for _ in 0..200 {
+            if mesh.machines[&1].serves > 0 {
+                break;
+            }
             step(&mut mesh);
         }
+        assert_eq!(mesh.machines[&1].serves, 1, "no join started");
         for _ in 0..wait {
             step(&mut mesh);
         }
