@@ -233,6 +233,9 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
             lie.victim = remap_index(lie.victim, removed)?;
             Some(lie)
         }),
+        ignored_history: options
+            .ignored_history
+            .and_then(|peer| remap_index(peer, removed)),
     }
 }
 
@@ -1315,6 +1318,7 @@ mod tests {
                 min_steps: 2,
                 max_steps: 5,
             }),
+            ignored_history: Some(3),
         };
         let (candidate, mapped) = remove_peer(&schedule, &options, 1).expect("can remove peer");
 
@@ -1330,6 +1334,7 @@ mod tests {
         assert!(mapped.live_graceful_target);
         assert!(mapped.drop_journal_poll_probe);
         assert_eq!(mapped.input_hold, options.input_hold);
+        assert_eq!(mapped.ignored_history, Some(2));
         assert_eq!(
             mapped.input_lie,
             Some(super::super::InputLieOptions {

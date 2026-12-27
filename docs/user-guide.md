@@ -3028,7 +3028,7 @@ For a remote player, `halt_and_disconnect(handle)` ends this session, and `remov
 | Aspect | `halt_and_disconnect` | `remove_player` |
 | --- | --- | --- |
 | This session afterwards | **Halted** — it never advances again | Keeps running once the removal commits |
-| Other peers | Those that learn of it only from this session fail closed too | They agree on one cut and keep playing |
+| Other peers | With `ContinueWithout` they remove this session's players and keep playing, except one that learns of the disconnect before the goodbye arrives; with `Halt` they stop too | They agree on one cut and keep playing |
 | Dropped player's input | Not frozen | Repeats the input at the agreed cut |
 | Emits `FortressEvent::PeerDropped` | **No** | **Yes, when the removal commits**, followed by `Disconnected` |
 | Depends on `DisconnectBehavior` | No | No |

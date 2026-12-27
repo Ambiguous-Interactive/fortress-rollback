@@ -412,6 +412,11 @@ where
     last_input_queued: Option<Instant>,
     disconnect_notify_sent: bool,
     disconnect_event_sent: bool,
+    /// See [`Self::set_hold_timeout`].
+    hold_timeout: bool,
+    /// See [`Self::set_halted`].
+    halted: bool,
+    last_halt_goodbye: Option<Instant>,
 
     // constants
     disconnect_timeout: Duration,
@@ -586,6 +591,10 @@ where
     /// replies also leave a synchronizing endpoint and would postpone the retry (#1194).
     last_sync_request_time: Instant,
     last_recv_time: Instant,
+    /// A poll found the peer silent for longer than [`Self::recent_silence_limit`].
+    was_silent: bool,
+    /// When the peer was heard again after such a silence.
+    heard_again_at: Option<Instant>,
 
     // debug desync
     /// Pending peer-reported checksums, capped at [`ProtocolConfig::max_checksum_history`]
@@ -1050,6 +1059,9 @@ impl<T: Config> UdpProtocol<T> {
             last_input_queued: None,
             disconnect_notify_sent: false,
             disconnect_event_sent: false,
+            hold_timeout: false,
+            halted: false,
+            last_halt_goodbye: None,
 
             disconnect_timeout,
             disconnect_notify_start,
@@ -1133,6 +1145,8 @@ impl<T: Config> UdpProtocol<T> {
             last_send_time: now,
             last_sync_request_time: now,
             last_recv_time: now,
+            was_silent: false,
+            heard_again_at: None,
 
             pending_checksums: BTreeMap::new(),
             pending_checksum_basis_tokens: BTreeMap::new(),
@@ -1356,6 +1370,77 @@ impl<T: Config> UdpProtocol<T> {
             return None;
         }
         self.last_recv_time.checked_add(self.disconnect_timeout)
+    }
+
+    /// How long the peer has been silent, if no verdict fell yet and it is `Running`.
+    pub(crate) fn silence(&self, now: Instant) -> Option<Duration> {
+        (self.is_running() && !self.disconnect_event_sent)
+            .then(|| now.saturating_duration_since(self.last_recv_time))
+    }
+
+    /// Whether the next poll must not report a silence timeout yet (#1255). Meanwhile the endpoint
+    /// asks a silent peer for a reply on every frame, because a stalled peer sends little by itself.
+    pub(crate) fn set_hold_timeout(&mut self, hold: bool) {
+        self.hold_timeout = hold;
+    }
+
+    /// Whether to tell the peer that this session has halted for good, so that it does not wait for
+    /// more inputs (#1255). The goodbye repeats, because the link is often down at that moment, and
+    /// may come back in one direction only.
+    pub(crate) fn set_halted(&mut self, halted: bool) {
+        self.halted = halted;
+    }
+
+    fn halt_goodbye_due(&self, now: Instant) -> bool {
+        self.halted
+            && self.last_halt_goodbye.is_none_or(|at| {
+                now.saturating_duration_since(at) > self.sync_config.keepalive_interval
+            })
+    }
+
+    /// When a silent peer stops counting as heard. A stalled peer sends only keepalives, so one of
+    /// them may be lost.
+    fn recent_silence_limit(&self) -> Duration {
+        let keepalives = self.sync_config.keepalive_interval.saturating_mul(5) / 2;
+        std::cmp::min(
+            std::cmp::max(self.disconnect_timeout / 4, keepalives),
+            self.disconnect_timeout,
+        )
+    }
+
+    /// Whether the silence timeout has passed and nothing holds it back. The hold is bounded, so
+    /// that a peer heard only now and then cannot keep a dead one in the match.
+    fn silence_timed_out(&self, now: Instant) -> bool {
+        let hold = if self.hold_timeout {
+            self.recent_silence_limit().saturating_mul(2)
+        } else {
+            Duration::ZERO
+        };
+        now.saturating_duration_since(self.last_recv_time)
+            > self.disconnect_timeout.saturating_add(hold)
+    }
+
+    /// Whether the peer is heard now, and was for a while. The packets of several peers do not
+    /// come back at the same moment after an outage here.
+    pub(crate) fn is_heard_steadily(&self, now: Instant) -> bool {
+        let limit = self.recent_silence_limit();
+        now.saturating_duration_since(self.last_recv_time) <= limit
+            && self
+                .heard_again_at
+                .is_none_or(|at| now.saturating_duration_since(at) > limit)
+    }
+
+    /// Only a poll after the receive can tell a silent peer from an application that rarely polls.
+    pub(crate) fn note_silence(&mut self, now: Instant) {
+        self.was_silent |=
+            now.saturating_duration_since(self.last_recv_time) > self.recent_silence_limit();
+    }
+
+    fn note_received(&mut self, now: Instant) {
+        if std::mem::take(&mut self.was_silent) {
+            self.heard_again_at = Some(now);
+        }
+        self.last_recv_time = now;
     }
 
     pub(crate) fn disconnect_timeout(&self) -> Duration {
@@ -1887,7 +1972,7 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
 
-        self.last_recv_time = self.now();
+        self.note_received(self.now());
 
         if self.disconnect_notify_sent && self.state == ProtocolState::Running {
             self.disconnect_notify_sent = false;

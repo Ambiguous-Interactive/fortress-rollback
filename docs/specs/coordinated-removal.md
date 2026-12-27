@@ -241,6 +241,52 @@ never falls below `F - 1`, and the backfill asks only for frames that somebody h
 simulates that frame again and freezes at the floor's value: the frozen value, or, if the slot had no
 frozen frames in between, its last live frame (#968).
 
+## Who is cut off
+
+Source: `P2PSession::timeouts_must_wait` in `src/sessions/p2p_session/lifecycle.rs` and
+`UdpProtocol::silence_timed_out` in `src/network/protocol/mod.rs`.
+
+A player whose network fails hears nobody, but its timeouts do not fire at the same moment. When the
+first one fires, the others still count as reachable, so the player believed that it was in the
+majority and asked for the removal of a healthy one. If its network came back just then, that request
+replaced the right one, and the match ended for everybody (#1255).
+
+So a timeout must wait while both of these hold:
+
+- The members heard steadily, this session included, are no strict majority of the epoch.
+- The members that have not timed out are one.
+
+If the others speak again, the timeout counts. If they time out as well, this session is the one that
+is cut off, and it fails closed as before. A member is heard steadily if its last packet is recent and
+no longer silence ended just before. Recent means a quarter of the disconnect timeout, but at least
+two and a half keepalive intervals, because a stalled member sends only keepalives. The wait ends
+after twice that time, so a member heard only now and then cannot keep a dead one in the match.
+
+During the wait, the session asks silent members for a reply on every frame. A member that lost its
+network for a shorter time is then noticed at once, and does not look timed out because it had little
+to send.
+
+Nothing waits while a removal runs. There a timeout excuses a missing vote, and the deadline of the
+removal counts on it (see the next sections).
+
+This only delays a request. The votes and the certificate are unchanged.
+
+## A halted player
+
+Source: `P2PSession::prepare_timeouts` in `src/sessions/p2p_session/lifecycle.rs` and
+`UdpProtocol::halt_goodbye_due` in `src/network/protocol/mod.rs`.
+
+A session that failed closed under `ContinueWithout` never plays again, but it still answered
+keepalives. Nobody timed it out, and the others waited for its inputs forever. It now says `Goodbye`,
+so the others remove it by the ordinary vote. Its network is often down at that moment, so it repeats
+the goodbye on every keepalive interval. It does so even if it hears nobody: its own packets may still
+arrive, and then nobody times it out. A joiner does not get it before it is told of its
+commit: until then the hot-join path refuses it or owes it that news.
+
+With two players the goodbye is enough for the other one to go on alone, as after any goodbye. That
+cannot split the match, because the halted player never plays again. Which of the two goes on, or
+whether both halt, depends on the timing of the outage.
+
 ## Waiting for a silent participant
 
 Source: `P2PSession::coordinated_drop_deadline` in

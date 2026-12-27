@@ -18627,6 +18627,49 @@ fn one_second_before(at: web_time::Instant) -> web_time::Instant {
         .expect("one second earlier")
 }
 
+/// #1255: a timeout waits only while the majority depends on members that are silent, but have not
+/// timed out. Each number is how long a remote player has been silent, in ms; the timeout is 5 s.
+#[test]
+fn a_timeout_waits_while_the_majority_is_silent_but_not_timed_out() {
+    for (silences, waits) in [
+        (&[5_001][..], false),
+        (&[0, 5_000], false),
+        (&[0, 5_001], false),
+        (&[1_250, 5_001], false),
+        (&[1_251, 5_001], true),
+        (&[5_000, 5_001], true),
+        (&[5_001, 5_001], false),
+        // Self and one other are half of four.
+        (&[0, 5_000, 5_001], true),
+        (&[0, 5_001, 5_001], false),
+        (&[0, 0, 5_001], false),
+    ] {
+        let players = silences.len() + 1;
+        let (mut session, _started_at, clock) =
+            silent_participant_drop_session_with(players, 0, 1, web_time::Duration::ZERO);
+        clock
+            .offset_ms
+            .store(10_000, std::sync::atomic::Ordering::Relaxed);
+        session.state = SessionState::Running;
+        let removal = session.coordinated_drop.active.take();
+        let now = session.coordinated_drop_now();
+        for (handle, silence) in (1..).zip(silences) {
+            let heard_at = now
+                .checked_sub(web_time::Duration::from_millis(*silence))
+                .expect("an earlier instant");
+            silence_participant(&mut session, handle, heard_at);
+        }
+        session.disconnect_behavior = DisconnectBehavior::ContinueWithout;
+        assert_eq!(session.timeouts_must_wait(), waits, "{silences:?}");
+        // A running removal needs the timeout to excuse a missing vote.
+        session.coordinated_drop.active = removal;
+        assert!(!session.timeouts_must_wait(), "{silences:?}");
+        session.coordinated_drop.active = None;
+        session.disconnect_behavior = DisconnectBehavior::Halt;
+        assert!(!session.timeouts_must_wait(), "{silences:?}");
+    }
+}
+
 /// #984: the deadline is two seconds while every participant is audible, and
 /// extends to a silent participant's disconnect verdict plus the grace when
 /// the participants that can still answer form the quorum.
@@ -29637,14 +29680,26 @@ mod npeer_mesh {
     }
 
     /// #573: survivors that hold different inputs of the removed player at the
-    /// cut must not commit. All stop instead, whichever side of the split the
-    /// coordinator (0) and its fallback (1) are on.
+    /// cut must not all commit. A lone survivor with another input than the
+    /// coordinator (0) stops, and the majority plays on without it (#1255). All
+    /// stop if neither side has a majority, or if the lone one is the coordinator.
     #[test]
-    fn survivors_with_different_inputs_at_the_cut_commit_no_removal() {
-        for lied_to in [&[0][..], &[1], &[3], &[0, 1], &[1, 3], &[2, 3]] {
+    fn survivors_with_different_inputs_at_the_cut_never_commit_both() {
+        for (lied_to, alone) in [
+            (&[0][..], None),
+            (&[1], Some(1)),
+            (&[3], Some(3)),
+            (&[0, 1], None),
+            (&[1, 3], None),
+            (&[2, 3], None),
+        ] {
             let outcome = remove_an_equivocating_player(lied_to, 12);
-            assert_eq!(outcome.cuts, [None; 4], "lied to {lied_to:?}");
-            assert_eq!(outcome.halted, [true; 4], "lied to {lied_to:?}");
+            for survivor in 0..4 {
+                let plays_on = alone.is_some_and(|alone| survivor != alone);
+                let cut = plays_on.then_some(Frame::new(12));
+                assert_eq!(outcome.cuts[survivor], cut, "lied to {lied_to:?}");
+                assert_eq!(outcome.halted[survivor], !plays_on, "lied to {lied_to:?}");
+            }
         }
     }
 
@@ -36870,7 +36925,8 @@ mod npeer_mesh {
                     .send_join_request(2);
                 drive(&clock, &mut seats, 40);
 
-                for seat in &seats {
+                // The others leave a halted host, but not because of the request.
+                for seat in seats.iter().take(if halted { 1 } else { usize::MAX }) {
                     assert!(
                         !seat.saw(|event| matches!(
                             event,
@@ -37204,6 +37260,208 @@ mod npeer_mesh {
         }
     }
 
+    /// #1255: players 0 and 1 are left, and 0 halts. Player 1 must hear of it, also if it joined
+    /// at 0 half a minute ago.
+    #[test]
+    fn a_halted_host_tells_a_player_who_joined_long_ago() {
+        let addrs = [addr_a(), addr_b(), addr_c()];
+        for joined in [false, true] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let builder = |local: usize| {
+                let mut builder = SessionBuilder::<TestConfig>::new()
+                    .with_num_players(3)
+                    .expect("num players")
+                    .with_protocol_config(clock.protocol_config())
+                    .with_hot_join(local == 0)
+                    .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+                for (slot, addr) in addrs.into_iter().enumerate() {
+                    let handle = PlayerHandle::new(slot);
+                    builder = if slot == local {
+                        builder.add_player(PlayerType::Local, handle)
+                    } else if joined && slot == 1 {
+                        builder.add_reserved_player(handle, addr)
+                    } else {
+                        builder.add_player(PlayerType::Remote(addr), handle)
+                    }
+                    .expect("player");
+                }
+                builder
+            };
+            let start = |local: usize| {
+                let session = builder(local).start_p2p_session(bus.socket(addrs[local]));
+                Seat::new(session.expect("session"))
+            };
+            let join = |local: usize| {
+                let socket = bus.socket(addrs[local]);
+                let session = builder(local).start_hot_join_session(socket, addrs[0]);
+                Seat::new(session.expect("joiner"))
+            };
+            let mut seats = vec![start(0), start(2)];
+            seats.insert(1, if joined { join(1) } else { start(1) });
+            for _ in 0..35 {
+                drive(&clock, &mut seats, 63);
+            }
+            let running = |seat: &Seat| seat.session.current_state() == SessionState::Running;
+            assert!(seats.iter().all(running), "joined: {joined}");
+            drop(seats.pop());
+            for _ in 0..5 {
+                drive(&clock, &mut seats, 63);
+            }
+            halt(&mut seats[0].session);
+            drive(&clock, &mut seats, 63);
+            let before = seats[1].session.confirmed_frame();
+            drive(&clock, &mut seats, 63);
+            assert!(running(&seats[1]), "joined: {joined}");
+            let after = seats[1].session.confirmed_frame();
+            assert!(after > before + 30, "joined: {joined}, {before} to {after}");
+        }
+    }
+
+    const LINK_KINDS: [&str; 10] = [
+        "Input",
+        "InputAck",
+        "QualityReport",
+        "QualityReply",
+        "ChecksumReport",
+        "KeepAlive",
+        "Goodbye",
+        "DropPrepare",
+        "DropReport",
+        "DropCommit",
+    ];
+
+    /// #1255: player 0 loses its network and halts. Then only its own packets arrive again. Its
+    /// keepalives must not hold the others up forever.
+    #[test]
+    fn a_halted_player_that_hears_nobody_still_says_goodbye() {
+        let addrs = [addr_a(), addr_b(), addr_c()];
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let mut seats = Vec::new();
+        for local in 0..3 {
+            let mut builder = SessionBuilder::<TestConfig>::new()
+                .with_num_players(3)
+                .expect("num players")
+                .with_protocol_config(clock.protocol_config())
+                .with_disconnect_timeout(Duration::from_secs(2))
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+            for (slot, addr) in addrs.into_iter().enumerate() {
+                let player = if slot == local {
+                    PlayerType::Local
+                } else {
+                    PlayerType::Remote(addr)
+                };
+                builder = builder
+                    .add_player(player, PlayerHandle::new(slot))
+                    .expect("player");
+            }
+            let session = builder.start_p2p_session(bus.socket(addrs[local]));
+            seats.push(Seat::new(session.expect("session")));
+        }
+        drive(&clock, &mut seats, 60);
+        let others = [addrs[1], addrs[2]];
+        for (kind, other) in LINK_KINDS
+            .iter()
+            .flat_map(|kind| others.map(|it| (kind, it)))
+        {
+            bus.block(other, addrs[0], kind);
+        }
+        // Its own packets fail later, so it halts before the others time it out.
+        drive(&clock, &mut seats, 40);
+        for (kind, other) in LINK_KINDS
+            .iter()
+            .flat_map(|kind| others.map(|it| (kind, it)))
+        {
+            bus.block(addrs[0], other, kind);
+        }
+        let mut rounds = 0;
+        while seats[0].session.halt_confirmed_ceiling.is_none() {
+            drive(&clock, &mut seats, 1);
+            rounds += 1;
+            assert!(rounds < 200, "player 0 never halted");
+        }
+        drive(&clock, &mut seats, 5);
+        for (kind, other) in LINK_KINDS
+            .iter()
+            .flat_map(|kind| others.map(|it| (kind, it)))
+        {
+            bus.unblock(addrs[0], other, kind);
+        }
+        drive(&clock, &mut seats, 250);
+        let before = seats[1].session.confirmed_frame();
+        drive(&clock, &mut seats, 63);
+        let after = seats[1].session.confirmed_frame();
+        assert!(after > before + 30, "stopped: {before} to {after}");
+    }
+
+    /// #1255: two players lose each other for about the timeout. Whatever the timing, nobody waits
+    /// forever: both play on, both stop, or one hears that the other stopped and plays on alone.
+    #[test]
+    fn two_players_never_wait_forever_after_an_outage() {
+        let mut alone = 0;
+        for (outage, lag) in [118, 120, 122, 124, 126, 128, 130]
+            .into_iter()
+            .flat_map(|outage| [0, 2, 4].map(|lag| (outage, lag)))
+        {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let addrs = [addr_a(), addr_b()];
+            let mut seats: Vec<_> = [0, 1]
+                .map(|local| {
+                    let mut builder = SessionBuilder::<TestConfig>::new()
+                        .with_num_players(2)
+                        .expect("num players")
+                        .with_protocol_config(clock.protocol_config())
+                        .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+                    for slot in [0, 1] {
+                        let player = if slot == local {
+                            PlayerType::Local
+                        } else {
+                            PlayerType::Remote(addrs[slot])
+                        };
+                        builder = builder
+                            .add_player(player, PlayerHandle::new(slot))
+                            .expect("player");
+                    }
+                    let session = builder.start_p2p_session(bus.socket(addrs[local]));
+                    Seat::new(session.expect("session"))
+                })
+                .into();
+            drive(&clock, &mut seats, 60);
+            // One direction fails `lag` polls before the other.
+            for kind in LINK_KINDS {
+                bus.block(addrs[0], addrs[1], kind);
+            }
+            drive(&clock, &mut seats, lag);
+            for kind in LINK_KINDS {
+                bus.block(addrs[1], addrs[0], kind);
+            }
+            drive(&clock, &mut seats, outage);
+            for kind in LINK_KINDS {
+                bus.unblock(addrs[0], addrs[1], kind);
+                bus.unblock(addrs[1], addrs[0], kind);
+            }
+            drive(&clock, &mut seats, 125);
+            drive(&clock, &mut seats, 125);
+            let before: Vec<_> = seats.iter().map(|it| it.session.current_frame()).collect();
+            drive(&clock, &mut seats, 60);
+            let mut playing = 0;
+            for (seat, before) in seats.iter().zip(before) {
+                if seat.session.current_state() == SessionState::Running {
+                    playing += 1;
+                    let after = seat.session.current_frame();
+                    assert!(after > before, "{outage}, {lag}: a player waits at {after}");
+                }
+            }
+            alone += u8::from(playing == 1);
+        }
+        assert!(
+            alone > 0,
+            "no outage ended so that only one player had halted"
+        );
+    }
+
     /// #1175 control: a serve that committed before the halt stays committed. The
     /// halted coordinator still announces it, so the mesh does not split.
     #[test]
@@ -37232,6 +37490,8 @@ mod npeer_mesh {
             .as_ref()
             .is_some_and(|post| post.committed));
         assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        // B's removal of A would prove the commit to the joiner as well.
+        duo.bus.block(addr_a(), addr_b(), "Goodbye");
         halt(&mut duo.a);
         // Outlast the proactive resends, so the joiner's own ack must be answered.
         for _ in 0..20 {

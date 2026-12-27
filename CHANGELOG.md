@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Pre-existing:** with three or more machines, a player can join a slot that every machine reserved with `add_reserved_player`, or rejoin when every machine sets `with_hot_join(true)`. Before, each attempt paused the match and timed out unless only the host could serve (#1250).
+- **Pre-existing:** under `ContinueWithout`, a player who lost the network for about the disconnect timeout often ended the match for all (22 to 30% of such simulated outages with 3 or more players). Now the others play on, and a halted player tells them that it is gone (#1255).
 - **Pre-existing:** a timeout removal stays automatic when another removal goes first and it is queued again. It used to turn into an explicit one, so in a session shrunk to two machines one could drop the other alone, and both played on with different histories (#1221).
 - **Pre-existing:** a reserved slot stays joinable after a joiner dies in the middle of its handshake (#1219), and a lost `SyncRequest` is retried after `sync_retry_interval` whatever else the endpoint sends. Either could close the slot for good (#1194).
 - **Pre-existing:** a coordinated drop during initial synchronization waits up to its 2 s deadline for a peer still synchronizing with the coordinator. It used to fail closed at once, or commit without that peer, which then failed closed and stalled the others (#1128).

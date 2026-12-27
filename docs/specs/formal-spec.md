@@ -1175,7 +1175,7 @@ participants, two authorities, two cuts, and two attempts. A smaller quorum
 (`_SmallQuorum`), digest-blind counting (`_CountByCut`), and a second vote
 (`_VoteAgain`) are enforced counterexamples, and so is the limit (`_BelowCut`).
 On real sessions:
-`survivors_with_different_inputs_at_the_cut_commit_no_removal` and
+`survivors_with_different_inputs_at_the_cut_never_commit_both` and
 `survivors_with_different_inputs_below_the_cut_report_a_desync`.
 
 ## Constants

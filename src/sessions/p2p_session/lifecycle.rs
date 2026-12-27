@@ -199,6 +199,81 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// Prepares each player's endpoint for its next poll: may a timeout count, and must the peer
+    /// hear that this session has halted?
+    pub(super) fn prepare_timeouts(&mut self) {
+        if self.disconnect_behavior != DisconnectBehavior::ContinueWithout {
+            return;
+        }
+        let now = self.coordinated_drop_now();
+        for endpoint in self.player_reg.remotes.values_mut() {
+            endpoint.note_silence(now);
+        }
+        let hold = self.timeouts_must_wait();
+        let halted = self.halt_confirmed_ceiling.is_some();
+        #[cfg(feature = "hot-join")]
+        let hot_join = &self.hot_join;
+        for (_addr, endpoint) in &mut self.player_reg.remotes {
+            endpoint.set_hold_timeout(hold);
+            // A joiner is refused on its own path, and may still need the news of its commit.
+            #[cfg(feature = "hot-join")]
+            let halted = halted
+                && !hot_join.endpoint_is_reserved(endpoint)
+                && !hot_join
+                    .npeer_post
+                    .as_ref()
+                    .is_some_and(|post| post.hold_polls_left > 0 && post.joiner_addr == *_addr);
+            endpoint.set_halted(halted);
+        }
+    }
+
+    /// Whether no timeout may count yet, because the majority that has to remove the silent
+    /// player hangs on others that are silent as well (#1255). If they speak, it can be removed.
+    /// If they time out too, this session is the one that is cut off. Once a removal runs, a
+    /// timeout only excuses a vote, so it counts at once. See "Who is cut off" in
+    /// `docs/specs/coordinated-removal.md`.
+    pub(super) fn timeouts_must_wait(&self) -> bool {
+        if self.disconnect_behavior != DisconnectBehavior::ContinueWithout
+            || self.state != SessionState::Running
+            || self.coordinated_drop.active.is_some()
+        {
+            return false;
+        }
+        let now = self.coordinated_drop_now();
+        let mut silences = self
+            .player_reg
+            .remotes
+            .values()
+            .filter_map(|endpoint| Some((endpoint, endpoint.silence(now)?)));
+        if !silences.any(|(endpoint, silence)| silence > endpoint.disconnect_timeout()) {
+            return false;
+        }
+        let epoch = self.coordinated_drop_membership_epoch();
+        let mut heard = 0_usize;
+        let mut not_timed_out = 0_usize;
+        for participant in &epoch {
+            let handle = PlayerHandle::new(usize::from(*participant));
+            let (recent, alive) = match self.player_reg.handles.get(&handle) {
+                Some(PlayerType::Local) => (true, true),
+                Some(PlayerType::Remote(addr)) => self
+                    .player_reg
+                    .remotes
+                    .get(addr)
+                    .and_then(|endpoint| Some((endpoint, endpoint.silence(now)?)))
+                    .map_or((false, false), |(endpoint, silence)| {
+                        (
+                            endpoint.is_heard_steadily(now),
+                            silence <= endpoint.disconnect_timeout(),
+                        )
+                    }),
+                Some(PlayerType::Spectator(_)) | None => (false, false),
+            };
+            heard += usize::from(recent);
+            not_timed_out += usize::from(alive);
+        }
+        heard.saturating_mul(2) <= epoch.len() && not_timed_out.saturating_mul(2) > epoch.len()
+    }
+
     /// Caps a failed-closed session's confirmation ceiling at the first frame a
     /// pending rollback would re-simulate. A failed-closed session never advances
     /// again, so its states after that frame stay speculative (#1137).

@@ -5042,6 +5042,156 @@ fn disconnected_shutdown_waits_until_strictly_after_delay() {
     );
 }
 
+/// #1255: a held timeout waits, but not forever.
+#[test]
+fn a_held_silence_timeout_waits_for_a_bounded_time() {
+    // Two and a half keepalive intervals of 200 ms, a quarter of the timeout, the whole timeout.
+    for (timeout, limit) in [(1_000, 500), (4_000, 1_000), (300, 300)] {
+        for hold in [false, true] {
+            let (config, clock) = mutable_clock_config();
+            let mut protocol = create_protocol_with_config(
+                vec![PlayerHandle::new(0)],
+                2,
+                1,
+                8,
+                SyncConfig::default(),
+                config,
+            );
+            protocol.state = ProtocolState::Running;
+            protocol.disconnect_timeout = Duration::from_millis(timeout);
+            protocol.set_hold_timeout(hold);
+            let due = timeout + if hold { 2 * limit } else { 0 };
+            for (wait, reported) in [(due, false), (1, true)] {
+                advance_test_clock(&clock, Duration::from_millis(wait));
+                let seen = protocol
+                    .poll(&[ConnectionStatus::default(); 2])
+                    .any(|event| matches!(event, Event::Disconnected));
+                assert_eq!(
+                    seen, reported,
+                    "timeout {timeout}, hold {hold}, wait {wait}"
+                );
+            }
+        }
+    }
+}
+
+/// #1255: after a silence, a peer counts as heard only once it was heard for a while.
+#[test]
+fn a_peer_is_heard_steadily_only_some_time_after_a_silence() {
+    let (config, clock) = mutable_clock_config();
+    let mut protocol = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    protocol.disconnect_timeout = Duration::from_secs(2); // The limit is 500 ms.
+    for (wait, heard, steady) in [
+        (500, false, true),
+        (1, false, false),
+        (0, true, false),
+        (500, true, false),
+        (1, true, true),
+        (500, false, true),
+        (1, false, false),
+    ] {
+        let now = advance_test_clock(&clock, Duration::from_millis(wait));
+        if heard {
+            protocol.note_received(now);
+        }
+        protocol.note_silence(now);
+        assert_eq!(
+            protocol.is_heard_steadily(now),
+            steady,
+            "after {wait} ms, heard: {heard}"
+        );
+    }
+}
+
+/// An application that polls every second finds packets at each poll. The peer was never silent.
+#[test]
+fn a_peer_is_heard_steadily_by_an_application_that_rarely_polls() {
+    let (config, clock) = mutable_clock_config();
+    let mut protocol = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    protocol.disconnect_timeout = Duration::from_secs(2); // The limit is 500 ms.
+    for _ in 0..3 {
+        let now = advance_test_clock(&clock, Duration::from_secs(1));
+        protocol.note_received(now);
+        protocol.note_silence(now);
+        assert!(protocol.is_heard_steadily(now));
+    }
+}
+
+/// #1255: while a timeout is held, a silent peer is asked for a reply on every frame.
+#[test]
+fn a_held_timeout_asks_a_silent_peer_for_replies() {
+    for (hold, heard, expected) in [(true, false, 5), (true, true, 0), (false, false, 0)] {
+        let (config, clock) = mutable_clock_config();
+        let mut protocol = create_protocol_with_config(
+            vec![PlayerHandle::new(0)],
+            2,
+            1,
+            8,
+            SyncConfig::default(),
+            config,
+        );
+        protocol.state = ProtocolState::Running;
+        advance_test_clock(&clock, Duration::from_millis(201));
+        drop(protocol.poll(&[ConnectionStatus::default(); 2]));
+        protocol.set_hold_timeout(hold);
+        protocol.send_queue.clear();
+        for _ in 0..5 {
+            let now = advance_test_clock(&clock, Duration::from_millis(17));
+            if heard {
+                protocol.note_received(now);
+            }
+            drop(protocol.poll(&[ConnectionStatus::default(); 2]));
+        }
+        let is_report = |message: &&Message| matches!(message.body, MessageBody::QualityReport(_));
+        let reports = protocol.send_queue.iter().filter(is_report).count();
+        assert_eq!(reports, expected, "hold {hold}, heard {heard}");
+    }
+}
+
+/// #1255: a halted session repeats its goodbye, also to a peer that it does not hear.
+#[test]
+fn a_halted_session_repeats_its_goodbye() {
+    let (config, clock) = mutable_clock_config();
+    let mut protocol = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    protocol.state = ProtocolState::Running;
+    let goodbyes = |protocol: &mut UdpProtocol<TestConfig>, heard: bool| {
+        let now = advance_test_clock(&clock, Duration::from_millis(201));
+        if heard {
+            protocol.note_received(now);
+        }
+        protocol.send_queue.clear();
+        drop(protocol.poll(&[ConnectionStatus::default(); 2]));
+        let is_goodbye = |message: &&Message| matches!(message.body, MessageBody::Goodbye(_));
+        protocol.send_queue.iter().filter(is_goodbye).count()
+    };
+    assert_eq!(goodbyes(&mut protocol, true), 0);
+    protocol.set_halted(true);
+    for heard in [false, false, true, true] {
+        assert!(goodbyes(&mut protocol, heard) > 0);
+    }
+}
+
 #[test]
 fn running_disconnect_events_wait_until_strictly_after_thresholds() {
     let (protocol_config, clock) = mutable_clock_config();
