@@ -832,9 +832,11 @@ endpoint_pacing_estimate = (remote_advantage - local_advantage) / 2
 The public `frames_ahead()` value is the maximum of those pacing estimates across connected
 remote endpoints. A positive public value means the local session is ahead and may produce a
 `WaitRecommendation` to slow or skip bounded simulation opportunities; a negative public value
-means it is behind. `paced_frame_time()` uses the same maximum in thousandths of a frame, and makes
-each frame up to 5% longer while the session is ahead. The packet-age `RTT/2` assumes symmetric one-way delay and is distinct from
+means it is behind. The packet-age `RTT/2` assumes symmetric one-way delay and is distinct from
 the controller's later division by two.
+
+`paced_frame_time()` uses the middle between the smallest and the largest estimate, in thousandths of
+a frame, and makes each frame up to 5% longer while the session is ahead of it.
 
 ---
 

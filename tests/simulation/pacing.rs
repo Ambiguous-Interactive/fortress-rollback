@@ -21,6 +21,8 @@ struct Case {
     slower_ppm: &'static [i32],
     /// One-way delay in ms from a player to a later one, and back.
     delay: (u64, u64),
+    /// The delays go round a ring of three instead.
+    ring: bool,
     /// One-way delay in ms of the last player's links, if it differs.
     last_player_delay: Option<u64>,
     /// Every 10 s, one player in turn hangs for this many steps.
@@ -31,11 +33,12 @@ const EVEN: Case = Case {
     name: "2 players, equal clocks",
     slower_ppm: &[0, 0],
     delay: (30, 30),
+    ring: false,
     last_player_delay: None,
     hang: 0,
 };
 
-const CASES: [Case; 10] = [
+const CASES: [Case; 13] = [
     EVEN,
     Case {
         name: "2 players, 60 and 59.94 Hz",
@@ -62,6 +65,14 @@ const CASES: [Case; 10] = [
         hang: 6,
         ..EVEN
     },
+    // Each player leads the next one, as far as their delays can tell.
+    Case {
+        name: "3 players, 20 ms one way round and 50 ms the other",
+        slower_ppm: &[0; 3],
+        delay: (20, 50),
+        ring: true,
+        ..EVEN
+    },
     Case {
         name: "4 players, equal clocks",
         slower_ppm: &[0; 4],
@@ -84,6 +95,16 @@ const CASES: [Case; 10] = [
         hang: 6,
         ..EVEN
     },
+    Case {
+        name: "8 players, equal clocks",
+        slower_ppm: &[0; 8],
+        ..EVEN
+    },
+    Case {
+        name: "8 players, one 0.5% slower",
+        slower_ppm: &[0, 0, 0, -5000, 0, 0, 0, 0],
+        ..EVEN
+    },
 ];
 
 impl Case {
@@ -101,11 +122,12 @@ impl Case {
         }
         .schedule();
         for (from, to, link) in &mut schedule.initial_links {
-            let usual = if *from < *to {
-                self.delay.0
+            let first = if self.ring {
+                (*from + 1) % n_players == *to
             } else {
-                self.delay.1
+                *from < *to
             };
+            let usual = if first { self.delay.0 } else { self.delay.1 };
             let to_last = *from.max(to) == n_players - 1;
             let delay = self.last_player_delay.filter(|_| to_last).unwrap_or(usual);
             link.base_delay = Duration::from_millis(delay);
@@ -176,7 +198,7 @@ fn measure(case: Case, app_model: AppModel, seeds: u64) -> Pacing {
 
 #[test]
 fn paced_frames_never_freeze_the_game_and_share_the_rollbacks() {
-    for case in [CASES[2], CASES[7]] {
+    for case in [CASES[2], CASES[8]] {
         let waited = measure(case, AppModel::Obey, 1);
         let paced = measure(case, AppModel::Pace, 1);
         let context = format!("{}: {waited:?} -> {paced:?}", case.name);
@@ -186,6 +208,12 @@ fn paced_frames_never_freeze_the_game_and_share_the_rollbacks() {
         assert!(gap(paced) * 2.0 < gap(waited), "{context}");
         assert!(paced.stalls_per_min <= waited.stalls_per_min, "{context}");
     }
+}
+
+#[test]
+fn players_do_not_slow_down_for_each_other_for_good() {
+    let paced = measure(CASES[6], AppModel::Pace, 1);
+    assert!(paced.waits_per_min < 5.0, "{paced:?}");
 }
 
 #[test]

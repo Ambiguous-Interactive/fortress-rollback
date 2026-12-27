@@ -600,8 +600,9 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 **Pre:** None
 
-**Post:** Returns `frame_time` while the session is at most half a frame ahead. Beyond that, the
-result is 2% longer for every frame ahead, and 5% longer at most. It is never shorter.
+**Post:** Returns `frame_time` while the session is at most half a frame ahead of the middle between
+the first and the last player. Beyond that, the result is 2% longer for every frame ahead, and 5%
+longer at most. It is never shorter.
 
 **Errors:** None
 

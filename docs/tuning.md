@@ -409,24 +409,34 @@ compares them: one minute, 6 seeds, 60 ms RTT, 1% loss, 10 ms of jitter, and hel
 | 2 players, 10 ms there and 90 ms back | paced | 8.8 | 0.0 | 1 | 263 | 12.4 and 11.7 |
 | 2 players, a 0.1 s hang every 10 s | event | 7.5 | 0.4 | 3 | 191 | 9.0 and 6.6 |
 | 2 players, a 0.1 s hang every 10 s | paced | 12.3 | 2.6 | 1 | 244 | 7.9 and 7.4 |
+| 3 players, 20 ms one way round and 50 ms the other | event | 2.2 | 0.0 | 3 | 475 | 17.8 and 15.9 |
+| 3 players, 20 ms one way round and 50 ms the other | paced | 0.3 | 0.0 | 1 | 497 | 16.9 and 16.5 |
 | 4 players, equal clocks | event | 0.1 | 0.0 | 3 | 644 | 22.9 and 17.6 |
-| 4 players, equal clocks | paced | 3.1 | 0.0 | 1 | 722 | 20.7 and 20.5 |
+| 4 players, equal clocks | paced | 0.5 | 0.0 | 1 | 724 | 20.6 and 20.5 |
 | 4 players, clocks up to 0.2% apart | event | 3.0 | 0.0 | 3 | 573 | 28.5 and 10.5 |
-| 4 players, clocks up to 0.2% apart | paced | 15.0 | 0.0 | 1 | 692 | 20.8 and 19.7 |
+| 4 players, clocks up to 0.2% apart | paced | 4.2 | 0.0 | 1 | 693 | 22.3 and 17.0 |
 | 4 players, the last one far away and 0.1% faster | event | 0.0 | 0.8 | 2 | 698 | 60.0 and 24.7 |
-| 4 players, the last one far away and 0.1% faster | paced | 12.7 | 0.0 | 1 | 719 | 52.1 and 31.3 |
+| 4 players, the last one far away and 0.1% faster | paced | 1.7 | 0.0 | 1 | 727 | 52.3 and 31.7 |
 | 4 players, a 0.1 s hang every 10 s | event | 11.2 | 1.8 | 4 | 580 | 23.0 and 18.9 |
-| 4 players, a 0.1 s hang every 10 s | paced | 20.8 | 3.5 | 2 | 692 | 21.5 and 19.9 |
+| 4 players, a 0.1 s hang every 10 s | paced | 18.4 | 3.9 | 1 | 667 | 21.9 and 19.8 |
+| 8 players, equal clocks | event | 0.0 | 0.0 | 0 | 1320 | 54.4 and 31.9 |
+| 8 players, equal clocks | paced | 0.6 | 0.0 | 1 | 1447 | 42.7 and 41.2 |
+| 8 players, one 0.5% slower | event | 14.2 | 0.0 | 3 | 1233 | 50.3 and 15.4 |
+| 8 players, one 0.5% slower | paced | 14.6 | 0.0 | 1 | 1357 | 46.6 and 16.1 |
 
-- **Freezes:** a correction with the event stops the game for 50 ms. With the pace it is one frame
-  that shows twice, or nothing at all in a game that can draw at any rate.
+- **Freezes:** a correction with the event stops the game for 50 ms. A correction with the pace is one
+  frame that shows twice, or nothing at all in a game that can draw at any rate.
 - **Rollbacks:** the event never corrects a lead below 3 frames, so the player ahead re-simulates up
-  to 11 times as much as the other. The pace shares the work, and the busiest player has less in every
-  row.
-- **The price:** the players wait for more frames in total, though one at a time. After a hang there
-  are about 2 more refused frames per minute. There are up to 40% more rollbacks in total, but
-  shorter ones: a player that runs behind hardly ever predicts, and now nobody runs behind.
-- **A lying player** can slow the others down by 5% at most.
+  to 11 times as much as the other. The pace shares the work better, and the busiest player has less in
+  every row.
+- **The price:** up to 40% more rollbacks in total, because fewer players run so far behind that they
+  never have to predict. Most rows have more waits, each one frame long.
+- **After a hang:** the table drops the time that a hang cost. The loop in the
+  [user guide](user-guide.md#the-game-loop) catches up instead, so its players stall less than here.
+- **Three or more players:** unequal delays can make each player look ahead of some other one. So the
+  pace follows the middle between the first and the last player. With the largest lead, as in
+  `frames_ahead`, three equal players waited 63 times per minute for each other.
+- **A lying player** can slow another one down by 5% at most through the pace, or make it run unpaced.
 
 `cargo test --release --test simulation pacing_table -- --ignored --nocapture` prints the table.
 
@@ -444,5 +454,6 @@ compares them: one minute, 6 seeds, 60 ms RTT, 1% loss, 10 ms of jitter, and hel
    and confirmation work grow with peer count.
 6. Bless a new ledger only after explaining every material change.
 
-`WaitRecommendation` is a runtime correction signal, not a replacement for tuning. Continue
-network polling while obeying it so slowing simulation does not also delay packet processing.
+`paced_frame_time` and `WaitRecommendation` correct a lead at runtime. They do not replace
+tuning. Continue network polling while obeying them, so slowing simulation does not also delay packet
+processing.

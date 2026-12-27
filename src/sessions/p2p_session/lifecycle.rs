@@ -2073,9 +2073,8 @@ impl<T: Config> P2PSession<T> {
         changed
     }
 
-    /// Gather average frame advantage from each remote player endpoint and return the maximum, in
-    /// units of `1 / scale` frames.
-    pub(super) fn max_frame_advantage(&self, scale: i32) -> i32 {
+    /// Gather average frame advantage from each remote player endpoint and return the maximum.
+    pub(super) fn max_frame_advantage(&self) -> i32 {
         let mut interval = i32::MIN;
         for endpoint in self.player_reg.remotes.values() {
             for &handle in endpoint.handles().iter() {
@@ -2089,7 +2088,7 @@ impl<T: Config> P2PSession<T> {
                     continue;
                 };
                 if !status.disconnected {
-                    interval = std::cmp::max(interval, endpoint.scaled_frame_advantage(scale));
+                    interval = std::cmp::max(interval, endpoint.average_frame_advantage());
                 }
             }
         }
@@ -2101,14 +2100,41 @@ impl<T: Config> P2PSession<T> {
         interval
     }
 
+    /// How far this session is ahead of the middle between the first and the last player, in
+    /// thousandths of a frame.
+    ///
+    /// Not the largest lead: with three or more players, unequal delays can make each player look
+    /// ahead of some other one. Then all would slow down for each other, for good (#1247).
+    fn milliframes_ahead_of_the_middle(&self) -> i32 {
+        let connected = |handle: &PlayerHandle| {
+            (self.local_connect_status.get(handle.as_usize()))
+                .is_some_and(|status| !status.disconnected)
+        };
+        let mut least = i32::MAX;
+        let mut most = i32::MIN;
+        for endpoint in self.player_reg.remotes.values() {
+            if endpoint.handle_slice().iter().any(connected) {
+                let lead = endpoint.scaled_frame_advantage(1000);
+                least = least.min(lead);
+                most = most.max(lead);
+            }
+        }
+        if least > most {
+            return 0;
+        }
+        // Halves first, so the sum cannot overflow. That loses a thousandth of a frame at most.
+        least / 2 + most / 2
+    }
+
     pub(super) fn check_wait_recommendation(&mut self) {
-        self.milliframes_ahead = self.max_frame_advantage(1000);
+        self.frames_ahead = self.max_frame_advantage();
+        self.milliframes_ahead = self.milliframes_ahead_of_the_middle();
         if self.sync_layer.current_frame() > self.next_recommended_sleep
-            && self.frames_ahead() >= MIN_RECOMMENDATION as i32
+            && self.frames_ahead >= MIN_RECOMMENDATION as i32
         {
             self.next_recommended_sleep = self.sync_layer.current_frame() + RECOMMENDATION_INTERVAL;
             // `frames_ahead` is positive here; 0 would skip the recommendation.
-            let skip_frames = self.frames_ahead().try_into().unwrap_or(0);
+            let skip_frames = self.frames_ahead.try_into().unwrap_or(0);
             self.enqueue_event(FortressEvent::WaitRecommendation { skip_frames });
             self.metrics.record_wait_recommendation();
         }

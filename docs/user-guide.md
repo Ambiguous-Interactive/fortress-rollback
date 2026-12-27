@@ -463,8 +463,8 @@ loop {
 ```
 
 Quarantine stops authoritative simulation after a desync while the outer loop continues polling
-and draining events. A wait recommendation consumes only bounded simulation opportunities; it
-must not pause network polling or event draining.
+and draining events. The pace only makes frames longer. It must not pause network polling or event
+draining.
 
 ### Important: Order Matters
 

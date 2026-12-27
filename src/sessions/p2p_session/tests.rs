@@ -2141,7 +2141,7 @@ fn truncated_connection_status_reports_each_handle_guard() {
     session.local_connect_status.clear();
 
     session.update_player_disconnects();
-    let _ = session.max_frame_advantage(1000);
+    let _ = session.max_frame_advantage();
     assert_eq!(
         session.confirmed_frame(),
         Frame::new(0),
@@ -28663,7 +28663,7 @@ fn max_frame_advantage_multi_handle_endpoint_is_idempotent_not_additive() {
     };
 
     // Act.
-    let advantage = session.max_frame_advantage(1);
+    let advantage = session.max_frame_advantage();
 
     // Assert: the per-handle max() fold is idempotent — X, not 2X.
     assert_eq!(
@@ -28717,6 +28717,36 @@ fn the_pace_sees_less_than_one_frame() {
     assert_eq!(session.frames_ahead(), 0);
 }
 
+/// Players that lead each other in a ring must not all slow down. A player that left counts for
+/// nothing.
+#[test]
+fn the_pace_follows_the_middle_between_the_first_and_the_last_player() {
+    let mut session = create_three_endpoint_session();
+    let addrs: Vec<_> = session.player_reg.remotes.keys().copied().collect();
+    let mut lead = |leads: [i32; 2], gone: Option<usize>| {
+        for (addr, lead) in addrs.iter().zip(leads) {
+            let endpoint = session.player_reg.remotes.get_mut(addr).unwrap();
+            endpoint.force_running_for_tests();
+            endpoint.seed_frame_advantage_for_tests(lead);
+        }
+        for status in &mut session.local_connect_status {
+            status.disconnected = false;
+        }
+        if let Some(gone) = gone {
+            let endpoint = &session.player_reg.remotes[&addrs[gone]];
+            let handle = endpoint.handle_slice()[0];
+            session.local_connect_status[handle.as_usize()].disconnected = true;
+        }
+        session.check_wait_recommendation();
+        (session.milliframes_ahead, session.frames_ahead())
+    };
+    assert_eq!(lead([2, -2], None), (0, 2));
+    assert_eq!(lead([2, 4], None), (3000, 4));
+    assert_eq!(lead([-4, 1], None), (-1500, 1));
+    assert_eq!(lead([2, -9], Some(1)), (2000, 2));
+    assert_eq!(lead([-9, 2], Some(0)), (2000, 2));
+}
+
 /// Exclusion gate: a draining multi-handle endpoint whose handles are marked
 /// `disconnected` in `local_connect_status` is EXCLUDED (contributes
 /// nothing), while a connected+running endpoint with a seeded advantage IS
@@ -28751,7 +28781,7 @@ fn max_frame_advantage_excludes_disconnected_multi_handle_counts_connected_runni
         epoch: 0,
     };
 
-    let advantage_when_disconnected = session.max_frame_advantage(1);
+    let advantage_when_disconnected = session.max_frame_advantage();
     assert_eq!(
         session.diagnostic_player_connected(PlayerHandle::new(1)),
         Some(false)
@@ -28789,7 +28819,7 @@ fn max_frame_advantage_excludes_disconnected_multi_handle_counts_connected_runni
         epoch: 0,
     };
 
-    let advantage_when_connected = session.max_frame_advantage(1);
+    let advantage_when_connected = session.max_frame_advantage();
     assert_eq!(
         session.diagnostic_player_connected(PlayerHandle::new(1)),
         Some(true)

@@ -309,7 +309,8 @@ where
     #[cfg(feature = "hot-join")]
     spectator_frame_status: Vec<ConnectionStatus>,
     next_recommended_sleep: Frame,
-    /// Thousandths of a frame.
+    frames_ahead: i32,
+    /// For [`Self::paced_frame_time`].
     milliframes_ahead: i32,
 
     event_queue: VecDeque<FortressEvent<T>>,
@@ -1147,6 +1148,7 @@ impl<T: Config> P2PSession<T> {
             spectator_reopens,
             #[cfg(feature = "hot-join")]
             spectator_frame_status,
+            frames_ahead: 0,
             milliframes_ahead: 0,
             sync_layer,
             disconnect_frame: Frame::NULL,
@@ -2984,14 +2986,15 @@ impl<T: Config> P2PSession<T> {
     /// as a reason for unlimited catch-up.
     #[must_use]
     pub fn frames_ahead(&self) -> i32 {
-        self.milliframes_ahead / 1000
+        self.frames_ahead
     }
 
     /// Returns how long the next frame should take, so that this session stays level with the
     /// others. Pass the usual time of one frame, and ask again for every frame.
     ///
-    /// It is `frame_time` as long as this session is at most half a frame ahead. Beyond that it is
-    /// 2% longer for every frame ahead, and 5% longer at most. It is never shorter.
+    /// It is `frame_time` as long as this session is at most half a frame ahead of the middle
+    /// between the first and the last player. Beyond that it is 2% longer for every frame ahead,
+    /// and 5% longer at most. It is never shorter.
     ///
     /// This replaces [`FortressEvent::WaitRecommendation`], which waits until the session is 3
     /// frames ahead and then asks for all of them at once. Do not follow both.
@@ -4132,7 +4135,7 @@ impl<T: Config> fmt::Debug for P2PSession<T> {
             .field("disconnect_behavior", &self.disconnect_behavior)
             .field("halt_confirmed_ceiling", &self.halt_confirmed_ceiling)
             .field("current_frame", &self.sync_layer.current_frame())
-            .field("frames_ahead", &self.frames_ahead())
+            .field("frames_ahead", &self.frames_ahead)
             .field("desync_detection", &self.desync_detection)
             .field("is_recording", &self.recording.is_some())
             .field("has_telemetry", &self.telemetry.is_some())

@@ -5172,7 +5172,9 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                         break;
                     }
                     let metrics_before = slot.session.metrics();
-                    // The time that the longer frames add up to. Each opportunity is one second here.
+                    // The time that the longer frames add up to, with one second as the usual frame.
+                    // A game that catches up after a hang refuses fewer frames than this one, which
+                    // drops the lost time.
                     let second = Duration::from_secs(1);
                     if app_model == AppModel::Pace {
                         pace_debt[i] += slot.session.paced_frame_time(second) - second;
