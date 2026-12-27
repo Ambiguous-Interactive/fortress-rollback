@@ -437,24 +437,11 @@ loop {
     accumulator += now - last_update;
     last_update = now;
 
-    // 4. Adjust for frame advantage (optional, helps sync)
-    let mut adjusted_duration = frame_duration;
-    if session.frames_ahead() > 0 {
-        adjusted_duration = Duration::from_secs_f64(1.0 / FPS * 1.1);
-    }
-
-    // 5. Process frames
-    while accumulator >= adjusted_duration {
-        accumulator -= adjusted_duration;
+    // 4. Process frames. While this player runs ahead, each frame takes a little longer.
+    while accumulator >= session.paced_frame_time(frame_duration) {
+        accumulator -= session.paced_frame_time(frame_duration);
 
         if session.current_state() == SessionState::Running {
-            // Treat WaitRecommendation as bounded simulation backpressure.
-            if event_policy.recommended_skips > 0 {
-                event_policy.recommended_skips =
-                    event_policy.recommended_skips.saturating_sub(1);
-                continue;
-            }
-
             // Add input for all local players
             for handle in session.local_player_handles() {
                 let input = get_local_input(handle);
@@ -467,10 +454,10 @@ loop {
         }
     }
 
-    // 6. Render
+    // 5. Render
     render(&game_state);
 
-    // 7. Sleep/wait
+    // 6. Sleep/wait
     std::thread::sleep(Duration::from_millis(1));
 }
 ```
@@ -692,7 +679,6 @@ use fortress_rollback::FortressEvent;
 
 #[derive(Default)]
 struct EventPolicy {
-    recommended_skips: u32,
     match_quarantined: bool,
 }
 
@@ -736,10 +722,8 @@ fn handle_event(event: FortressEvent<GameConfig>, policy: &mut EventPolicy) {
             println!("Connection to {} resumed", addr);
         }
 
-        FortressEvent::WaitRecommendation { skip_frames } => {
-            println!("Recommendation: wait {} frames", skip_frames);
-            // A fresh recommendation replaces any residual bounded simulation backpressure.
-            policy.recommended_skips = skip_frames;
+        FortressEvent::WaitRecommendation { .. } => {
+            // Nothing to do: the game loop paces itself with `paced_frame_time`.
         }
 
         FortressEvent::DesyncDetected {
@@ -2778,21 +2762,21 @@ should slow, while a negative value means the local session is behind. In a mesh
 across connected remote endpoints. It is advisory rather than an authoritative frame difference;
 the underlying remote-frame estimate assumes symmetric one-way delay (`RTT/2`), so asymmetric
 paths can bias either sign. Zero means no nonzero signed aggregate is currently visible at
-integer-frame precision; zero does not prove peer alignment. Prefer bounded slowdown or
-`WaitRecommendation` handling over automatically speeding up for every negative sample.
+integer-frame precision; zero does not prove peer alignment. Do not speed up for a negative sample.
 
-Slow down when ahead to reduce rollbacks:
+`paced_frame_time(frame_time)` does the pacing for you. While this player runs ahead, it returns a
+frame time that is up to 5% longer, so that the others catch up without a visible freeze:
 
 ```rust
-let base_fps = 60.0;
-let frame_time = 1.0 / base_fps;
-
-let adjusted_time = if session.frames_ahead() > 2 {
-    frame_time * 1.1 // Slow down 10%
-} else {
-    frame_time
-};
+while accumulator >= session.paced_frame_time(frame_time) {
+    accumulator -= session.paced_frame_time(frame_time);
+    // Add the local input, and advance one frame.
+}
 ```
+
+`WaitRecommendation` is the coarse alternative. It comes only when this player is 3 or more frames
+ahead, and asks for all of them at once, which freezes the game for 50 ms or more. Do not follow both.
+The [tuning guide](tuning.md#smooth-pacing-measured) compares them.
 
 ---
 

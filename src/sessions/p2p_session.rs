@@ -60,6 +60,7 @@ use std::fmt;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Minimum frames between [`FortressEvent::WaitRecommendation`] events: one second at 60 fps.
 const RECOMMENDATION_INTERVAL: Frame = Frame::new(60);
@@ -308,7 +309,8 @@ where
     #[cfg(feature = "hot-join")]
     spectator_frame_status: Vec<ConnectionStatus>,
     next_recommended_sleep: Frame,
-    frames_ahead: i32,
+    /// Thousandths of a frame.
+    milliframes_ahead: i32,
 
     event_queue: VecDeque<FortressEvent<T>>,
     /// Endpoint events staged for one poll. Kept across polls to reuse its capacity.
@@ -1145,7 +1147,7 @@ impl<T: Config> P2PSession<T> {
             spectator_reopens,
             #[cfg(feature = "hot-join")]
             spectator_frame_status,
-            frames_ahead: 0,
+            milliframes_ahead: 0,
             sync_layer,
             disconnect_frame: Frame::NULL,
             player_reg: players,
@@ -2982,7 +2984,40 @@ impl<T: Config> P2PSession<T> {
     /// as a reason for unlimited catch-up.
     #[must_use]
     pub fn frames_ahead(&self) -> i32 {
-        self.frames_ahead
+        self.milliframes_ahead / 1000
+    }
+
+    /// Returns how long the next frame should take, so that this session stays level with the
+    /// others. Pass the usual time of one frame, and ask again for every frame.
+    ///
+    /// It is `frame_time` as long as this session is at most half a frame ahead. Beyond that it is
+    /// 2% longer for every frame ahead, and 5% longer at most. It is never shorter.
+    ///
+    /// This replaces [`FortressEvent::WaitRecommendation`], which waits until the session is 3
+    /// frames ahead and then asks for all of them at once. Do not follow both.
+    ///
+    /// ```
+    /// # use fortress_rollback::{Config, P2PSession};
+    /// # use std::time::Duration;
+    /// const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 60);
+    ///
+    /// fn advance_due_frames<T: Config>(session: &P2PSession<T>, unspent: &mut Duration) {
+    ///     while *unspent >= session.paced_frame_time(FRAME_TIME) {
+    ///         *unspent -= session.paced_frame_time(FRAME_TIME);
+    ///         // Add the local input, and advance one frame.
+    /// #       break;
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn paced_frame_time(&self, frame_time: Duration) -> Duration {
+        if self.milliframes_ahead <= 500 {
+            return frame_time;
+        }
+        // 2% per frame is 20 parts per million for each thousandth of a frame.
+        let slower_ppm = self.milliframes_ahead.saturating_mul(20).min(50_000);
+        let extra = frame_time.saturating_mul(slower_ppm.unsigned_abs()) / 1_000_000;
+        frame_time.saturating_add(extra)
     }
 
     /// Sets the input delay of this session's local players.
@@ -4097,7 +4132,7 @@ impl<T: Config> fmt::Debug for P2PSession<T> {
             .field("disconnect_behavior", &self.disconnect_behavior)
             .field("halt_confirmed_ceiling", &self.halt_confirmed_ceiling)
             .field("current_frame", &self.sync_layer.current_frame())
-            .field("frames_ahead", &self.frames_ahead)
+            .field("frames_ahead", &self.frames_ahead())
             .field("desync_detection", &self.desync_detection)
             .field("is_recording", &self.recording.is_some())
             .field("has_telemetry", &self.telemetry.is_some())

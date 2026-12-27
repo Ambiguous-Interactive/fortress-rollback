@@ -4347,6 +4347,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let mut frame_opportunities = vec![0_u64; n];
     let mut skew_targets_seen = vec![0_u64; n];
     let mut wait_frames_obeyed = vec![0_u64; n];
+    let mut pace_debt = vec![Duration::ZERO; n];
     let mut freezes = vec![FreezeLog::default(); n];
     let held_words: Vec<Vec<u32>> = options.input_hold.map_or_else(Vec::new, |hold| {
         (0..n)
@@ -5171,7 +5172,16 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                         break;
                     }
                     let metrics_before = slot.session.metrics();
-                    if wait_actuators[i].should_skip(frame_opportunities[i]) {
+                    // The time that the longer frames add up to. Each opportunity is one second here.
+                    let second = Duration::from_secs(1);
+                    if app_model == AppModel::Pace {
+                        pace_debt[i] += slot.session.paced_frame_time(second) - second;
+                    }
+                    let paced = pace_debt[i] >= second;
+                    if paced {
+                        pace_debt[i] -= second;
+                    }
+                    if paced || wait_actuators[i].should_skip(frame_opportunities[i]) {
                         // Obeying a WaitRecommendation: poll/receive this step
                         // (done above) but skip the advance so the ahead peer
                         // lets the others catch up. Count down only on steps that

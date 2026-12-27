@@ -2141,7 +2141,7 @@ fn truncated_connection_status_reports_each_handle_guard() {
     session.local_connect_status.clear();
 
     session.update_player_disconnects();
-    let _ = session.max_frame_advantage();
+    let _ = session.max_frame_advantage(1000);
     assert_eq!(
         session.confirmed_frame(),
         Frame::new(0),
@@ -28663,7 +28663,7 @@ fn max_frame_advantage_multi_handle_endpoint_is_idempotent_not_additive() {
     };
 
     // Act.
-    let advantage = session.max_frame_advantage();
+    let advantage = session.max_frame_advantage(1);
 
     // Assert: the per-handle max() fold is idempotent — X, not 2X.
     assert_eq!(
@@ -28678,6 +28678,43 @@ fn max_frame_advantage_multi_handle_endpoint_is_idempotent_not_additive() {
         seeded * 2,
         "an additive (per-handle accumulating) fold would have produced 2X — it must not"
     );
+}
+
+#[test]
+fn paced_frame_time_grows_with_the_lead_up_to_five_percent() {
+    let mut session = create_multi_handle_remote_session();
+    use std::time::Duration;
+    let frame = Duration::from_millis(16);
+    for (milliframes, micros) in [
+        (i32::MIN, 16_000),
+        (-3000, 16_000),
+        (0, 16_000),
+        (500, 16_000),
+        (501, 16_160),
+        (1000, 16_320),
+        (2499, 16_799),
+        (2500, 16_800),
+        (i32::MAX, 16_800),
+    ] {
+        session.milliframes_ahead = milliframes;
+        let paced = session.paced_frame_time(frame);
+        assert_eq!(paced.as_micros(), micros, "{milliframes}");
+        assert_eq!(session.paced_frame_time(Duration::ZERO), Duration::ZERO);
+    }
+    assert_eq!(session.paced_frame_time(Duration::MAX), Duration::MAX);
+}
+
+/// The pace sees a lead of less than one frame, which `frames_ahead` rounds away.
+#[test]
+fn the_pace_sees_less_than_one_frame() {
+    let mut session = create_multi_handle_remote_session();
+    let addr = test_addr(8080);
+    let endpoint = session.player_reg.remotes.get_mut(&addr).unwrap();
+    endpoint.force_running_for_tests();
+    endpoint.seed_half_a_frame_advantage_for_tests();
+    session.check_wait_recommendation();
+    assert_eq!(session.milliframes_ahead, 500);
+    assert_eq!(session.frames_ahead(), 0);
 }
 
 /// Exclusion gate: a draining multi-handle endpoint whose handles are marked
@@ -28714,7 +28751,7 @@ fn max_frame_advantage_excludes_disconnected_multi_handle_counts_connected_runni
         epoch: 0,
     };
 
-    let advantage_when_disconnected = session.max_frame_advantage();
+    let advantage_when_disconnected = session.max_frame_advantage(1);
     assert_eq!(
         session.diagnostic_player_connected(PlayerHandle::new(1)),
         Some(false)
@@ -28752,7 +28789,7 @@ fn max_frame_advantage_excludes_disconnected_multi_handle_counts_connected_runni
         epoch: 0,
     };
 
-    let advantage_when_connected = session.max_frame_advantage();
+    let advantage_when_connected = session.max_frame_advantage(1);
     assert_eq!(
         session.diagnostic_player_connected(PlayerHandle::new(1)),
         Some(true)

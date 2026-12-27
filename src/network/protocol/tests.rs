@@ -10512,6 +10512,13 @@ impl<T: Config> UdpProtocol<T> {
         self.time_sync_layer.seed_average_for_tests(target);
     }
 
+    /// Makes the average frame advantage half a frame.
+    pub(crate) fn seed_half_a_frame_advantage_for_tests(&mut self) {
+        for frame in 0..1000 {
+            self.time_sync_layer.advance_frame(Frame::new(frame), 0, 1);
+        }
+    }
+
     pub(crate) fn ack_classifications(&self) -> u64 {
         self.ack_classifications
             .load(std::sync::atomic::Ordering::Relaxed)
