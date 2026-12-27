@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798343638371,
+  "lastUpdate": 1798354089222,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "cfdb6dba0b358fc86184f15059b8a6186c1066f7",
-          "message": "chore(crate): trim lifecycle.rs comments to their why (#593) (#1154)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nThe first item-1 slice of #593: \"Remove code comments until what we have\nis only necessary... never describe 'what'\". Comments are 66% of the\ncompressed crate: a gzip of the packaged files is 695,335 bytes on\n`main`, and 238,317 with every comment stripped. This PR trims the\ncomments in one internal module,\n`src/sessions/p2p_session/lifecycle.rs`. That file had 1,513 comment\nlines out of 3,210, and only one of its methods is public.\n\n- **Removed:** comments that restate the next line (`// advance the\nframe`, `// check if all remotes are synchronized now`), history\nnarration (\"Extracted from `p2p_session.rs`…\", \"observed pre-fix\") and\nreview-round labels (\"Round-5 Finding 1\", \"S34 R2 MINOR-B\", \"F11\").\n- **Tightened:** the remaining \"why\" comments keep their invariant and\ntheir issue reference in fewer words.\n- **Moved, not deleted:** nine long design arguments now live in the\nnew, unpackaged design note `docs/specs/confirmed-frame-fold.md`. They\nare the gossip-min bound and its soundness and liveness proofs, the\nrelay-topology gate, settling the floor round, the post-prune hold, the\npending-reactivation clamp, consuming a relay's round floor, pessimistic\nfloors, the cold-start gossip hold and the reactivation shield. The text\nis verbatim: intra-doc links became code spans and rustdoc headings\nbecame `###`. The code keeps a short summary that names each section.\nThe note is in the mkdocs nav and `docs/specs/README.md`.\n- **Kept:** the public `all_sync_health` rustdoc, the `alloc-bound:`\njustification, every `Unreachable by construction:` marker (cited by\n`scripts/simulation/violation_census.py`), and the issue references.\n- **Cross-references:** comments that pointed at the moved rustdoc now\nname the note: one in `hot_join.rs`, two in the public `confirmed_frame`\nrustdoc, which now link to the published page\n(https://ambiguous-interactive.github.io/fortress-rollback/specs/confirmed-frame-fold/)\nbecause the package does not ship the note, and nine in test files.\nSeveral of these already named a \"# Documented residuals\" section that\nno longer existed on `main`. The note is also listed in `llms.txt` and\n`docs/README.md`.\n\n| Measure | `main` 184dc4d3 | This PR |\n| --- | ---: | ---: |\n| `lifecycle.rs` bytes | 171,332 | 95,431 (−44%) |\n| Packaged `.rs` bytes | 2,794,682 | 2,718,773 (−75,909) |\n| Packaged code bytes (comments excluded) | 1,311,908 | 1,311,908 |\n| `.crate` (`cargo package --no-verify`) | 697,361 (681.0 KiB) | 672,630\n(656.9 KiB), −24,731 (−3.5%) |\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\"; comment-only edits are not impact, #821)\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (comment-only; the differential below is the evidence)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none: consumers compile identical code)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Comment-only evidence:**\n\n- The edit script refused any replaced line that was not a comment, any\nreplacement that was not a comment, and any change of comment kind\n(`///`, `//!`, `//`).\n- A lexer drops line, block and doc comments, is aware of strings, raw\nstrings and char literals, and collapses whitespace. It gives identical\ntoken streams for `main` and this branch in all six touched `.rs` files,\nincluding 44,149 characters for `lifecycle.rs`. As a control, changing\n`>= 2` to `>= 3` in the code reports a difference.\n\n**Validation:**\n\n- `cargo fmt --all -- --check`: clean.\n- `cargo clippy --workspace --all-targets -- -D warnings`: clean with no\nfeatures and with `tokio,json,hot-join,sync-send`.\n- `cargo tfull`: 4,158 passed, 78 skipped. With `--features\ntokio,json,hot-join`: 4,159 passed, 78 skipped.\n- `cargo test --doc --features tokio,json,hot-join,sync-send`: 171\npassed.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: clean. The\nno-feature private-items build fails on four links in `codec.rs` and\n`messages.rs` that predate this PR and that it does not touch; filed as\n#1153.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: 33 checks\npass.\n- `python3 -m pytest -q scripts/tests`: 3,675 passed, 2 skipped.\n- `model-impact.py affected --base origin/main`: no mapped impact.\n`public_api_census.py --check`: 2,983 symbols, matches.\n`check-changelog-release-ready.py`: OK.\n- `check-links.py`: 0 errors. `check-doc-claims.py`, `typos`, and\nmarkdownlint 0.50 with the `rumdl.toml` rule set on the changed\nMarkdown: clean.\n- **Fresh-context review:** 2 Major, 10 Minor and 7 Nit findings, all\nfixed. The Majors were an MD032 list spacing error, and the\n`apply_settled_drop_cuts` equivalence argument, which had been dropped\nand is now restored. The reviewer checked all nine moved sections\nagainst `main` with a script and found them verbatim.\n\n## Risks and rollback\n\n- **Risk:** a shortened comment loses a nuance. The long arguments moved\nverbatim, and a fresh-context review checked every rewritten comment\nagainst its code. Report-site line numbers in `lifecycle.rs` shift;\nviolation-site IDs hash the message, not the line.\n- **Size:** 11 files, +1,132/−1,457 (net −325). Most of the added lines\nare the moved design note.\n- **Review round 1:** OpenAI found nothing. CodeRabbit found 1 Minor,\nthe checkout-only path in the public rustdoc, fixed in d8be2a5f.\n- **Rollback:** revert the commits. No behavior, API, wire or proof\nchange.\n\n## Related Issues\n\nRelates to #593 (item 1, first slice). Approval: the operator's session\nprompt (\"correctness, API simplicity, and reducing the crate size\");\nclaim in #593 comment 7896276991.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T23:47:19Z",
-          "tree_id": "c023f35603817420ff3901e2a0893d0b4c8e7829",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cfdb6dba0b358fc86184f15059b8a6186c1066f7"
-        },
-        "date": 1797811316245,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60847,
-            "range": "± 940",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31750,
-            "range": "± 876",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 106",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 87",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3114,
-            "range": "± 198",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2774,
             "range": "± 165",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "144745b77d55f077d596555ec717b3e1ae9b3980",
+          "message": "fix(sessions): play on when one player withholds its inputs from another (#1256) (#1285)\n\n## Description\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1256. One player could keep its inputs from one other player on a\nlink that stayed alive. Then nobody could confirm a frame, no timeout\nfired, and everybody stopped for good. The victim looked guilty.\n\n**Change:** the other players pass the missing inputs on. Nobody is\nblamed or removed for it.\n\n- A player that misses inputs which others report asks them for a copy\n(`InputRequest`, `RelayedInput`).\n- With four or more machines, two of them must send the same copy. So\none liar cannot forge an input.\n- With three machines, only one other can answer, so its copy counts\nafter 250 ms on top of a round trip. That player could forge a copy\nwhile an honest player is late. No rule can avoid both this and the\nstop: the victim sees exactly the same in both cases. The docs show why.\nSigned inputs (#1261) would solve it.\n- A copy can complete a removal that this session agreed to, but never\ncause one.\n\n`docs/specs/protocol-review.md` (\"Withheld inputs\") has the rule, its\nlimits and its cost.\n\n**Measured in the simulation**\n\n| | main | this PR |\n| --- | --- | --- |\n| Inputs, all input packets, all but 1 in 40, or only the reports\nwithheld from one player; 3 to 5 players; 0 to 150 ms; 0 to 5% loss;\n2,304 matches | the probes with 3, 4 and 5 players stop for good at\nframe 108 to 134 | all go on; longest freeze in play 0.67 s |\n| Another player crashes meanwhile | - | only that player is removed |\n| Usual match, 1% loss, equal links | - | not one request |\n| Packed crate | 553,904 bytes | 560,908 bytes (+7,004) |\n\n**What still stops a match:** inputs withheld from everybody or from all\nbut one of four or more machines, two liars together, and often a player\nthat joins within about two seconds after the withholding began. The\ndocs list these, and the last one is #1282.\n\n**Review:** a fresh reviewer tried to break the first version and found\nsix problems, among them a memory exhaustion by one packet and three\nways to stop the match in spite of the relay. All are fixed, or\ndocumented where they are limits. The same reviewer checked the fixes\nand found one more freeze during a join, which the last commit fixes.\n\n**Changed expectations:** one cross-architecture trace digest (packet\ncounts only, the confirmed frames are the same; also checked on i686)\nand two pacing rows of the severe 4-player path.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n`MessageKind` has two new variants. The wire format has two new messages\nin protocol version 6.\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: <spec/proof>` — the mapped test\n`simulation::withheld_input::a_crash_while_inputs_are_withheld_removes_only_the_crashed_player`\nis new and covers the relay next to a removal. No TLA+ model covers the\nrelay itself; an exhaustive unit test covers its voting rule with 2 to 6\nother machines.\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:** `tests/simulation/withheld_input.rs` (10\nsimulations), the rule in `input_relay/tests.rs`, six endpoint tests,\ncodec and golden packets. Eight hand-made mutants (single copy trusted\nwith four machines, reports ignored, a hidden removal ignored, pausing\nfor silence, a removal or a join, a short history, a joining player\ncounted as a helper) each fail a test.\n\n## Related Issues\n\nFixes #1256. Relates to #1261. Follow-ups: #1282, #1283, #1284.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-27T06:33:01Z",
+          "tree_id": "2bba8d8b5ed371446e0e6003603658d37548a6b1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/144745b77d55f077d596555ec717b3e1ae9b3980"
+        },
+        "date": 1798354087511,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39811,
+            "range": "± 255",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26238,
+            "range": "± 220",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2773,
+            "range": "± 170",
             "unit": "ns/iter"
           }
         ]
