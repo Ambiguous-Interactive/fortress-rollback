@@ -18,15 +18,16 @@
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use fortress_rollback::{
     Config, FortressRequest, Frame, Message, NonBlockingSocket, PlayerHandle, PlayerType,
-    SessionBuilder, SyncTestSession,
+    ProtocolConfig, SessionBuilder, SyncTestSession,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Simple test input type for benchmarking
 #[derive(Copy, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
@@ -419,7 +420,18 @@ fn stale_batch_receiver(stale: usize) -> fortress_rollback::P2PSession<BenchConf
         local_addr: addr_b,
         drop_outbound: Arc::new(AtomicBool::new(false)),
     };
+    // The handshake repeats lost messages by time, so the time must pass between two polls.
+    let start = Instant::now();
+    let millis = Arc::new(AtomicU64::new(0));
+    let clock_millis = Arc::clone(&millis);
+    let protocol_config = ProtocolConfig {
+        clock: Some(Arc::new(move || {
+            start + Duration::from_millis(clock_millis.load(Ordering::Relaxed))
+        })),
+        ..ProtocolConfig::default()
+    };
     let mut a = SessionBuilder::<BenchConfig>::new()
+        .with_protocol_config(protocol_config.clone())
         .with_desync_detection_mode(fortress_rollback::DesyncDetection::Off)
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .unwrap()
@@ -428,6 +440,7 @@ fn stale_batch_receiver(stale: usize) -> fortress_rollback::P2PSession<BenchConf
         .start_p2p_session(socket_a)
         .unwrap();
     let mut b = SessionBuilder::<BenchConfig>::new()
+        .with_protocol_config(protocol_config)
         .with_desync_detection_mode(fortress_rollback::DesyncDetection::Off)
         .add_player(PlayerType::Remote(addr_a), PlayerHandle::new(0))
         .unwrap()
@@ -438,6 +451,7 @@ fn stale_batch_receiver(stale: usize) -> fortress_rollback::P2PSession<BenchConf
     for _ in 0..64 {
         a.poll_remote_clients();
         b.poll_remote_clients();
+        millis.fetch_add(10, Ordering::Relaxed);
     }
     assert_eq!(a.current_state(), fortress_rollback::SessionState::Running);
     assert_eq!(b.current_state(), fortress_rollback::SessionState::Running);
