@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -235,11 +236,29 @@ class TestCodexDevcontainerConfiguration:
         assert 'check_tool "bubblewrap" "bwrap --version"' in text
         assert 'check_tool "socat" "socat -V"' in text
 
-    def test_tool_checker_does_not_accept_opencode_v1(self) -> None:
+    @pytest.mark.parametrize(
+        ("version", "status", "accepted"),
+        [("1.9.2", 0, False), ("opencode v2.4.5", 0, True), ("2.4.5", 3, False)],
+    )
+    def test_tool_checker_does_not_accept_opencode_v1(
+        self, tmp_path: Path, version: str, status: int, accepted: bool
+    ) -> None:
         """A stale V1 binary must not count as the installed V2 CLI."""
         text = CHECK_TOOLS_SCRIPT.read_text(encoding="utf-8")
-        assert 'check_tool "opencode (v2)"' in text
-        assert "opencode --version | grep" in text
+        checks = re.findall(r'(?m)^check_tool "opencode \(v2\)" .*$', text)
+        assert len(checks) == 1
+
+        opencode = tmp_path / "opencode"
+        opencode.write_text(f"#!/bin/sh\necho '{version}'\nexit {status}\n", encoding="utf-8")
+        opencode.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail\ncheck_tool() {{ eval "$2"; }}\n{checks[0]}'],
+            env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (result.returncode == 0) is accepted, result.stderr
 
     def test_dependabot_applies_msrv_holds_to_every_cargo_workspace(self) -> None:
         """Path-dependent workspaces must not bypass the root manifest's MSRV holds."""

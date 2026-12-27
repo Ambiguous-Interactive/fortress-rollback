@@ -87,8 +87,9 @@ remove_legacy_opencode_v1() {
 }
 
 verify_opencode_v2() {
-    if run_with_timeout "${NPM_REFRESH_TIMEOUT_SECONDS}" opencode --version 2>/dev/null \
-        | grep -Eq '(^|[[:space:]])v?2[.]'; then
+    local version
+    if version="$(run_with_timeout "${NPM_REFRESH_TIMEOUT_SECONDS}" opencode --version 2>/dev/null)" \
+        && grep -Eq '(^|[[:space:]])v?2[.]' <<<"${version}"; then
         log "OpenCode 2 executable verified."
     else
         warn "OpenCode 2 is not available after refresh; check for a stale V1 executable and rebuild."

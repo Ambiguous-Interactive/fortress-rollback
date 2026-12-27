@@ -26,13 +26,19 @@ const TRUST_ONE_AFTER: Duration = Duration::from_millis(250);
 const SILENT_AFTER: Duration = Duration::from_millis(50);
 /// How long a player keeps asking at once after it last needed a copy.
 const REMEMBER: Duration = Duration::from_secs(10);
-/// Copies that bring nothing new for this long are asked for at [`SLOW_INTERVAL`] only.
-const USELESS_AFTER: Duration = Duration::from_secs(1);
+/// After requests for so long that brought nothing new, a player asks at [`SLOW_INTERVAL`] only. This
+/// counts the shortest time between two requests, which take a third longer at 60 polls per second.
+const USELESS_FOR: Duration = Duration::from_millis(800);
+/// But not while the author has only just fallen silent, whatever happened before. So a liar cannot
+/// make the others slow first and withhold its inputs then.
+const FRESH_SILENCE: Duration = Duration::from_secs(1);
 const SLOW_INTERVAL: Duration = Duration::from_millis(200);
 /// The author answers pings itself, so its round trip may be a lie.
 const LONGEST_ROUND_TRIP: Duration = Duration::from_millis(500);
 /// The input bytes of one answer. The built-in sockets receive at most 4096 bytes.
 const MAX_BYTES: usize = 3072;
+/// So many answers can go out at once, because requests bunch up on the way.
+const ANSWERS_AT_ONCE: u32 = 8;
 
 /// What this session misses from one other machine.
 #[derive(Default)]
@@ -44,8 +50,8 @@ struct Missing {
     inputs_needed_at: Option<Instant>,
     reports_needed_at: Option<Instant>,
     asked_at: Option<Instant>,
-    /// When a copy last brought something new, or since when this session asks.
-    useful_at: Option<Instant>,
+    /// The requests since a copy last brought something new.
+    useless_requests: u32,
     /// The newest answer of each machine, by its first player.
     offers: BTreeMap<PlayerHandle, Input>,
 }
@@ -74,8 +80,34 @@ struct Trust {
     reports: bool,
 }
 
+/// Lets one answer through per interval, and [`ANSWERS_AT_ONCE`] after a pause.
+#[derive(Clone, Copy)]
+struct Limit {
+    /// When all answers so far would have been sent at one per interval.
+    paid_until: Instant,
+}
+
+impl Limit {
+    fn allows(&mut self, now: Instant, interval: Duration) -> bool {
+        let ahead = self.paid_until.saturating_duration_since(now);
+        if ahead > interval.saturating_mul(ANSWERS_AT_ONCE - 1) {
+            return false;
+        }
+        let Some(paid_until) = self.paid_until.max(now).checked_add(interval) else {
+            return false;
+        };
+        self.paid_until = paid_until;
+        true
+    }
+}
+
 #[derive(Default)]
-pub(super) struct InputRelay(BTreeMap<PlayerHandle, Missing>);
+pub(super) struct InputRelay {
+    /// By the first player of the author.
+    missing: BTreeMap<PlayerHandle, Missing>,
+    /// By the first player of the asker, and that of the author.
+    limits: BTreeMap<(PlayerHandle, PlayerHandle), Limit>,
+}
 
 /// The copy that most machines sent, if two agree or one is enough. In a tie the first wins.
 fn chosen<C: Copy + PartialEq>(copies: &[C], one_is_enough: bool) -> Option<C> {
@@ -120,10 +152,27 @@ impl<T: Config> P2PSession<T> {
                 );
             }
         }
+        let now = self.coordinated_drop_now();
         for (peer, request) in asked {
+            let player = PlayerHandle::new(usize::from(request.player));
+            let Some(author) = self.endpoint_of_mut(player) else {
+                continue;
+            };
+            // Twice as often as an honest player asks, because its game may expect more frames per
+            // second. A game may poll far more often than that.
+            let interval = author.floor_request_interval() / 2;
+            let Some(&author) = author.handle_slice().first() else {
+                continue;
+            };
+            let limit = self.input_relay.limits.get(&(peer, author));
+            let mut limit = limit.copied().unwrap_or(Limit { paid_until: now });
+            if !limit.allows(now, interval) {
+                continue;
+            }
             let Some(answer) = self.relayed_input(peer, request) else {
                 continue;
             };
+            self.input_relay.limits.insert((peer, author), limit);
             if let Some(endpoint) = self.endpoint_of_mut(peer) {
                 endpoint.send_relayed_input(answer);
             }
@@ -188,18 +237,18 @@ impl<T: Config> P2PSession<T> {
             || !removal.queued.is_empty()
             || !removal.deferred_prepares.is_empty();
         if removes {
-            self.input_relay.0.clear();
+            self.input_relay.missing.clear();
             return;
         }
         let now = self.coordinated_drop_now();
-        let mut relay = std::mem::take(&mut self.input_relay);
+        let mut all_missing = std::mem::take(&mut self.input_relay.missing);
         for endpoint in self.player_reg.remotes.values_mut() {
             let Some(&from) = endpoint.handles().first() else {
                 continue;
             };
             for RelayedInput { player, input } in endpoint.take_relayed_inputs() {
                 let author = PlayerHandle::new(usize::from(player));
-                if let Some(missing) = relay.0.get_mut(&author) {
+                if let Some(missing) = all_missing.get_mut(&author) {
                     if author != from && missing.asked_at.is_some() {
                         missing.offers.insert(from, input);
                     }
@@ -213,12 +262,12 @@ impl<T: Config> P2PSession<T> {
             .filter_map(|endpoint| endpoint.handle_slice().first().copied())
             .collect();
         for author in authors {
-            let missing = relay.0.entry(author).or_default();
+            let missing = all_missing.entry(author).or_default();
             if self.recover_from(author, missing, now).is_none() {
                 *missing = Missing::default();
             }
         }
-        self.input_relay = relay;
+        self.input_relay.missing = all_missing;
     }
 
     /// `None` if nothing can be missing from this machine, or if its removal is near.
@@ -309,8 +358,11 @@ impl<T: Config> P2PSession<T> {
             input: again.input || (inputs >= ASK_AFTER && is_far(received)),
             reports: again.reports || (reports >= ASK_AFTER && is_far(reported)),
         };
+        let forgotten = |at| now.saturating_duration_since(at) >= REMEMBER;
+        if missing.asked_at.is_some_and(forgotten) {
+            missing.useless_requests = 0;
+        }
         if !needed.input && !needed.reports {
-            missing.useful_at = None;
             return Some(());
         }
         // Two machines must agree, if there are two.
@@ -335,19 +387,26 @@ impl<T: Config> P2PSession<T> {
                 .unwrap_or(Frame::NULL),
         };
         if accepted.input || accepted.reports {
-            missing.useful_at = Some(now);
+            missing.useless_requests = 0;
         }
-        let useful_at = *missing.useful_at.get_or_insert(now);
-        let interval = if now.saturating_duration_since(useful_at) < USELESS_AFTER {
-            self.endpoint_of_mut(author)?.floor_request_interval()
-        } else {
-            SLOW_INTERVAL
+        let fell_silent = |needed: bool, last: Option<Instant>| {
+            needed
+                && silent_for(last, ASK_AFTER)
+                && last.is_some_and(|at| now.saturating_duration_since(at) < FRESH_SILENCE)
         };
+        let fresh =
+            fell_silent(needed.input, last_input) || fell_silent(needed.reports, last_report);
+        let mut interval = self.endpoint_of_mut(author)?.floor_request_interval();
+        let useless_for = interval.saturating_mul(missing.useless_requests);
+        if !fresh && useless_for >= USELESS_FOR {
+            interval = SLOW_INTERVAL;
+        }
         if missing
             .asked_at
             .is_none_or(|at| now.saturating_duration_since(at) >= interval)
         {
             missing.asked_at = Some(now);
+            missing.useless_requests = missing.useless_requests.saturating_add(1);
             #[cfg(feature = "hot-join")]
             let hot_join = &self.hot_join;
             for other in self.player_reg.remotes.values_mut() {

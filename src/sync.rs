@@ -39,6 +39,7 @@
 
 /// When running under loom (`RUSTFLAGS="--cfg loom"`), use loom's types
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 pub(crate) mod inner {
     pub use loom::sync::Arc;
     pub use loom::sync::Mutex;
@@ -120,6 +121,7 @@ pub(crate) use inner::*;
 /// Run a loom model test. Under loom, this explores all possible
 /// thread interleavings. In production, it just runs the closure once.
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 #[allow(dead_code)] // Available for loom tests in tests/ or loom-tests/
 pub fn model<F>(f: F)
 where
@@ -130,6 +132,7 @@ where
 
 /// Run a loom model test with custom configuration.
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 #[allow(dead_code)] // Available for loom tests in tests/ or loom-tests/
 pub fn model_with_config<F>(f: F, max_preemptions: Option<usize>)
 where
@@ -167,6 +170,7 @@ where
 // ============================================================================
 
 #[cfg(all(test, loom))]
+#[cfg_attr(mutants_skip, mutants::skip)]
 mod loom_tests;
 
 #[cfg(all(test, not(loom)))]

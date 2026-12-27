@@ -138,6 +138,7 @@ impl<T> GameStateCell<T> {
     ///
     /// Returns `true` if the save succeeded, `false` if the frame was null.
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     pub fn save(&self, frame: Frame, data: Option<T>, checksum: Option<u128>) -> bool {
         if frame.is_null() {
             report_violation!(
@@ -209,6 +210,7 @@ impl<T> GameStateCell<T> {
     /// and return None if not. For actual access under loom, tests should use load()
     /// which requires Clone.
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     pub fn data(&self) -> Option<GameStateAccessor<'_, T>> {
         // Under loom, we cannot project the guard to a subfield.
         // Return None to indicate this API is not available under loom testing.
@@ -246,6 +248,7 @@ impl<T> GameStateCell<T> {
     }
 
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     /// Returns the frame number for this saved state (loom version).
     pub fn frame(&self) -> Frame {
         self.0.lock().unwrap().frame
@@ -269,7 +272,7 @@ impl<T> GameStateCell<T> {
     // this variant's locking behavior; ordinary tests cover the shared
     // `GameState` shape and the default body.
     #[cfg(loom)]
-    #[cfg_attr(any(), mutants::skip)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     #[must_use]
     pub(crate) fn has_data(&self) -> bool {
         self.0.lock().unwrap().data.is_some()
@@ -304,6 +307,7 @@ impl<T> GameStateCell<T> {
     }
 
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     /// Returns the checksum for this saved state (loom version).
     pub fn checksum(&self) -> Option<u128> {
         self.0.lock().unwrap().checksum
@@ -372,6 +376,7 @@ impl<T: Clone> GameStateCell<T> {
     /// Under loom, we can't use the MappedMutexGuard-based data() method,
     /// so we access the data directly through the mutex.
     #[cfg(loom)]
+    #[cfg_attr(mutants_skip, mutants::skip)]
     pub fn load(&self) -> Option<T> {
         let guard = self.0.lock().unwrap();
         guard.data.clone()
@@ -483,6 +488,7 @@ impl<T> std::fmt::Debug for GameStateCell<T> {
 }
 
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 impl<T> std::fmt::Debug for GameStateCell<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let inner = self.0.lock().unwrap();
@@ -520,6 +526,7 @@ impl<T> Deref for GameStateAccessor<'_, T> {
 }
 
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 impl<T> Deref for GameStateAccessor<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
@@ -597,6 +604,7 @@ impl<T> GameStateAccessor<'_, T> {
 }
 
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 impl<'c, T> GameStateAccessor<'c, T> {
     /// Under loom, this method is not available.
     pub fn as_mut_dangerous(&mut self) -> &mut T {
@@ -614,6 +622,7 @@ impl<T: std::fmt::Debug> std::fmt::Debug for GameStateAccessor<'_, T> {
 }
 
 #[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]
 impl<T: std::fmt::Debug> std::fmt::Debug for GameStateAccessor<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("GameStateAccessor")

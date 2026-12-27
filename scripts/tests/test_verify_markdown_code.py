@@ -88,6 +88,19 @@ DEFINED_PLACEHOLDER_TYPE_BLOCK = textwrap.dedent(
     """
 ).strip()
 
+# About 1 MiB of comments, far more than a pipe holds. A reader that stops at a
+# match on line 1 leaves the writer with a broken pipe (#1254). A few long lines
+# keep the script's line-by-line read fast.
+LONG_FILLER = "\n".join(["// " + "x" * 4000] * 260)
+
+LONG_INCOMPLETE_BLOCK = f"```rust\nuse ggrs::Config;\n{LONG_FILLER}\n```"
+
+LONG_COMPLETE_BLOCK = (
+    "```rust\n"
+    "struct GameConfig; fn main() { let _ = std::mem::size_of::<GameConfig>(); }\n"
+    f"{LONG_FILLER}\n```"
+)
+
 
 def _write_md(path: Path, body: str) -> Path:
     path.write_text(body + "\n", encoding="utf-8")
@@ -135,6 +148,9 @@ def _build_tree(tmp_path: Path) -> dict[str, Path]:
         tree_root / "defined_placeholder_type.md",
         f"# Defined placeholder type\n\n{DEFINED_PLACEHOLDER_TYPE_BLOCK}\n",
     )
+    # These stay out of ``tree_root``, which the other cases share.
+    long_incomplete = _write_md(tmp_path / "long_incomplete.md", LONG_INCOMPLETE_BLOCK)
+    long_complete = _write_md(tmp_path / "long_complete.md", LONG_COMPLETE_BLOCK)
 
     only_good_dir = tmp_path / "only_good"
     only_good_dir.mkdir()
@@ -156,6 +172,8 @@ def _build_tree(tmp_path: Path) -> dict[str, Path]:
         "no_run": no_run,
         "type_alias_excerpt": type_alias_excerpt,
         "defined_placeholder_type": defined_placeholder_type,
+        "long_incomplete": long_incomplete,
+        "long_complete": long_complete,
         "tree_root": tree_root,
         "only_good": only_good,
         "only_good_dir": only_good_dir,
@@ -216,6 +234,18 @@ CASES: tuple[Case, ...] = (
             "--verbose",
             str(paths["defined_placeholder_type"]),
         ],
+        expected_exit=0,
+        expected_substrings=("Rust blocks compiled:       1",),
+    ),
+    Case(
+        name="long_block_with_skip_marker_on_line_one_is_skipped",
+        args_builder=lambda paths: ["--verbose", str(paths["long_incomplete"])],
+        expected_exit=0,
+        expected_substrings=("references old crate name",),
+    ),
+    Case(
+        name="long_block_with_definition_on_line_one_is_compiled",
+        args_builder=lambda paths: ["--verbose", str(paths["long_complete"])],
         expected_exit=0,
         expected_substrings=("Rust blocks compiled:       1",),
     ),

@@ -2328,7 +2328,4 @@ mod tests;
 
 /// Kani proofs for `Frame` and `PlayerHandle`, including SAFE-6 of `docs/specs/formal-spec.md`.
 #[cfg(kani)]
-// cargo-mutants also reads code that a cfg disables. This always-false `cfg_attr` makes it skip the
-// proofs, which only Kani runs.
-#[cfg_attr(any(), mutants::skip)]
 mod kani_proofs;

@@ -5,6 +5,7 @@ use super::census::peer_dropped_key;
 use super::harness::schedule::{AppModel, DropPolicy, Schedule, ScheduleEvent};
 use super::harness::{run, BadHelper, RunOptions, RunReport, Withheld, WithholdOptions};
 use fortress_rollback::{EventKind, MessageKind};
+use std::time::Duration;
 
 const STEPS: u32 = 700;
 const FROM_STEP: u32 = 150;
@@ -239,4 +240,20 @@ fn an_honest_match_asks_for_no_copies() {
         assert_eq!(sent(&report, MessageKind::InputRequest), 0);
         assert_eq!(sent(&report, MessageKind::RelayedInput), 0);
     }
+}
+
+/// With three players, one of them on a slow link, the copies bring nothing. Then few are asked for.
+#[test]
+fn useless_copies_are_soon_asked_for_less_often() {
+    let mut schedule = schedule(3, 20, 0.0, 1);
+    for (from, to, link) in &mut schedule.initial_links {
+        if *from + *to == 1 {
+            link.base_delay = Duration::from_millis(250);
+        }
+    }
+    let report = run(&schedule, &RunOptions::default());
+    report.expect_pass(&schedule);
+    let requests = sent(&report, MessageKind::InputRequest);
+    // It was 392.
+    assert!((1..300).contains(&requests), "{requests} requests");
 }

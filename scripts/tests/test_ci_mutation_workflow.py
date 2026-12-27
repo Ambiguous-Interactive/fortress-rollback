@@ -3,12 +3,18 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
+from types import ModuleType
+
+import pytest
 
 try:
     import tomllib
@@ -18,6 +24,63 @@ except ModuleNotFoundError:  # pragma: no cover - Python <3.11 compatibility
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-mutation.yml"
 MUTANTS_CONFIG = REPO_ROOT / ".cargo" / "mutants.toml"
+
+# The one marker for code that a normal build never compiles. No build sets
+# `mutants_skip`. cargo-mutants reads the marker as text, but it stops at a
+# predicate with parentheses, so `cfg_attr(any(), …)` has no effect (#1281).
+SKIP_MARKER = "#[cfg_attr(mutants_skip, mutants::skip)]"
+
+
+def _load_rust_scanner() -> ModuleType:
+    path = REPO_ROOT / "scripts" / "simulation" / "violation_sites.py"
+    spec = importlib.util.spec_from_file_location("violation_sites_for_mutants", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+rust_scanner = _load_rust_scanner()
+
+_ITEM = re.compile(
+    r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|default)\s+)*"
+    r"(?P<kind>fn|impl|trait|mod)\b\s*(?P<name>\w*)\s*(?P<end>;?)"
+)
+
+
+def _excluded_files() -> set[Path]:
+    globs = tomllib.loads(MUTANTS_CONFIG.read_text(encoding="utf-8"))["exclude_globs"]
+    return {path for glob in globs for path in REPO_ROOT.glob(glob)}
+
+
+def unskipped_items(text: str) -> list[tuple[int, str, str]]:
+    """Return ``(line, item, module file)`` for loom-only and Kani-only items without the marker.
+
+    ``module file`` is the name in ``mod name;``, or empty for an item with a body.
+    """
+    text = rust_scanner.strip_comments(text)
+    literals = rust_scanner._literal_spans(text)
+    found: list[tuple[int, str, str]] = []
+    for start in (match.start() for match in re.finditer(r"#\[", text)):
+        if rust_scanner._inside(start, literals):
+            continue
+        attribute, end = rust_scanner._parse_balanced(text, start + 1, "[", "]")
+        predicate = rust_scanner._cfg_predicate(attribute)
+        if predicate is None or not any(
+            rust_scanner._requires_atom(predicate, atom) for atom in ("loom", "kani")
+        ):
+            continue
+        first = end
+        while (following := re.compile(r"\s*#(?=\[)").match(text, end)) is not None:
+            end = rust_scanner._parse_balanced(text, following.end(), "[", "]")[1]
+        item = _ITEM.match(text, end)
+        if item is None or SKIP_MARKER in text[first:end]:
+            continue
+        line = text.count("\n", 0, start) + 1
+        label = f"{item['kind']} {item['name']}".strip()
+        found.append((line, label, item["name"] if item["end"] else ""))
+    return found
 
 
 def workflow_text() -> str:
@@ -344,7 +407,7 @@ def test_kani_only_corpus_is_owned_by_formal_verification() -> None:
     declaration = re.compile(
         r"#\[cfg\(kani\)\]\s*"
         r"(?:(?://[^\n]*\n)\s*)*"
-        r"(?P<marker>#\[cfg_attr\(any\(\), mutants::skip\)\]\s*)?"
+        rf"(?P<marker>{re.escape(SKIP_MARKER)}\s*)?"
         r"mod kani(?:_[a-z_]+)?_proofs\s*\{"
     )
     for source in (REPO_ROOT / "src").rglob("*.rs"):
@@ -352,3 +415,99 @@ def test_kani_only_corpus_is_owned_by_formal_verification() -> None:
             if match.group("marker") is None:
                 missing_markers.append(str(source.relative_to(REPO_ROOT)))
     assert not missing_markers, f"Kani proof modules lack cargo-mutants markers: {missing_markers}"
+
+
+def test_loom_and_kani_only_code_makes_no_mutants() -> None:
+    excluded = _excluded_files()
+    problems: list[str] = []
+    for source in sorted((REPO_ROOT / "src").rglob("*.rs")):
+        if source in excluded:
+            continue
+        directory = source.parent if source.stem in {"lib", "mod"} else source.with_suffix("")
+        for line, item, module in unskipped_items(source.read_text(encoding="utf-8")):
+            files = {directory / f"{module}.rs", directory / module / "mod.rs"}
+            if module and files & excluded:
+                continue
+            problems.append(f"{source.relative_to(REPO_ROOT)}:{line}: {item}")
+    assert not problems, (
+        f"Add {SKIP_MARKER}, or exclude the file in .cargo/mutants.toml:\n" + "\n".join(problems)
+    )
+
+
+def test_every_skip_marker_is_the_one_that_works() -> None:
+    wrong: list[str] = []
+    count = 0
+    for source in sorted((REPO_ROOT / "src").rglob("*.rs")):
+        text = rust_scanner.strip_comments(source.read_text(encoding="utf-8"))
+        for number, line in enumerate(text.splitlines(), start=1):
+            if "mutants::skip" not in line:
+                continue
+            count += 1
+            if line.strip() != SKIP_MARKER:
+                wrong.append(f"{source.relative_to(REPO_ROOT)}:{number}: {line.strip()}")
+        # Without its marker, each item must be one that only loom or Kani compiles.
+        items = len(unskipped_items(text))
+        for marker in re.finditer(re.escape(SKIP_MARKER), text):
+            if len(unskipped_items(text[: marker.start()] + text[marker.end() :])) == items:
+                number = text.count("\n", 0, marker.start()) + 1
+                wrong.append(f"{source.relative_to(REPO_ROOT)}:{number}: on code of every build")
+    assert count > 0
+    assert not wrong, f"cargo-mutants ignores these; use {SKIP_MARKER}:\n" + "\n".join(wrong)
+
+    manifest = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    assert "cfg(mutants_skip)" in manifest["lints"]["rust"]["unexpected_cfgs"]["check-cfg"]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("#[cfg(loom)]\npub fn a() {}\n", [(1, "fn a", "")]),
+        ("#[cfg(loom)]\n/// Doc.\n#[must_use]\npub(crate) const fn a() {}\n", [(1, "fn a", "")]),
+        ("#[cfg(all(not(test), kani))]\nimpl A {}\n", [(1, "impl A", "")]),
+        ("#[cfg(kani)]\nmod proofs;\n", [(1, "mod proofs", "proofs")]),
+        ("#[cfg(kani)]\n#[cfg_attr(any(), mutants::skip)]\nmod a {}\n", [(1, "mod a", "")]),
+        (f"#[cfg(kani)]\n#[must_use]\n{SKIP_MARKER}\nfn a() {{}}\n", []),
+        ("#[cfg(not(loom))]\nfn a() {}\n", []),
+        ("#[cfg(any(kani, feature = \"x\"))]\nfn a() {}\n", []),
+        ("#[cfg(loom)]\nuse a::b;\n#[cfg(loom)]\nlet x = 1;\n", []),
+        ("// #[cfg(loom)]\nfn a() {}\n", []),
+    ],
+)
+def test_unskipped_item_scanner(source: str, expected: list[tuple[int, str, str]]) -> None:
+    assert unskipped_items(source) == expected
+
+
+@pytest.mark.skipif(shutil.which("cargo-mutants") is None, reason="cargo-mutants is not installed")
+def test_cargo_mutants_obeys_the_marker(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "marker"\nversion = "0.0.0"\nedition = "2021"\n', encoding="utf-8"
+    )
+    (tmp_path / "src" / "lib.rs").write_text(
+        textwrap.dedent(
+            f"""
+            pub struct S;
+            pub fn listed() -> bool {{ true }}
+            {SKIP_MARKER}
+            pub fn skipped_function() -> bool {{ true }}
+            impl S {{
+                {SKIP_MARKER}
+                pub fn skipped_method(&self) -> bool {{ true }}
+            }}
+            {SKIP_MARKER}
+            impl Drop for S {{ fn drop(&mut self) {{ listed(); }} }}
+            {SKIP_MARKER}
+            pub mod skipped_module {{ pub fn inner() -> bool {{ true }} }}
+            """
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["cargo", "mutants", "--list", "--json"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    functions = {mutant["function"]["function_name"] for mutant in json.loads(result.stdout)}
+    assert functions == {"listed"}

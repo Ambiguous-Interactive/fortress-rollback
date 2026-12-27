@@ -37,7 +37,8 @@ include = [
 maintenance = { status = "actively-developed" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
+# No build sets `mutants_skip`: `#[cfg_attr(mutants_skip, mutants::skip)]` is a note for cargo-mutants.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(mutants_skip)'] }
 # Older toolchains do not know lints that were renamed later (`unchecked_time_subtraction`, 1.92).
 unknown_lints = "allow"
 renamed_and_removed_lints = "allow"

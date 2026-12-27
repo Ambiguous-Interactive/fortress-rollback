@@ -92,13 +92,18 @@ cargo mutants -j2
 ## Source Code Annotations
 
 ```rust
-#[mutants::skip]  // Skip from mutation testing
-fn known_timeout_function() -> bool { loop_until_condition() }
+#[cfg(loom)]
+#[cfg_attr(mutants_skip, mutants::skip)]  // Loom-only copy: a normal build never compiles it
+fn yield_now() { loom::thread::yield_now() }
 ```
 
-Prefer bounding the loop over `#[mutants::skip]`. Use the annotation only for
-code the ordinary Nextest suite cannot observe (for example `cfg(kani)` proof
-bodies), and state that reason next to the marker.
+cargo-mutants lists code that a `cfg` disables, and its mutants are always
+"missed". Mark such code with exactly this line, or put it in a file that
+`exclude_globs` names (`kani_*.rs`). No build sets `mutants_skip`, so the marker
+needs no dependency. cargo-mutants ignores `cfg_attr(any(), mutants::skip)`: it
+stops reading at a predicate with parentheses. `test_ci_mutation_workflow.py`
+checks both rules. Never mark code that a normal build compiles; bound a slow
+loop instead.
 
 ## Analyzing Results
 
@@ -180,7 +185,7 @@ steps:
 
 | Problem | Solution |
 |---------|----------|
-| Too many timeouts | Bound the loops a mutant can stall (bounded retries, iterator-driven scans) or add a test that observes the degenerate value; use `#[mutants::skip]` only for code the suite cannot observe |
+| Too many timeouts | Bound the loops a mutant can stall (bounded retries, iterator-driven scans) or add a test that observes the degenerate value; use the skip marker only for code a normal build never compiles |
 | All tests pass but shouldn't | Strengthen assertions to check exact values |
 | Takes too long | Target specific files, filter functions, shard |
 | Out of memory | Reduce parallelism (`-j1`), use `--in-place` |

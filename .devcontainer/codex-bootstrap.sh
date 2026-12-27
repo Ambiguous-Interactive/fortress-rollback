@@ -64,7 +64,7 @@ if LOGIN_OUTPUT="$(codex login status 2>&1)"; then
     exit 0
 fi
 
-if ! printf '%s' "${LOGIN_OUTPUT}" | grep -qi "not logged in"; then
+if ! grep -qi "not logged in" <<<"${LOGIN_OUTPUT}"; then
     FIRST_LOGIN_LINE="${LOGIN_OUTPUT%%$'\n'*}"
     echo "[codex-bootstrap] Authentication check returned an unexpected result: ${FIRST_LOGIN_LINE}" >&2
 fi

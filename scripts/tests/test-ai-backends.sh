@@ -535,8 +535,7 @@ if PATH="${preflight_bin}:${PATH}" \
     bash "${mcp_env_check}" "${preflight_workspace}" >"${test_root}/preflight-move.log" 2>&1; then
     fail "MCP credential preflight ignored an atomic replacement failure"
 fi
-if find "${preflight_workspace}/.devcontainer" -maxdepth 1 -name '.mcp.env.*' -print -quit \
-    | grep -q .; then
+if [ -n "$(find "${preflight_workspace}/.devcontainer" -maxdepth 1 -name '.mcp.env.*' -print -quit)" ]; then
     fail "MCP credential preflight left a secret-bearing temporary file"
 fi
 [ ! -e "${preflight_workspace}/.devcontainer/.mcp.env" ] \
@@ -569,8 +568,7 @@ if PATH="${preflight_bin}:${PATH}" \
 fi
 [ ! -e "${preflight_workspace}/.devcontainer/.mcp.env" ] \
     || fail "terminated preflight left generated MCP credentials available"
-if find "${preflight_workspace}/.devcontainer" -maxdepth 1 -name '.mcp.env.*' -print -quit \
-    | grep -q .; then
+if [ -n "$(find "${preflight_workspace}/.devcontainer" -maxdepth 1 -name '.mcp.env.*' -print -quit)" ]; then
     fail "terminated preflight left a secret-bearing temporary file"
 fi
 

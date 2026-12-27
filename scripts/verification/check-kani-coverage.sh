@@ -210,7 +210,7 @@ main() {
         echo "Proofs in source code:"
         echo "$SOURCE_PROOFS" | while read -r proof; do
             if [[ -n "$proof" ]]; then
-                if echo "$TIERED_PROOFS" | grep -q "^$proof$"; then
+                if grep -q "^$proof$" <<<"$TIERED_PROOFS"; then
                     echo -e "  ${GREEN}✓${NC} $proof"
                 else
                     echo -e "  ${RED}✗${NC} $proof (NOT in tier lists)"
@@ -221,7 +221,7 @@ main() {
         echo "Proofs in tier lists:"
         echo "$TIERED_PROOFS" | while read -r proof; do
             if [[ -n "$proof" ]]; then
-                if echo "$SOURCE_PROOFS" | grep -q "^$proof$"; then
+                if grep -q "^$proof$" <<<"$SOURCE_PROOFS"; then
                     echo -e "  ${GREEN}✓${NC} $proof"
                 else
                     echo -e "  ${RED}✗${NC} $proof (NOT in source code)"
@@ -291,9 +291,12 @@ check_unwind_attributes() {
                 end_line=$total_lines
             fi
 
-            fn_name=$(sed -n "${line_num},${end_line}p" "$rs_file" \
-                | grep -m1 'fn ' \
-                | sed 's/.*fn \([a-zA-Z_][a-zA-Z0-9_]*\).*/\1/' || true)
+            fn_name=$(sed -n "${line_num},${end_line}{
+                /fn /{
+                    s/.*fn \\([a-zA-Z_][a-zA-Z0-9_]*\\).*/\\1/p
+                    q
+                }
+            }" "$rs_file")
 
             if [[ -z "$fn_name" ]]; then
                 continue
@@ -308,8 +311,7 @@ check_unwind_attributes() {
             fi
 
             local has_unwind=false
-            if sed -n "${start_line},${end_line}p" "$rs_file" \
-                | grep -q '#\[kani::unwind([0-9]' 2>/dev/null; then
+            if grep -q '#\[kani::unwind([0-9]' <<<"$(sed -n "${start_line},${end_line}p" "$rs_file")"; then
                 has_unwind=true
             fi
 
@@ -324,8 +326,7 @@ check_unwind_attributes() {
             fi
 
             local has_allowlist=false
-            if sed -n "${allow_start},${line_num}p" "$rs_file" \
-                | grep -q '//.*kani::no-unwind-needed' 2>/dev/null; then
+            if grep -q '//.*kani::no-unwind-needed' <<<"$(sed -n "${allow_start},${line_num}p" "$rs_file")"; then
                 has_allowlist=true
             fi
 

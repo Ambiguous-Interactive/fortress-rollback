@@ -113,9 +113,6 @@ impl<T> GameStateCell<T> {
     }
 
     /// Returns whether the cell currently holds game-state data (Kani version).
-    //
-    // Kani owns this cfg-disabled variant; the default body is mutation-tested.
-    #[cfg_attr(any(), mutants::skip)]
     #[must_use]
     pub(crate) fn has_data(&self) -> bool {
         self.0.borrow().data.is_some()

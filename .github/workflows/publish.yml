@@ -77,7 +77,7 @@ jobs:
           CANDIDATE_SOURCE: ${{ steps.checkpoint.outputs.candidate_sha }}
         run: |
           set -euo pipefail
-          if ! printf '%s\n' "${EXPECTED_SOURCE}" | grep -Eq '^[0-9a-f]{40}$'; then
+          if ! grep -Eq '^[0-9a-f]{40}$' <<<"${EXPECTED_SOURCE}"; then
             echo "::error::expected_source_revision must be a full lowercase commit SHA."
             exit 1
           fi

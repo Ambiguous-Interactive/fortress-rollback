@@ -368,7 +368,6 @@ impl TerminalEpochTable {
 }
 
 #[cfg(kani)]
-#[cfg_attr(any(), mutants::skip)]
 mod kani_proofs;
 
 #[cfg(test)]

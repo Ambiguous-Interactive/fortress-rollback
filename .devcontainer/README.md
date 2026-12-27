@@ -469,11 +469,11 @@ npm install --global \
   @anthropic-ai/claude-code@latest
 
 # actionlint (GitHub Actions linter)
-# Download the script first, then run with bash (avoids shell issues)
-curl --proto '=https' --tlsv1.2 -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash -o /tmp/download-actionlint.bash
-bash /tmp/download-actionlint.bash latest /tmp
-sudo mv /tmp/actionlint /usr/local/bin/
-rm /tmp/download-actionlint.bash
+# Use the version and SHA-256 from the Dockerfile (this is the amd64 archive)
+curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o /tmp/actionlint.tar.gz &&
+echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz" | sha256sum -c - &&
+sudo tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint
+rm /tmp/actionlint.tar.gz
 
 # Z3
 pip3 install 'z3-solver==5.1.0.0'
