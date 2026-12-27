@@ -2993,8 +2993,8 @@ impl<T: Config> P2PSession<T> {
     /// others. Pass the usual time of one frame, and ask again for every frame.
     ///
     /// It is `frame_time` as long as this session is at most half a frame ahead of the middle
-    /// between the first and the last player. Beyond that it is 2% longer for every frame ahead,
-    /// and 5% longer at most. It is never shorter.
+    /// between the first and the last of the other players. Beyond that it is 2% longer for every
+    /// frame ahead, and 5% longer at most. It is never shorter.
     ///
     /// This replaces [`FortressEvent::WaitRecommendation`], which waits until the session is 3
     /// frames ahead and then asks for all of them at once. Do not follow both.

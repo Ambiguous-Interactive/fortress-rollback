@@ -434,8 +434,11 @@ compares them: one minute, 6 seeds, 60 ms RTT, 1% loss, 10 ms of jitter, and hel
 - **After a hang:** the table drops the time that a hang cost. The loop in the
   [user guide](user-guide.md#the-game-loop) catches up instead, so its players stall less than here.
 - **Three or more players:** unequal delays can make each player look ahead of some other one. So the
-  pace follows the middle between the first and the last player. With the largest lead, as in
+  pace follows the middle between the first and the last of the others. With the largest lead, as in
   `frames_ahead`, three equal players waited 63 times per minute for each other.
+- **Many players and one that is far too slow:** the others see only half of their lead over it. With 8
+  players and one that is 5% slower, the others stalled 27 times per minute, against 1 with the event.
+  With 3% there were no stalls.
 - **A lying player** can slow another one down by 5% at most through the pace, or make it run unpaced.
 
 `cargo test --release --test simulation pacing_table -- --ignored --nocapture` prints the table.

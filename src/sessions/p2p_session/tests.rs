@@ -28745,6 +28745,13 @@ fn the_pace_follows_the_middle_between_the_first_and_the_last_player() {
     assert_eq!(lead([-4, 1], None), (-1500, 1));
     assert_eq!(lead([2, -9], Some(1)), (2000, 2));
     assert_eq!(lead([-9, 2], Some(0)), (2000, 2));
+
+    // No thousandth gets lost when both leads are odd.
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.seed_just_over_half_a_frame_advantage_for_tests();
+    }
+    session.check_wait_recommendation();
+    assert_eq!(session.milliframes_ahead, 533);
 }
 
 /// Exclusion gate: a draining multi-handle endpoint whose handles are marked

@@ -2100,7 +2100,7 @@ impl<T: Config> P2PSession<T> {
         interval
     }
 
-    /// How far this session is ahead of the middle between the first and the last player, in
+    /// How far this session is ahead of the middle between the first and the last of the others, in
     /// thousandths of a frame.
     ///
     /// Not the largest lead: with three or more players, unequal delays can make each player look
@@ -2122,8 +2122,8 @@ impl<T: Config> P2PSession<T> {
         if least > most {
             return 0;
         }
-        // Halves first, so the sum cannot overflow. That loses a thousandth of a frame at most.
-        least / 2 + most / 2
+        // The middle of two `i32` is an `i32`.
+        ((i64::from(least) + i64::from(most)) / 2) as i32
     }
 
     pub(super) fn check_wait_recommendation(&mut self) {

@@ -10519,6 +10519,12 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
+    /// Makes the average frame advantage 533 thousandths of a frame: 32 of 60 half frames.
+    pub(crate) fn seed_just_over_half_a_frame_advantage_for_tests(&mut self) {
+        self.seed_half_a_frame_advantage_for_tests();
+        self.time_sync_layer.advance_frame(Frame::new(1000), 0, 3);
+    }
+
     pub(crate) fn ack_classifications(&self) -> u64 {
         self.ack_classifications
             .load(std::sync::atomic::Ordering::Relaxed)
