@@ -587,6 +587,7 @@ fn trouble_run(row: FeelRow, seed: u64, trouble: Trouble) {
     let mut options = row.options();
     options.disconnect_timeout = Some(web_time::Duration::from_secs(1));
     options.probe_confirmed_at = Some(schedule.config.steps - 80);
+    options.ignored_history = Some(last);
     let report = run_with_input::<StubInput>(&schedule, &options);
     let context = format!("{row:?}, seed {seed}, {trouble:?}");
     assert_eq!(report.probe_confirmed.len(), row.n_players, "{context}");
@@ -602,19 +603,11 @@ fn trouble_run(row: FeelRow, seed: u64, trouble: Trouble) {
             "{context}: removed {order:?}"
         );
     }
-    // The last player may halt, and it may have confirmed last inputs of its own that nobody else
-    // received. Nothing else may go wrong.
+    // The last player may halt. Nothing else may go wrong.
     for failure in &report.verdict.failures {
-        let allowed = match failure {
-            OracleFailure::EndProgress { peer, .. } => *peer == last,
-            OracleFailure::ConfirmedInputDivergence {
-                peer, first_author, ..
-            }
-            | OracleFailure::StateDivergence {
-                peer, first_author, ..
-            } => *peer == last || *first_author == last,
-            _ => false,
-        };
-        assert!(allowed, "{context}: {failure:?}");
+        assert!(
+            matches!(failure, OracleFailure::EndProgress { peer, .. } if *peer == last),
+            "{context}: {failure:?}"
+        );
     }
 }
