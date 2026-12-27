@@ -679,15 +679,20 @@ impl<T: Config> P2PSession<T> {
         let Some(pending) = &self.hot_join.pending_reactivation else {
             return false;
         };
-        let open = pending.reopened
-            || self.npeer_activation_frame_is_sane(
-                pending.frame,
-                pending.pre_freeze_status.last_frame,
-            );
+        let open = !self.is_over_unheard(pending);
         if !open {
             self.hot_join.pending_reactivation = None;
         }
         open
+    }
+
+    /// Whether an attempt ended without this session hearing of it. An open one holds the confirmed
+    /// frame below its activation frame until this session acks.
+    #[cfg(feature = "hot-join")]
+    fn is_over_unheard(&self, pending: &PendingReactivation<T>) -> bool {
+        !pending.reopened
+            && !self
+                .npeer_activation_frame_is_sane(pending.frame, pending.pre_freeze_status.last_frame)
     }
 
     /// Whether an open serve here goes before one of the host at `sender`: that of the lower slot
@@ -1632,10 +1637,15 @@ impl<T: Config> P2PSession<T> {
     /// Records that the attempt `(handle, frame)` closed on this survivor, arming the
     /// stale-directive guard; see [`HotJoinState::npeer_closed_attempt_frames`].
     #[cfg(feature = "hot-join")]
-    pub(super) fn record_closed_npeer_attempt(&mut self, handle: PlayerHandle, frame: Frame) {
+    pub(super) fn record_closed_npeer_attempt(
+        &mut self,
+        handle: PlayerHandle,
+        coordinator: T::Address,
+        frame: Frame,
+    ) {
         self.hot_join
             .npeer_closed_attempt_frames
-            .entry(handle)
+            .entry((handle, coordinator))
             .and_modify(|closed| *closed = std::cmp::max(*closed, frame))
             .or_insert(frame);
     }
@@ -1753,7 +1763,11 @@ impl<T: Config> P2PSession<T> {
         let Some(pending) = self.hot_join.pending_reactivation.take() else {
             return;
         };
-        self.record_closed_npeer_attempt(pending.handle, pending.frame);
+        self.record_closed_npeer_attempt(
+            pending.handle,
+            pending.coordinator_addr.clone(),
+            pending.frame,
+        );
         if committed {
             self.record_committed_reactivation(pending.handle, pending.frame);
             self.coordinated_drop
@@ -1940,7 +1954,7 @@ impl<T: Config> P2PSession<T> {
             // One coordinator's activation frames strictly increase (R3), so a newer frame from it
             // is a genuine retry and anything else a stale duplicate, even once it died. A
             // pre-reopen attempt yields to a retry, or to another sender once its coordinator is
-            // gone. A reopened attempt yields only to a retry, which proves that the outcome was
+            // gone or the attempt is over. A reopened attempt yields only to a retry, which proves that the outcome was
             // missed.
             let coordinator_alive = self
                 .player_reg
@@ -1979,7 +1993,9 @@ impl<T: Config> P2PSession<T> {
                 self.close_unheard_reopened_attempt(committed);
                 // Fall through: after an implied commit the slot is live, so the frozen gate below
                 // rejects the new directive until the genuine re-drop lands.
-            } else if newer_same_coordinator || (!coordinator_alive && !same_coordinator) {
+            } else if newer_same_coordinator
+                || (!same_coordinator && (!coordinator_alive || self.is_over_unheard(pending)))
+            {
                 report_violation!(
                     ViolationSeverity::Warning,
                     ViolationKind::NetworkProtocol,
@@ -2030,7 +2046,11 @@ impl<T: Config> P2PSession<T> {
         }
 
         // A delayed duplicate of a concluded attempt, whose outcome would never come again.
-        if let Some(&closed) = self.hot_join.npeer_closed_attempt_frames.get(&handle) {
+        if let Some(&closed) = self
+            .hot_join
+            .npeer_closed_attempt_frames
+            .get(&(handle, sender.clone()))
+        {
             if frame <= closed {
                 report_violation!(
                     ViolationSeverity::Warning,
@@ -2486,7 +2506,7 @@ impl<T: Config> P2PSession<T> {
             FloorArming::CommitEvidence,
         );
         self.hot_join.pending_reactivation = None;
-        self.record_closed_npeer_attempt(handle, frame);
+        self.record_closed_npeer_attempt(handle, sender.clone(), frame);
     }
 
     /// Applies a `JoinAborted{h, F}`: a matching one cancels the pending attempt and restores the
@@ -2552,7 +2572,7 @@ impl<T: Config> P2PSession<T> {
                     // Never acked, so it aborted. The abort names another slot or frame, so its own
                     // record does not cover this one.
                     self.hot_join.pending_reactivation = None;
-                    self.record_closed_npeer_attempt(pending_handle, pending_frame);
+                    self.record_closed_npeer_attempt(pending_handle, sender.clone(), pending_frame);
                 }
                 return;
             }
@@ -2577,7 +2597,7 @@ impl<T: Config> P2PSession<T> {
         let reopened = pending.reopened;
         let joiner_addr = pending.joiner_addr.clone();
         self.hot_join.pending_reactivation = None;
-        self.record_closed_npeer_attempt(handle, frame);
+        self.record_closed_npeer_attempt(handle, sender.clone(), frame);
 
         if !reopened {
             // Keep the rearm and the reservation, ready for the joiner's retry.

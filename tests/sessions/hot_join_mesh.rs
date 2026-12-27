@@ -316,8 +316,12 @@ fn a_host_that_raises_its_input_delay_while_it_serves_keeps_the_joiner() {
         mesh.run(200);
         if mesh.joined(0) == [2] {
             joined += 1;
-            mesh.check(&context);
+        } else {
+            // A host with an input delay serves no join.
+            mesh.machines.remove(&2);
+            mesh.run(700);
         }
+        mesh.check(&context);
     }
     assert!(joined > 0);
 }
@@ -342,27 +346,31 @@ fn joins_at_several_hosts_complete_over_bad_links() {
         for (slot, host) in [(3, 2), (4, 0), (5, 1)] {
             assert_eq!(mesh.joined(host), [slot], "{context}");
         }
-        mesh.net.set_default_policy(LinkPolicy::clean());
+        for (at, &from) in mesh.addrs.iter().enumerate() {
+            for &to in mesh.addrs.iter().skip(at + 1) {
+                mesh.net.set_link_symmetric(from, to, LinkPolicy::clean());
+            }
+        }
         mesh.run(60);
         mesh.check(&context);
     }
 }
 
-/// A join at host 0 ends before machine 1 opens the slot, and machine 1 does not hear of it: the
-/// host died, or the link was down. Machine 1 can still serve a join for another slot.
+/// A join at host 0 ends before the machine `deaf` opens the slot, and `deaf` does not hear of it:
+/// the host died, or the link was down. Machine 1 can still serve a join for another slot.
 #[test]
 fn a_join_whose_end_was_lost_does_not_block_the_next_host() {
-    for host_dies in [true, false] {
+    for (deaf, host_dies) in [(1, true), (1, false), (2, true), (2, false)] {
         let mut mesh = Mesh::with_serve_timeout(5, &[3, 4], 20);
         mesh.run(60);
-        mesh.net.set_blocked(mesh.addrs[3], mesh.addrs[1], true);
+        mesh.net.set_blocked(mesh.addrs[3], mesh.addrs[deaf], true);
         mesh.join(3, 0);
         while mesh.machines[&0].serves == 0 {
             mesh.run(1);
         }
         mesh.run(3);
         assert_eq!(mesh.joined(0), [0; 0]);
-        mesh.net.partition(&[mesh.addrs[0]], &[mesh.addrs[1]]);
+        mesh.net.partition(&[mesh.addrs[0]], &[mesh.addrs[deaf]]);
         mesh.machines.remove(&3);
         if host_dies {
             mesh.machines.remove(&0);
@@ -374,8 +382,48 @@ fn a_join_whose_end_was_lost_does_not_block_the_next_host() {
         mesh.run(60);
         mesh.join(4, 1);
         mesh.run(100);
-        let context = format!("host dies: {host_dies}");
+        let context = format!("{deaf} is deaf, host dies: {host_dies}");
         assert_eq!(mesh.joined(1), [4], "{context}: {:?}", mesh.violations());
         mesh.check(&context);
+    }
+}
+
+/// A joiner gives up at one host and joins at another that is some frames behind. The survivors
+/// must not take the second host's lower activation frame for an old one.
+#[test]
+fn a_joiner_can_change_to_a_host_that_is_behind() {
+    for wait in 1..6 {
+        let mut mesh = Mesh::new(4, &[3]);
+        mesh.run(60);
+        mesh.join(3, 1);
+        let step = |mesh: &mut Mesh| {
+            for (slot, machine) in &mut mesh.machines {
+                if *slot == 0 {
+                    machine.session.poll_remote_clients();
+                } else {
+                    machine.step();
+                }
+            }
+            mesh.clock.advance(Duration::from_millis(16));
+        };
+        while mesh.machines[&1].serves == 0 {
+            step(&mut mesh);
+        }
+        for _ in 0..wait {
+            step(&mut mesh);
+        }
+        if mesh.joined(1) == [3] {
+            assert!(wait > 1);
+            break;
+        }
+        let joiner = &mut mesh.machines.get_mut(&3).unwrap().session;
+        for slot in 0..3 {
+            joiner.halt_and_disconnect(PlayerHandle::new(slot)).ok();
+        }
+        joiner.poll_remote_clients();
+        mesh.join(3, 0);
+        mesh.run(100);
+        assert_eq!(mesh.joined(0), [3], "after {wait} rounds");
+        mesh.check(&format!("after {wait} rounds"));
     }
 }

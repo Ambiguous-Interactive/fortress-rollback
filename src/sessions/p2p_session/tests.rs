@@ -2456,7 +2456,7 @@ fn a_coordinators_higher_abort_drops_its_pre_reopen_pending_attempt() {
         session
             .hot_join
             .npeer_closed_attempt_frames
-            .get(&PlayerHandle::new(2)),
+            .get(&(PlayerHandle::new(2), coordinator)),
         Some(&Frame::new(10))
     );
     session.handle_reactivate_directive(&coordinator, &directive);
@@ -5116,7 +5116,7 @@ fn poll_hot_join_clears_the_fold_when_orchestration_state_exists() {
     session
         .hot_join
         .npeer_closed_attempt_frames
-        .insert(PlayerHandle::new(1), Frame::new(1));
+        .insert((PlayerHandle::new(1), test_addr(9502)), Frame::new(1));
 
     session.poll_hot_join();
 
@@ -5227,7 +5227,7 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
     assert_detected("closed attempt high-water", |hot_join| {
         hot_join
             .npeer_closed_attempt_frames
-            .insert(PlayerHandle::new(1), Frame::new(1));
+            .insert((PlayerHandle::new(1), addr), Frame::new(1));
     });
     let mut hot_join = HotJoinState::<TestConfig>::default();
     hot_join
@@ -31727,10 +31727,7 @@ mod npeer_mesh {
             "slot 2 stays reserved"
         );
         assert!(
-            !duo.b
-                .hot_join
-                .npeer_closed_attempt_frames
-                .contains_key(&PlayerHandle::new(2)),
+            duo.b.hot_join.npeer_closed_attempt_frames.is_empty(),
             "the fail-closed cancel records no closed-attempt high-water"
         );
 
@@ -31874,10 +31871,7 @@ mod npeer_mesh {
             "slot 2 stays reserved"
         );
         assert!(
-            !duo.b
-                .hot_join
-                .npeer_closed_attempt_frames
-                .contains_key(&PlayerHandle::new(2)),
+            duo.b.hot_join.npeer_closed_attempt_frames.is_empty(),
             "the fail-closed cancel records no closed-attempt high-water"
         );
 
@@ -33814,7 +33808,7 @@ mod npeer_mesh {
             duo.b
                 .hot_join
                 .npeer_closed_attempt_frames
-                .get(&PlayerHandle::new(2)),
+                .get(&(PlayerHandle::new(2), addr_a())),
             Some(&serve_f1),
             "the closed attempt is recorded"
         );

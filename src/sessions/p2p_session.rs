@@ -480,13 +480,14 @@ where
     /// Survivor side of the mesh's single in-flight join, driven by
     /// [`poll_npeer_survivor`](P2PSession::poll_npeer_survivor) on every hot-join build.
     pending_reactivation: Option<PendingReactivation<T>>,
-    /// Survivor side: per handle, the highest activation frame whose attempt this session closed.
+    /// Survivor side: per slot and coordinator, the highest activation frame whose attempt this
+    /// session closed.
     ///
     /// A directive at or below it is a straggler of a closed attempt and is rejected. Its lifecycle
     /// messages may no longer exist anywhere, so accepting it could leave the slot reopened for
     /// good. This never rejects a genuine attempt, because activation frames strictly increase
-    /// across a coordinator's attempts (R3).
-    npeer_closed_attempt_frames: BTreeMap<PlayerHandle, Frame>,
+    /// across a coordinator's attempts (R3), though not across coordinators.
+    npeer_closed_attempt_frames: BTreeMap<(PlayerHandle, T::Address), Frame>,
     /// Survivor side: per slot and sender, the highest `JoinAborted` frame that matched nothing
     /// pending here. A directive from that sender at or below it was reordered behind its own
     /// abort, which this survivor already acked (#1090). Keyed by sender, so a peer can only close

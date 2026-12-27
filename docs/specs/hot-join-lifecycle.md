@@ -943,7 +943,12 @@ serve is also a survivor in the joins of the other hosts. It never does both at 
 A host defers only to an attempt that is still open. An open attempt holds the confirmed frame below
 its activation frame. So once the confirmed frame has passed it, an attempt that the host has not
 acked is over, and its outcome was lost. The host then forgets it. Otherwise it could never serve
-again.
+again. A survivor applies the same rule when another host's `ReactivateSlot` arrives. If the
+coordinator raises its input delay during the serve, the confirmed frame can pass the activation frame
+early. A survivor that has not acked by then cannot take part any more, so nothing is lost.
+
+Activation frames increase from one attempt to the next only for one coordinator. So a survivor
+compares a directive only with closed attempts of the same sender.
 
 ## Pausing the N-peer coordinator
 
