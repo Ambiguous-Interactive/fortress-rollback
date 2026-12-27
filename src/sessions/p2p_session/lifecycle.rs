@@ -1794,6 +1794,7 @@ impl<T: Config> P2PSession<T> {
     /// Applies mesh-propagated disconnect knowledge. Returns `true` when state
     /// `confirmed_frame` reads changed, so the caller can drop a cached fold.
     pub(super) fn update_player_disconnects(&mut self) -> bool {
+        self.correct_removal_frames();
         // A healthy mesh skips the O(N^2) status read (#507): every endpoint
         // latches a disconnect it has seen (`peer_connect_status_has_disconnect`).
         let healthy_mesh_view = {

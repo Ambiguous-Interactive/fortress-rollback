@@ -32,6 +32,12 @@ impl<T: Config> P2PSession<T> {
     /// Accepts, holds or refutes each report of a removal that the endpoints hold.
     pub(super) fn judge_removal_reports(&mut self) {
         self.judge_held_reports();
+        self.correct_removal_frames();
+    }
+
+    /// An agreed cut is final, so no peer can stand for an earlier frame. Runs again right before the
+    /// session takes the frames over, because a join that is given up in between closes its slot again.
+    pub(super) fn correct_removal_frames(&mut self) {
         // Not only the removals that this session took part in: a player that joined got the others
         // with the game state.
         for player in &self.coordinated_drop.certified_dropped {
