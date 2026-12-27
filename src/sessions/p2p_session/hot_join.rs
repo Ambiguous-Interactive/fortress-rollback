@@ -675,7 +675,7 @@ impl<T: Config> P2PSession<T> {
     /// session hearing of it, or it would hold back every later serve. See "Several machines that
     /// can serve" in `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
-    fn takes_part_in_another_join(&mut self) -> bool {
+    pub(super) fn takes_part_in_another_join(&mut self) -> bool {
         let Some(pending) = &self.hot_join.pending_reactivation else {
             return false;
         };
@@ -709,7 +709,7 @@ impl<T: Config> P2PSession<T> {
                 .player_reg
                 .local_player_handles_iter()
                 .min()
-                .is_some_and(|ours| theirs.is_none_or(|theirs| ours < theirs))
+                .is_some_and(|ours| theirs.is_none_or(|theirs| ours.cmp(&theirs).is_lt()))
     }
 
     /// Returns `true` while the last serve's commit may be unheard, so a new serve must not replace
@@ -1954,8 +1954,8 @@ impl<T: Config> P2PSession<T> {
             // One coordinator's activation frames strictly increase (R3), so a newer frame from it
             // is a genuine retry and anything else a stale duplicate, even once it died. A
             // pre-reopen attempt yields to a retry, or to another sender once its coordinator is
-            // gone or the attempt is over. A reopened attempt yields only to a retry, which proves that the outcome was
-            // missed.
+            // gone or the attempt is over. A reopened attempt yields only to a retry, which proves
+            // that the outcome was missed.
             let coordinator_alive = self
                 .player_reg
                 .remotes
