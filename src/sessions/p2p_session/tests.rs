@@ -18712,6 +18712,7 @@ fn a_timeout_waits_while_the_majority_is_silent_but_not_timed_out() {
         (&[0, 5_001], false),
         (&[1_250, 5_001], false),
         (&[1_251, 5_001], true),
+        (&[5_000, 5_000], false),
         (&[5_000, 5_001], true),
         (&[5_001, 5_001], false),
         // Self and one other are half of four.
