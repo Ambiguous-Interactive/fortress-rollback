@@ -90,7 +90,7 @@ assert_output_contains() {
     local test_name="$1"
     local expected="$2"
     TESTS_TOTAL=$((TESTS_TOTAL + 1))
-    if echo "$OUTPUT" | grep -qF "$expected"; then
+    if grep -qF "$expected" <<<"$OUTPUT"; then
         echo -e "  ${GREEN}PASS${NC}: $test_name"
         TESTS_PASSED=$((TESTS_PASSED + 1))
     else
@@ -104,7 +104,7 @@ assert_output_not_contains() {
     local test_name="$1"
     local unexpected="$2"
     TESTS_TOTAL=$((TESTS_TOTAL + 1))
-    if ! echo "$OUTPUT" | grep -qF "$unexpected"; then
+    if ! grep -qF "$unexpected" <<<"$OUTPUT"; then
         echo -e "  ${GREEN}PASS${NC}: $test_name"
         TESTS_PASSED=$((TESTS_PASSED + 1))
     else
@@ -383,7 +383,7 @@ MDEOF
     TESTS_TOTAL=$((TESTS_TOTAL + 1))
     local exit_code=0
     OUTPUT="$(run_check_fix 2>&1)" || exit_code=$?
-    if echo "$OUTPUT" | grep -qF "FIX:"; then
+    if grep -qF "FIX:" <<<"$OUTPUT"; then
         echo -e "  ${GREEN}PASS${NC}: --fix mode shows suggestions"
         TESTS_PASSED=$((TESTS_PASSED + 1))
     else
@@ -414,7 +414,7 @@ MDEOF
     TESTS_TOTAL=$((TESTS_TOTAL + 1))
     local exit_code=0
     OUTPUT="$(run_check 2>&1)" || exit_code=$?
-    if echo "$OUTPUT" | grep -qE "Found [3-9]|Found [0-9][0-9]+ violation"; then
+    if grep -qE "Found [3-9]|Found [0-9][0-9]+ violation" <<<"$OUTPUT"; then
         echo -e "  ${GREEN}PASS${NC}: multiple violations counted"
         TESTS_PASSED=$((TESTS_PASSED + 1))
     else

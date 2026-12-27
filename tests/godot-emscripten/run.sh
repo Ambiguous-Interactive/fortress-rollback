@@ -33,7 +33,8 @@ if [[ "$("${GODOT_BIN}" --version)" != "${GODOT_VERSION}" ]]; then
     "${GODOT_BIN}" --version >&2
     exit 1
 fi
-if ! emcc --version | head -n 1 | grep -F '4.0.20' >/dev/null; then
+emcc_version="$(emcc --version)"
+if ! grep -Fq '4.0.20' <<<"${emcc_version%%$'\n'*}"; then
     printf 'error: Emscripten 4.0.20 is required\n' >&2
     emcc --version >&2
     exit 1

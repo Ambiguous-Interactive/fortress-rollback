@@ -330,7 +330,7 @@ EOF
             detail="HTTP ${http_status}: the credential was rejected"
             ;;
         400)
-            if printf '%s' "${body}" | grep -Eqi 'badly formatted|authorization'; then
+            if grep -Eqi 'badly formatted|authorization' <<<"${body}"; then
                 state="AUTH"
                 detail="HTTP 400: the credential is malformed"
             else

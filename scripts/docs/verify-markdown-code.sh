@@ -20,6 +20,9 @@
 
 set -euo pipefail
 
+# Search text with `grep -q PATTERN <<<"$text"`, not `echo "$text" | grep -q`. grep -q
+# stops at the first match, and a writer that is still busy then fails the pipeline.
+
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -212,7 +215,7 @@ should_skip_block() {
     fi
 
     # Check for skip markers
-    if echo "$attrs" | grep -qE '(ignore|no_run|compile_fail)'; then
+    if grep -qE '(ignore|no_run|compile_fail)' <<<"$attrs"; then
         return 0
     fi
 
@@ -226,11 +229,11 @@ get_skip_reason() {
 
     if [[ "$lang" != "rust" ]]; then
         echo "not Rust (language: $lang)"
-    elif echo "$attrs" | grep -q 'ignore'; then
+    elif grep -q 'ignore' <<<"$attrs"; then
         echo "marked as ignore"
-    elif echo "$attrs" | grep -q 'no_run'; then
+    elif grep -q 'no_run' <<<"$attrs"; then
         echo "marked as no_run"
-    elif echo "$attrs" | grep -q 'compile_fail'; then
+    elif grep -q 'compile_fail' <<<"$attrs"; then
         echo "marked as compile_fail"
     else
         echo "unknown"
@@ -243,37 +246,37 @@ is_incomplete_snippet() {
     local code="$1"
 
     # Diff-style markers (+ or - at start of line for additions/removals)
-    if echo "$code" | grep -qE '^[+-] '; then
+    if grep -qE '^[+-] ' <<<"$code"; then
         echo "diff-style snippet"
         return 0
     fi
 
     # Contains ... placeholder (common in documentation)
-    if echo "$code" | grep -qE '\.\.\.[^.]|{ \.\.\. }|\{ \.\.\. \}|\.\.\.}'; then
+    if grep -qE '\.\.\.[^.]|{ \.\.\. }|\{ \.\.\. \}|\.\.\.}' <<<"$code"; then
         echo "contains ... placeholder"
         return 0
     fi
 
     # Contains // ... comment placeholder
-    if echo "$code" | grep -qE '//[[:space:]]*\.\.\.'; then
+    if grep -qE '//[[:space:]]*\.\.\.' <<<"$code"; then
         echo "contains // ... comment"
         return 0
     fi
 
     # References to old crate names (migration examples)
-    if echo "$code" | grep -qE 'use ggrs::'; then
+    if grep -qE 'use ggrs::' <<<"$code"; then
         echo "references old crate name (migration example)"
         return 0
     fi
 
     # Contains obvious placeholder patterns
-    if echo "$code" | grep -qE '<.*>.*//.*placeholder|PLACEHOLDER|TODO:|your_'; then
+    if grep -qE '<.*>.*//.*placeholder|PLACEHOLDER|TODO:|your_' <<<"$code"; then
         echo "contains placeholder text"
         return 0
     fi
 
     # Shell command prefixed with $ (sometimes in markdown)
-    if echo "$code" | grep -qE '^\$[[:space:]]'; then
+    if grep -qE '^\$[[:space:]]' <<<"$code"; then
         echo "appears to be shell command"
         return 0
     fi
@@ -286,19 +289,19 @@ is_incomplete_snippet() {
         | grep -oE '::<(My|Game|Your|Example|Test|Demo)[A-Z][a-z]*>' \
         | sed -n '1{s/^::<//;s/>$//;p;}' || true)
     if [[ -n "$placeholder_type" ]] \
-        && ! echo "$code" | grep -qE "(struct|enum|type)[[:space:]]+$placeholder_type([^[:alnum:]_]|$)"; then
+        && ! grep -qE "(struct|enum|type)[[:space:]]+$placeholder_type([^[:alnum:]_]|$)" <<<"$code"; then
         echo "uses undefined generic placeholder type (documentation example)"
         return 0
     fi
 
     # References undefined builder variables
-    if echo "$code" | grep -qE '^[[:space:]]*builder\.' && ! echo "$code" | grep -qE 'let.*builder'; then
+    if grep -qE '^[[:space:]]*builder\.' <<<"$code" && ! grep -qE 'let.*builder' <<<"$code"; then
         echo "references undefined builder variable"
         return 0
     fi
 
     # Before/After style documentation
-    if echo "$code" | grep -qE '//[[:space:]]*(Before|After)'; then
+    if grep -qE '//[[:space:]]*(Before|After)' <<<"$code"; then
         echo "before/after documentation example"
         return 0
     fi
@@ -315,22 +318,22 @@ is_incomplete_snippet() {
 
     # References undefined session variable (common in documentation)
     # Only skip if session is used but not defined with "let session" or "let mut session"
-    if echo "$code" | grep -qE '(^|[^[:alnum:]_])session([^[:alnum:]_]|$)'; then
-        if ! echo "$code" | grep -qE 'let[[:space:]]+(mut[[:space:]]+)?session[[:space:]]*[=:]'; then
+    if grep -qE '(^|[^[:alnum:]_])session([^[:alnum:]_]|$)' <<<"$code"; then
+        if ! grep -qE 'let[[:space:]]+(mut[[:space:]]+)?session[[:space:]]*[=:]' <<<"$code"; then
             echo "references undefined session variable (documentation example)"
             return 0
         fi
     fi
 
     # References undefined game_state variable
-    if echo "$code" | grep -qE '(^|[^[:alnum:]_])game_state([^[:alnum:]_]|$)' \
-        && ! echo "$code" | grep -qE 'let[[:space:]]+(mut[[:space:]]+)?game_state[[:space:]]*([=:]|,)'; then
+    if grep -qE '(^|[^[:alnum:]_])game_state([^[:alnum:]_]|$)' <<<"$code" \
+        && ! grep -qE 'let[[:space:]]+(mut[[:space:]]+)?game_state[[:space:]]*([=:]|,)' <<<"$code"; then
         echo "references undefined game_state variable (documentation example)"
         return 0
     fi
 
     # References functions that are meant to be user-defined
-    if echo "$code" | grep -qE '(^|[^[:alnum:]_])(handle_event|handle_requests|get_local_input|apply_input|render)[[:space:]]*\('; then
+    if grep -qE '(^|[^[:alnum:]_])(handle_event|handle_requests|get_local_input|apply_input|render)[[:space:]]*\(' <<<"$code"; then
         echo "references user-defined functions (documentation example)"
         return 0
     fi
@@ -347,8 +350,8 @@ is_incomplete_snippet() {
 
     # API declaration excerpts in docs (traits/structs/enums/type aliases) are often
     # partial and shown for reference, not as standalone compilable units.
-    if echo "$code" | grep -qE '^[[:space:]]*pub[[:space:]]+(trait|struct|enum|type)[[:space:]]' \
-        && ! echo "$code" | grep -qE 'fn[[:space:]]+main[[:space:]]*\('; then
+    if grep -qE '^[[:space:]]*pub[[:space:]]+(trait|struct|enum|type)[[:space:]]' <<<"$code" \
+        && ! grep -qE 'fn[[:space:]]+main[[:space:]]*\(' <<<"$code"; then
         echo "contains API declaration excerpt (documentation example)"
         return 0
     fi
@@ -365,23 +368,23 @@ is_incomplete_snippet() {
 
     # API signature tables often include `pub fn ...;` declarations (sometimes
     # multiline) without bodies.
-    if echo "$code" | grep -qE '^[[:space:]]*pub[[:space:]]+fn[[:space:]]+[A-Za-z0-9_]+' \
-        && ! echo "$code" | grep -q '{'; then
+    if grep -qE '^[[:space:]]*pub[[:space:]]+fn[[:space:]]+[A-Za-z0-9_]+' <<<"$code" \
+        && ! grep -q '{' <<<"$code"; then
         echo "contains API function signature excerpt (documentation example)"
         return 0
     fi
 
     # Incomplete match arms with { ... } or similar
-    if echo "$code" | grep -qE '\{[[:space:]]*\}|=>[[:space:]]*\{'; then
+    if grep -qE '\{[[:space:]]*\}|=>[[:space:]]*\{' <<<"$code"; then
         # Only skip if it looks like placeholder
-        if echo "$code" | grep -qE '\{[[:space:]]*\}'; then
+        if grep -qE '\{[[:space:]]*\}' <<<"$code"; then
             echo "contains empty block placeholder"
             return 0
         fi
     fi
 
     # Contains undefined Config type references (GameConfig without definition)
-    if echo "$code" | grep -qE 'GameConfig|GameState|GameInput' && ! echo "$code" | grep -qE '(struct|enum|type)[[:space:]]+(GameConfig|GameState|GameInput)'; then
+    if grep -qE 'GameConfig|GameState|GameInput' <<<"$code" && ! grep -qE '(struct|enum|type)[[:space:]]+(GameConfig|GameState|GameInput)' <<<"$code"; then
         echo "references undefined Game* types (documentation example)"
         return 0
     fi
@@ -394,7 +397,7 @@ is_incomplete_snippet() {
     non_comment_lines="${non_comment_lines:-0}"
     if [[ "$non_comment_lines" =~ ^[0-9]+$ ]] && [[ "$non_comment_lines" -lt 5 ]]; then
         # Check if it uses undefined variables (variables without let binding)
-        if echo "$code" | grep -qE '_frames|_ms|_rtt|estimated_|network_|local_|remote_'; then
+        if grep -qE '_frames|_ms|_rtt|estimated_|network_|local_|remote_' <<<"$code"; then
             echo "short inline example with undefined variables"
             return 0
         fi
@@ -403,23 +406,23 @@ is_incomplete_snippet() {
     # Short snippets referencing config variables that need definition.
     # Match the concrete variable names used in rollback docs and require
     # true let-bindings (not any let-line that mentions the identifier).
-    if echo "$code" | grep -qE '(^|[^[:alnum:]_])(sparse_saving|first_incorrect_frame|last_saved_frame|check_distance)([^[:alnum:]_]|$)'; then
-        if ! echo "$code" | grep -qE 'let[[:space:]]+(mut[[:space:]]+)?(sparse_saving|first_incorrect_frame|last_saved_frame|check_distance)[[:space:]]*([=:]|,)'; then
+    if grep -qE '(^|[^[:alnum:]_])(sparse_saving|first_incorrect_frame|last_saved_frame|check_distance)([^[:alnum:]_]|$)' <<<"$code"; then
+        if ! grep -qE 'let[[:space:]]+(mut[[:space:]]+)?(sparse_saving|first_incorrect_frame|last_saved_frame|check_distance)[[:space:]]*([=:]|,)' <<<"$code"; then
             echo "references undefined config variable (documentation example)"
             return 0
         fi
     fi
 
     # References to types that need to be defined (spectator, player, etc.)
-    if echo "$code" | grep -qE '(^|[^[:alnum:]_])(spectator|player)([^[:alnum:]_]|$)' && echo "$code" | grep -qE '\.(address|handle|socket)'; then
-        if ! echo "$code" | grep -qE 'let[[:space:]]+(mut[[:space:]]+)?(spectator|player)[[:space:]]*([=:]|,)'; then
+    if grep -qE '(^|[^[:alnum:]_])(spectator|player)([^[:alnum:]_]|$)' <<<"$code" && grep -qE '\.(address|handle|socket)' <<<"$code"; then
+        if ! grep -qE 'let[[:space:]]+(mut[[:space:]]+)?(spectator|player)[[:space:]]*([=:]|,)' <<<"$code"; then
             echo "references undefined spectator/player variables"
             return 0
         fi
     fi
 
     # Comment-only blocks
-    if echo "$code" | grep -qvE '^[[:space:]]*(//|$)'; then
+    if grep -qvE '^[[:space:]]*(//|$)' <<<"$code"; then
         : # Has non-comment content
     else
         echo "comment-only block"
@@ -434,7 +437,7 @@ is_complete_program() {
     local code="$1"
 
     # Check for fn main
-    if echo "$code" | grep -q 'fn main()'; then
+    if grep -q 'fn main()' <<<"$code"; then
         return 0
     fi
 

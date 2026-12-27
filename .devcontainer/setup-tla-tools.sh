@@ -85,7 +85,7 @@ if [ -z "${TLA_TOOLS_DIGEST:-}" ]; then
 fi
 TLA_TOOLS_DIGEST="${TLA_TOOLS_DIGEST#sha256:}"
 TLA_TOOLS_DIGEST="$(printf '%s' "${TLA_TOOLS_DIGEST}" | tr 'A-F' 'a-f')"
-if [ -z "${TLA_TOOLS_DIGEST}" ] || ! printf '%s\n' "${TLA_TOOLS_DIGEST}" | grep -Eq '^[0-9a-f]{64}$'; then
+if [ -z "${TLA_TOOLS_DIGEST}" ] || ! grep -Eq '^[0-9a-f]{64}$' <<<"${TLA_TOOLS_DIGEST}"; then
     fail "invalid SHA-256 digest in ${DIGEST_FILE}: ${TLA_TOOLS_DIGEST}"
 fi
 
