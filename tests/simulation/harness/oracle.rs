@@ -700,7 +700,14 @@ impl Oracle {
         let same_class = self
             .failures
             .iter()
-            .filter(|f| std::mem::discriminant(*f) == std::mem::discriminant(&failure))
+            .filter(|f| match (f, &failure) {
+                // One observer must not hide that another one saw it too.
+                (
+                    OracleFailure::ReferenceInput { peer: seen, .. },
+                    OracleFailure::ReferenceInput { peer, .. },
+                ) => seen == peer,
+                (seen, new) => std::mem::discriminant(*seen) == std::mem::discriminant(new),
+            })
             .count();
         if same_class >= self.per_class_cap {
             return;

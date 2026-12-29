@@ -1132,7 +1132,8 @@ fn test_multi_host_spectator_failover_on_timeout() -> Result<(), FortressError> 
     let mut host2 = SessionBuilder::<StubConfig>::new()
         .with_num_players(2)?
         .with_protocol_config(protocol_config(&clock))
-        .with_disconnect_timeout(short_timeout)
+        // It must outlast the failover: once it halts, it leaves the spectator as well.
+        .with_disconnect_timeout(Duration::from_secs(2))
         .with_disconnect_notify_delay(Duration::from_millis(50))
         .add_player(PlayerType::Remote(addr1), PlayerHandle::new(0))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))?

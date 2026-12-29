@@ -3009,7 +3009,7 @@ fn handle_concede<C: Config>(
 
 `remove_player` accepts only **Remote** handles (it rejects Spectator handles with `DisconnectInvalidHandle`); it operates on the Remote endpoint at the targeted address. A `Spectator` endpoint registered at the same `T::Address` is an independent endpoint and is **not** affected by `remove_player` — it remains running and continues receiving forwarded inputs until it disconnects on its own.
 
-`halt_and_disconnect` accepts both Remote and Spectator handles. When the targeted handle is **Remote**, `halt_and_disconnect` operates on the Remote endpoint only; a co-located `Spectator` at the same address is left running. When the targeted handle is **Spectator**, only that specific spectator endpoint is disconnected; any Remote endpoint at the same address is left running.
+`halt_and_disconnect` accepts both Remote and Spectator handles. When the targeted handle is **Remote**, `halt_and_disconnect` disconnects the Remote endpoint. The session is over then, so every spectator, also a co-located one, gets the frames that are safe to show, and a goodbye. When the targeted handle is **Spectator**, only that specific spectator endpoint is disconnected; any Remote endpoint at the same address is left running.
 
 Co-locating a `Remote` and a `Spectator` at the same address is unusual; this note documents the behavior for that edge case.
 

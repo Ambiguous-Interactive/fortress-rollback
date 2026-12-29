@@ -22,7 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::network::messages::{
-    DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare, DropReport, DropTarget,
+    DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare, DropReceipt,
+    DropReport, DropTarget,
 };
 use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::sessions::terminal_epoch::TerminalEpochTable;
@@ -397,6 +398,16 @@ impl<A> Default for CoordinatedDropState<A> {
 }
 
 impl<A> CoordinatedDropState<A> {
+    /// The receipts that this session reported for the removal in progress. The cut is the highest
+    /// receipt that any survivor reported.
+    pub(crate) fn promised_receipts(&self) -> &[DropReceipt] {
+        self.active
+            .as_ref()
+            .filter(|attempt| attempt.phase != CoordinatedDropPhase::Committed)
+            .and_then(|attempt| attempt.reports.get(&attempt.local_participant))
+            .map_or(&[], |report| report.receipts.as_slice())
+    }
+
     /// Returns `operation`'s deadline, measured from `started_at`: `computed`,
     /// raised to the latest silent-participant extension already granted.
     ///

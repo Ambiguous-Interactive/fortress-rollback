@@ -357,6 +357,40 @@ With two players the goodbye is enough for the other one to go on alone, as afte
 cannot split the match, because the halted player never plays again. Which of the two goes on, or
 whether both halt, depends on the timing of the outage.
 
+It also says goodbye to its spectators, for every `DisconnectBehavior`, once they have acknowledged the
+frames it sent them. A spectator with several hosts then follows another one. Before, it waited for the
+halted host for as long as that host answered (#1304).
+
+## Spectators during a removal
+
+Source: `ReportedStatus` in `src/network/protocol/reported_status.rs` and
+`P2PSession::own_inputs_held_by_every_player` in `src/sessions/p2p_session/lifecycle.rs`.
+
+A spectator cannot take a frame back, so a host may send it only frames that no later cut can remove.
+Two things broke this rule when a player was removed who was still connected (#1304):
+
+- A survivor went on reporting newer inputs of the target after it had sent its inventory. The target
+  took them as held by all, and sent them to the spectators, but the cut came from the inventories. Now a
+  survivor reports no receipt of the target beyond its inventory until the removal commits.
+- A session counts its own inputs as final when it makes them. Now it sends spectators only the frames
+  for which every connected player reports its inputs.
+
+The second rule makes the spectators of a two-player match trail by about one more one-way trip. So do
+those of a host that is farther from the other players than they are from each other. Otherwise the
+reports of the others already took that long.
+
+When a host halts, its last own inputs that no player reported stay back, for every `DisconnectBehavior`.
+In a match of two, its spectators miss about one one-way trip of frames at the end. The host cannot send
+them: after a timeout it does not know whether the others crashed, or removed it and play on. While the
+others are paused, they report nothing new, and the spectators wait at the same place.
+
+The rules do not cover these cases:
+
+- `confirmed_frame()` and the replay of the removed player's own session still contain its inputs after
+  the cut. They describe what that session simulated.
+- When two players lose each other, each may go on alone. There is then no single match to follow.
+- A host that lies to its spectators.
+
 ## Waiting for a silent participant
 
 Source: `P2PSession::coordinated_drop_deadline` in

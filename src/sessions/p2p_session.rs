@@ -11,7 +11,7 @@ use crate::network::messages::{
     MessageHeader,
 };
 use crate::network::network_stats::NetworkStats;
-use crate::network::protocol::{DropControlMessage, UdpProtocol};
+use crate::network::protocol::{DropControlMessage, ReportedStatus, UdpProtocol};
 #[cfg(feature = "trace-validation")]
 use crate::network::protocol::{HandshakeTraceEvent, HandshakeTraceOverflow};
 use crate::replay::{Replay, ReplayRecorder};
@@ -299,6 +299,8 @@ where
     socket: Box<dyn NonBlockingSocket<T::Address>>,
     player_reg: PlayerRegistry<T>,
     local_connect_status: Vec<ConnectionStatus>,
+    /// Scratch for [`ReportedStatus`], used while a removal is in progress.
+    reported_status: Vec<ConnectionStatus>,
 
     next_spectator_frame: Frame,
     /// Per player slot, the hot-join reopens the spectator stream has not yet forwarded, in
@@ -1142,6 +1144,7 @@ impl<T: Config> P2PSession<T> {
             save_mode,
             socket,
             local_connect_status,
+            reported_status: Vec::new(),
             next_recommended_sleep: Frame::new(0),
             next_spectator_frame: Frame::new(0),
             #[cfg(feature = "hot-join")]
@@ -1568,6 +1571,11 @@ impl<T: Config> P2PSession<T> {
                 let mut encoded_frame: Option<Option<Frame>> = None;
                 #[cfg(feature = "hot-join")]
                 let remotes = self.player_reg.remotes.len();
+                let reported = ReportedStatus::new(
+                    &self.local_connect_status,
+                    self.coordinated_drop.promised_receipts(),
+                    &mut self.reported_status,
+                );
                 for endpoint in self.player_reg.remotes.values_mut() {
                     // The abandoned joiner of a timed-out serve cannot consume inputs, nor can one
                     // whose slot is not open yet (#1057).
@@ -1593,11 +1601,7 @@ impl<T: Config> P2PSession<T> {
                             )
                         });
                         if let Some(frame) = frame {
-                            endpoint.send_encoded_input(
-                                frame,
-                                &self.shared_input_bytes,
-                                &self.local_connect_status,
-                            );
+                            endpoint.send_encoded_input(frame, &self.shared_input_bytes, reported);
                         }
                     }
                     endpoint.send_all_messages(&mut self.socket);
@@ -1828,10 +1832,15 @@ impl<T: Config> P2PSession<T> {
         self.pending_events.clear();
         let mut connect_status_nudge_sent = false;
         let mut staging_failed = false;
+        let reported = ReportedStatus::new(
+            &self.local_connect_status,
+            self.coordinated_drop.promised_receipts(),
+            &mut self.reported_status,
+        );
         'remotes: for endpoint in self.player_reg.remotes.values_mut() {
             let handles = endpoint.handles(); // Returns Arc<[PlayerHandle]>, cheap to clone
             let addr = endpoint.peer_addr();
-            for event in endpoint.poll(&self.local_connect_status) {
+            for event in endpoint.poll(reported) {
                 // reserve-in-loop: one event per endpoint message/transition; retained capacity makes the steady path allocation-free.
                 if self.pending_events.try_reserve(1).is_err() {
                     report_violation!(
@@ -1851,7 +1860,7 @@ impl<T: Config> P2PSession<T> {
             'spectators: for endpoint in self.player_reg.spectators.values_mut() {
                 let handles = endpoint.handles(); // Returns Arc<[PlayerHandle]>, cheap to clone
                 let addr = endpoint.peer_addr();
-                for event in endpoint.poll(&self.local_connect_status) {
+                for event in endpoint.poll(reported) {
                     // reserve-in-loop: see the remote-endpoint staging guard above.
                     if self.pending_events.try_reserve(1).is_err() {
                         report_violation!(
@@ -2102,8 +2111,9 @@ impl<T: Config> P2PSession<T> {
     ///
     /// # Spectator endpoints at the same address
     ///
-    /// Only the endpoint `player_handle` refers to is disconnected. A Remote and a `Spectator`
-    /// registered at the same address are independent, and the other one keeps running.
+    /// A Remote and a `Spectator` registered at the same address are independent. With a spectator
+    /// handle, the Remote one keeps running. With a remote handle the session is over, so every
+    /// spectator gets the frames that are safe to show, and a goodbye.
     ///
     /// # In-flight hot-join reactivation (hot-join feature)
     ///
@@ -3202,8 +3212,13 @@ impl<T: Config> P2PSession<T> {
         status.last_frame = new_last_added;
 
         // Send the gap frames now, as an advance would.
+        let reported = ReportedStatus::new(
+            &self.local_connect_status,
+            self.coordinated_drop.promised_receipts(),
+            &mut self.reported_status,
+        );
         for endpoint in self.player_reg.remotes.values_mut() {
-            endpoint.flush_pending_output(&self.local_connect_status);
+            endpoint.flush_pending_output(reported);
             endpoint.send_all_messages(&mut self.socket);
         }
 

@@ -1630,7 +1630,11 @@ impl<T: Config> P2PSession<T> {
         for inputs in &window {
             endpoint.enqueue_replicated_input(inputs);
         }
-        endpoint.flush_pending_output(&self.local_connect_status);
+        endpoint.flush_pending_output(ReportedStatus::new(
+            &self.local_connect_status,
+            self.coordinated_drop.promised_receipts(),
+            &mut self.reported_status,
+        ));
         true
     }
 

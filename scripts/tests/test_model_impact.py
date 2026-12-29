@@ -2829,6 +2829,9 @@ TEST_ONLY_RE = re.compile(r"#\[(?:cfg\(test\)|test|kani::proof)\]")
 UNMAPPED_DROP_FUNCTIONS = {
     "new": "builds the default drop state, the trace slot, and the confirmed "
     "high-water that seeds held_at (residual p2p-session-driver)",
+    "drive_frame": "only passes the promised receipts to ReportedStatus, which its "
+    "unit tests cover, and endpoints accept no other status (#1304; residual "
+    "p2p-session-driver)",
     "activate_coordinated_drop_trace": "installs the opt-in trace recorder",
     "coordinated_drop_trace": "returns the recorded trace rows",
     "current_frame": "drop code calls the sync layer's current_frame, not this "

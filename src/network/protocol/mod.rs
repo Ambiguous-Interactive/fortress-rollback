@@ -5,6 +5,7 @@ mod event;
 #[doc(hidden)]
 mod handshake_trace;
 mod input_bytes;
+mod reported_status;
 mod state;
 mod status_runs;
 
@@ -17,6 +18,7 @@ pub use handshake_trace::{
     HandshakeTraceAction, HandshakeTraceConfig, HandshakeTraceEvent, HandshakeTraceOverflow,
 };
 use input_bytes::{log_input_decode_error, InputBytes, InputSource};
+pub(crate) use reported_status::ReportedStatus;
 pub use state::ProtocolState;
 use status_runs::StatusRuns;
 
@@ -1428,7 +1430,10 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     fn halt_goodbye_due(&self, now: Instant) -> bool {
+        // A spectator still gets the frames that were sent to it.
+        let owes_frames = self.on_spectator_link() && !self.pending_output.is_empty();
         self.halted
+            && !owes_frames
             && self.last_halt_goodbye.is_none_or(|at| {
                 now.saturating_duration_since(at) > self.sync_config.keepalive_interval
             })
