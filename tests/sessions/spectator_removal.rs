@@ -318,32 +318,50 @@ fn spectator_plays_on_when_one_of_5_players_is_cut_off() {
     sweep(5, Leaves::CutOff);
 }
 
-/// Nobody plays on after a halt, so the spectators see the match to its last confirmed frame.
+/// The removed player never hears of it. It times out and halts, and cannot tell that the others
+/// play on, so it must not send its last inputs. `Halt` allows `remove_player` too.
 #[test]
-fn spectator_sees_the_whole_match_when_it_ends() {
-    for players in 2..=4 {
-        for delay in [4, 40, 100] {
-            let delay = Duration::from_millis(delay);
-            let mut game = Match::with(players, delay, 7, DisconnectBehavior::Halt).expect("valid");
-            // The last player crashes, and the first host notices it by itself.
-            for now in 0..700 {
-                if now == 300 {
-                    for player in 1..players {
-                        game.net.detach(game.addrs[player]);
+fn removed_host_that_hears_nothing_sends_no_wrong_frame() {
+    for behavior in [
+        DisconnectBehavior::Halt,
+        DisconnectBehavior::ContinueWithout,
+    ] {
+        for players in 3..=5 {
+            for case in 0..24 {
+                let delay = Duration::from_millis([4, 40, 90][case as usize % 3]);
+                let mut game = Match::with(players, delay, case + 1, behavior).expect("valid");
+                let leaves = 250 + u32::try_from(case).expect("small");
+                for now in 0..leaves + STEPS_AFTER {
+                    if now == leaves {
+                        let last = players - 1;
+                        let removed = game.players[last].0.remove_player(PlayerHandle::new(0));
+                        assert_eq!(removed, Ok(()));
+                        for player in 1..players {
+                            let (from, to) = (game.addrs[player], game.addrs[0]);
+                            game.net.set_blocked(from, to, true);
+                        }
                     }
+                    let step = game.step(now, None);
+                    assert!(
+                        step.is_ok(),
+                        "{behavior:?}, {players} players, {case}: {step:?}"
+                    );
                 }
-                let ended = game.step(now, (now >= 300).then_some(1));
-                if let Err(error) = ended {
-                    let over = matches!(error, FortressError::SpectatorStreamEnded { .. });
-                    assert!(over && now > 300, "{error}");
-                    break;
+                let removed_at = game.players[0].0.confirmed_frame().as_i32();
+                let live = game.players[1].0.confirmed_frame().as_i32();
+                let watched = game.watched.state.frame;
+                assert!(live > removed_at + 100, "{behavior:?}: the others play on");
+                assert!(live - watched < 30, "{behavior:?}: {watched} trails {live}");
+                let survivor = &game.players[1].1.history;
+                for (frame, inputs) in &game.watched.history {
+                    let expected = survivor.get(frame);
+                    assert_eq!(
+                        expected,
+                        Some(inputs),
+                        "{behavior:?}, {players} players, {case}"
+                    );
                 }
             }
-            assert_eq!(
-                game.watched.state.frame,
-                game.players[0].0.confirmed_frame().as_i32() + 1,
-                "{players} players, {delay:?}"
-            );
         }
     }
 }

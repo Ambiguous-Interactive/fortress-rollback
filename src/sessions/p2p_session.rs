@@ -2113,7 +2113,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// A Remote and a `Spectator` registered at the same address are independent. With a spectator
     /// handle, the Remote one keeps running. With a remote handle the session is over, so every
-    /// spectator gets the last frames and a goodbye.
+    /// spectator gets the frames that are safe to show, and a goodbye.
     ///
     /// # In-flight hot-join reactivation (hot-join feature)
     ///

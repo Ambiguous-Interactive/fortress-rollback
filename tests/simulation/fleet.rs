@@ -1378,6 +1378,8 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // `max_encoded_input_bytes` alone. Survivors that can serve too (#1250) moved it: their
     // endpoint for the joiner is ready before the directive arrives, and 4 more frames confirm.
     // The common start (#1252) moved it: all players start later and level.
+    // Survivors report no receipts past their promise during a removal (#1304), which moved it.
+    // The same frames confirm.
     const EXPECTED_HASH: u64 = 0x8e92_cd87_17ea_2609;
     const EXPECTED_CONFIRMED: [i32; 4] = [888, 888, 889, 890];
 

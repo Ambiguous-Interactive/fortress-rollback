@@ -379,10 +379,10 @@ The second rule makes the spectators of a two-player match trail by about one mo
 those of a host that is farther from the other players than they are from each other. Otherwise the
 reports of the others already took that long.
 
-A host that halts under `DisconnectBehavior::Halt` sends its spectators everything it confirmed, because
-nobody plays on. Under `ContinueWithout` another player may go on from an earlier frame, so the last own
-inputs that no player reported stay back. While the others are paused, they report nothing new, and the
-spectators wait at the same place.
+When a host halts, its last own inputs that no player reported stay back, for every `DisconnectBehavior`.
+In a match of two, its spectators miss about one one-way trip of frames at the end. The host cannot send
+them: after a timeout it does not know whether the others crashed, or removed it and play on. While the
+others are paused, they report nothing new, and the spectators wait at the same place.
 
 The rules do not cover these cases:
 
