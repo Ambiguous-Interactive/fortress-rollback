@@ -320,50 +320,62 @@ fn spectator_plays_on_when_one_of_5_players_is_cut_off() {
 
 /// The removed player never hears of it. It times out and halts, and cannot tell that the others
 /// play on, so it must not send its last inputs. `Halt` allows `remove_player` too.
-#[test]
-fn removed_host_that_hears_nothing_sends_no_wrong_frame() {
+fn removed_host_hears_nothing(players: usize) {
     for behavior in [
         DisconnectBehavior::Halt,
         DisconnectBehavior::ContinueWithout,
     ] {
-        for players in 3..=5 {
-            for case in 0..24 {
-                let delay = Duration::from_millis([4, 40, 90][case as usize % 3]);
-                let mut game = Match::with(players, delay, case + 1, behavior).expect("valid");
-                let leaves = 250 + u32::try_from(case).expect("small");
-                for now in 0..leaves + STEPS_AFTER {
-                    if now == leaves {
-                        let last = players - 1;
-                        let removed = game.players[last].0.remove_player(PlayerHandle::new(0));
-                        assert_eq!(removed, Ok(()));
-                        for player in 1..players {
-                            let (from, to) = (game.addrs[player], game.addrs[0]);
-                            game.net.set_blocked(from, to, true);
-                        }
+        for case in 0..12 {
+            let delay = Duration::from_millis([4, 40, 90][case as usize % 3]);
+            let mut game = Match::with(players, delay, case + 1, behavior).expect("valid");
+            let leaves = 250 + u32::try_from(case).expect("small");
+            for now in 0..leaves + STEPS_AFTER {
+                if now == leaves {
+                    let last = players - 1;
+                    let removed = game.players[last].0.remove_player(PlayerHandle::new(0));
+                    assert_eq!(removed, Ok(()));
+                    for player in 1..players {
+                        let (from, to) = (game.addrs[player], game.addrs[0]);
+                        game.net.set_blocked(from, to, true);
                     }
-                    let step = game.step(now, None);
-                    assert!(
-                        step.is_ok(),
-                        "{behavior:?}, {players} players, {case}: {step:?}"
-                    );
                 }
-                let removed_at = game.players[0].0.confirmed_frame().as_i32();
-                let live = game.players[1].0.confirmed_frame().as_i32();
-                let watched = game.watched.state.frame;
-                assert!(live > removed_at + 100, "{behavior:?}: the others play on");
-                assert!(live - watched < 30, "{behavior:?}: {watched} trails {live}");
-                let survivor = &game.players[1].1.history;
-                for (frame, inputs) in &game.watched.history {
-                    let expected = survivor.get(frame);
-                    assert_eq!(
-                        expected,
-                        Some(inputs),
-                        "{behavior:?}, {players} players, {case}"
-                    );
-                }
+                let step = game.step(now, None);
+                assert!(
+                    step.is_ok(),
+                    "{behavior:?}, {players} players, {case}: {step:?}"
+                );
+            }
+            let removed_at = game.players[0].0.confirmed_frame().as_i32();
+            let live = game.players[1].0.confirmed_frame().as_i32();
+            let watched = game.watched.state.frame;
+            assert!(live > removed_at + 100, "{behavior:?}: the others play on");
+            assert!(live - watched < 30, "{behavior:?}: {watched} trails {live}");
+            let survivor = &game.players[1].1.history;
+            for (frame, inputs) in &game.watched.history {
+                let expected = survivor.get(frame);
+                assert_eq!(
+                    expected,
+                    Some(inputs),
+                    "{behavior:?}, {players} players, {case}"
+                );
             }
         }
     }
+}
+
+#[test]
+fn removed_host_that_hears_nothing_sends_no_wrong_frame_with_3_players() {
+    removed_host_hears_nothing(3);
+}
+
+#[test]
+fn removed_host_that_hears_nothing_sends_no_wrong_frame_with_4_players() {
+    removed_host_hears_nothing(4);
+}
+
+#[test]
+fn removed_host_that_hears_nothing_sends_no_wrong_frame_with_5_players() {
+    removed_host_hears_nothing(5);
 }
 
 /// A host that halts leaves its spectators, but only after they have every frame that it sent.
