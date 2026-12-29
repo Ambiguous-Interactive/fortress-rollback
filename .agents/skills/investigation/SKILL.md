@@ -5,7 +5,7 @@ description: "Investigation and Debugging Workflow guidance for Fortress Rollbac
 
 # Investigation and Debugging Workflow
 
-Structured 4-phase investigation for fortress-rollback. Never guess fixes. Never apply a fix without evidence of root cause. If 3 hypotheses fail, stop and escalate.
+Structured 5-phase investigation for fortress-rollback. Never guess fixes. Never apply a fix without evidence of root cause. If 3 hypotheses fail, stop and escalate.
 
 ---
 
@@ -188,6 +188,48 @@ Common desync causes:
 
 ---
 
+## Phase 5: Close the Class
+
+A fix for one case is not done until the next case of the same kind would fail something. An audit of
+100 merged pull requests (2026-12-29, #1313) found 37 good repairs whose class stayed open;
+several classes took five or more fixes, one case at a time.
+
+Answer three questions in the PR, under "Root cause":
+
+1. **Class:** what general rule was broken? Name it without the names of this bug. "A halted session
+   still answers a message", not "a halted host accepts `JoinRequest`".
+2. **Siblings:** where else can the rule break? List every place that has to follow it, and say for
+   each whether it does. Read the code; do not trust the issue text.
+3. **Guard:** what fails when somebody adds a new place that breaks the rule? Use the strongest one
+   that is worth its cost:
+
+| Guard | Example |
+| --- | --- |
+| The wrong code cannot be written (type, API) | one input delay for all local players (#1217) |
+| The wrong code does not compile (`match` without `_`, a struct named without `..`) | a decision for each `MessageKind` |
+| A search finds it (generated setups, seeds, a changed field) | the same oracle over 24 seeds, not one |
+| A check on the source or the workflows | the script test for quiet greps (#1254) |
+| A regression test for this case only | not a guard for the class |
+
+If the guard is too large for this PR, merge the fix and file an issue titled `root cause: ...` that
+names the class, the places that are left, and an exit that can fail. A second fix in the same class
+means the guard comes first: do it, or ask the operator.
+
+### Signs That Only the Effect Was Fixed
+
+| Sign | Ask instead |
+| --- | --- |
+| A new `if halted`, `if reserved` or `if running` at one call site | Can one function or one `match` decide this for all of them? |
+| A new rule for one lost, late or reordered message | Does a random schedule reach this case, and the next one? |
+| One peer's field is checked after it did harm | Which other fields may one peer change alone? |
+| A setup is refused by hand | Which test would have drawn this setup? |
+| A limit gets a second meaning | Do the two limits have two names and two types? |
+| An error is reported and the code goes on | Which state already moved on? Can the caller ignore the error? |
+| A new seed, step number or time limit makes a test pass | What condition did the test need, and does it assert that condition? |
+| Main is repaired after a merge | Why did no check before the merge see it? |
+
+---
+
 ## Anti-Patterns
 
 | Anti-Pattern | Why It Fails | Do Instead |
@@ -207,6 +249,6 @@ Common desync causes:
 - [ ] Three-strike rule followed (escalate if stuck)
 - [ ] Root cause proven with failing test
 - [ ] Fix is minimal and at the right level
-- [ ] Similar patterns checked across codebase
+- [ ] Class named, siblings listed, and a guard added or a `root cause: ...` issue filed (Phase 5)
 - [ ] Regression test added
 - [ ] `cargo c && cargo tf` passes after fix

@@ -3,6 +3,14 @@
 <!-- Provide a clear and concise description of your changes. -->
 <!-- What problem does this solve? Why is this change needed? -->
 
+## Root cause
+
+<!-- Bug fixes only; otherwise write "n/a". See Phase 5 in .agents/skills/investigation/SKILL.md. -->
+
+- **Class:** <!-- the general rule that was broken, without the names of this bug -->
+- **Other places:** <!-- where else the rule applies, and whether it holds there -->
+- **Guard:** <!-- what fails when a new place breaks the rule, or the "root cause" issue -->
+
 ## Type of Change
 
 <!-- Check all that apply -->
