@@ -655,13 +655,25 @@ fn spectator_follows_through_removals_and_rejoins_over_many_seeds() {
         for seed in (0..8).map(|index| 0x1000 + index * 977) {
             let run = || -> Result<(), FortressError> {
                 let mut soak = SoakRun::new(n_players, seed, Some(300))?;
-                for step in 0..u64::from(REJOINS) * 1_200 {
+                let mut rejoined_at = None;
+                for step in 0..u64::from(REJOINS) * 1_500 {
                     soak.poll_and_advance(step)?;
                     let confirmed = soak.min_confirmed();
-                    soak.maybe_hot_join(confirmed, seed)?;
-                    if soak.hot_joins_completed == REJOINS && soak.pending_hot_join.is_none() {
-                        return Ok(());
+                    if soak.hot_joins_completed < REJOINS {
+                        soak.maybe_hot_join(confirmed, seed)?;
+                        continue;
                     }
+                    // The last player that rejoined confirms frames too.
+                    let live = soak.peers[1].session.confirmed_frame().as_i32();
+                    if confirmed < *rejoined_at.get_or_insert(live) + 200 {
+                        continue;
+                    }
+                    let behind = confirmed - soak.spectator.current_frame().as_i32();
+                    assert!(
+                        behind <= MAX_SPECTATOR_LAG_FRAMES,
+                        "{n_players} players, seed {seed:#x}: the spectator is {behind} behind"
+                    );
+                    return Ok(());
                 }
                 panic!("only {} rejoins", soak.hot_joins_completed);
             };

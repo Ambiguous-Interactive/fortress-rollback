@@ -340,10 +340,7 @@ fn removed_host_hears_nothing(players: usize) {
                     }
                 }
                 let step = game.step(now, None);
-                assert!(
-                    step.is_ok(),
-                    "{behavior:?}, {players} players, {case}: {step:?}"
-                );
+                assert_eq!(step, Ok(()), "{behavior:?}, {players} players, {case}");
             }
             let removed_at = game.players[0].0.confirmed_frame().as_i32();
             let live = game.players[1].0.confirmed_frame().as_i32();

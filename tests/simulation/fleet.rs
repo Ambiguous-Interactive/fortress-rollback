@@ -2570,9 +2570,10 @@ fn spectator_failover_survives_configured_host_kill_under_partition() {
         Some(2),
         "the spectator must keep the two hosts that play on"
     );
+    let majority = partitioned_report.final_confirmed[1];
     assert!(
-        partitioned_report.spectator_max_frame >= Some(POST_HEAL_MIN_ADVANCE),
-        "the spectator must follow the majority: {:?}",
+        partitioned_report.spectator_max_frame >= Some(majority - 60),
+        "the spectator must follow the majority to {majority}: {:?}",
         partitioned_report.spectator_max_frame
     );
     assert!(
@@ -2593,6 +2594,11 @@ fn spectator_failover_survives_configured_host_kill_under_partition() {
                 failure,
                 OracleFailure::ConfirmedInputDivergence { .. }
                     | OracleFailure::StateDivergence { .. }
+                    | OracleFailure::SpectatorDivergenceEvent { .. }
+                    | OracleFailure::SpectatorSessionError { .. }
+                    | OracleFailure::SpectatorProgressMissing { .. }
+                    | OracleFailure::SpectatorMeshCanonMissing { .. }
+                    | OracleFailure::SpectatorInputDivergence { .. }
             )),
         "the majority component must drop the isolated host on one confirmed history: {:?}",
         partitioned_report.verdict.failures
