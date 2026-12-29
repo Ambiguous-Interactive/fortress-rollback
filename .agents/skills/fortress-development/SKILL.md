@@ -200,7 +200,9 @@ Dependabot auto-merge policy: this repository is squash-only and the auto-merge 
 1. Write a failing test that reproduces the bug
 2. Root-cause analysis -- understand *why*, not just *what*
 3. Fix at the right level (production bug vs test bug)
-4. Add regression tests; check for similar issues elsewhere
+4. Add regression tests
+5. Close the class: name the broken rule, list the other places, and add a guard that fails on a new
+   one, or file it ([Phase 5](../investigation/SKILL.md#phase-5-close-the-class))
 
 ### Asking Clarifying Questions
 

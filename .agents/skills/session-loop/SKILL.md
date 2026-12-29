@@ -199,7 +199,8 @@ report, and the exact command used.
   for the intended reason.
 - For a refactor, record characterization or differential evidence first.
 - For an add/upgrade, record the baseline and the owning check.
-- Implement the smallest change that addresses the class, not just the example.
+- Implement the smallest change that addresses the class, not just the example. For a fix, answer the
+  three questions of [Phase 5](../investigation/SKILL.md#phase-5-close-the-class) in the PR.
 - Run the fast tier after edits:
 
 ```bash

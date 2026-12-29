@@ -110,6 +110,16 @@ Tests are evidence only when they can fail for the right reason. Check the test 
 
 A test that cannot fail is not evidence. A rerun is not a fix for a flaky test.
 
+### 1H. Root Cause
+
+For every bug fix, try to break the class and not only the case:
+
+- Look for a sibling that the PR does not list: another caller, message field, player count, role or configuration.
+- Write one new case of the same kind on paper. Which type, test or check would fail? If none would, ask for the guard or a `root cause: ...` issue.
+- Search merged PRs for earlier fixes of the same rule. A second one means that the guard is due.
+
+See [Phase 5](../investigation/SKILL.md#phase-5-close-the-class).
+
 ---
 
 ## Pass 2: Quality (Non-Blocking)

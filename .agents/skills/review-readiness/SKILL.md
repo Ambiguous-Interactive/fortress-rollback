@@ -20,6 +20,7 @@ Concrete gate between implementation and external review. Use this after `dev-pi
 - [ ] Determinism-sensitive changes repeat a seeded scenario and compare state hashes or transcripts
 - [ ] Error handling is explicit (`Result`, no silent discard)
 - [ ] Behavior change: red failed for the intended reason and fails on revert/targeted mutation; boundary/e2e path when user-visible/protocol/session
+- [ ] Bug fix: the PR names the class, its other places, and the guard or the `root cause: ...` issue ([Phase 5](../investigation/SKILL.md#phase-5-close-the-class))
 - [ ] Refactor: characterization/differential evidence; add/upgrade: baseline + owning check
 - [ ] Oracle integrity: no test, fixture, grader, or check was deleted, skipped, or weakened to get green unless a named maintainer or coordinator other than the implementer approves the exception and it is recorded in the tracked PR/issue; quarantined flakes have an issue and owner
 - [ ] Wire-facing allocation cites `// alloc-bound:` and has a malformed-length regression

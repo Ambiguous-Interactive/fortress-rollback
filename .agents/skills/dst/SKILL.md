@@ -36,6 +36,19 @@ if buggify() {  // ~25% chance when enabled, deterministic from seed
 
 ---
 
+## Do Not Depend on One Moment
+
+A test with one seed or one step number passes or fails by luck when the timing moves. The nightly
+soak used one seed and passed, while about half of 24 seeds failed (#1304).
+
+- Start a fault on a condition ("a removal is running and no cut is known"), not at a step. If that is
+  not possible, sweep the moments around it.
+- Assert that the rare state was reached. Otherwise the test can pass without testing its case.
+- When a timing change breaks a test, find the condition it needs before you choose a new number.
+- After a fix, run the scenario with many seeds, and say how many ran.
+
+---
+
 ## Framework Comparison
 
 | Feature | madsim | turmoil | Manual (sled-style) |
