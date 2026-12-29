@@ -169,7 +169,8 @@ struct SoakRun {
     next_hot_join: i32,
     replay_checked: bool,
     hot_joins_completed: u32,
-    periodic_hot_join: bool,
+    /// Frames between two removals with a rejoin; `None` for no rejoins.
+    hot_join_interval: Option<i32>,
     pending_hot_join: Option<(usize, usize, u64)>,
     drop_commit_observers: BTreeSet<usize>,
     high_water: ContainerHighWater,
@@ -205,7 +206,11 @@ fn mild_policy() -> LinkPolicy {
 }
 
 impl SoakRun {
-    fn new(n_players: usize, seed: u64, periodic_hot_join: bool) -> Result<Self, FortressError> {
+    fn new(
+        n_players: usize,
+        seed: u64,
+        hot_join_interval: Option<i32>,
+    ) -> Result<Self, FortressError> {
         let clock = TestClock::new();
         let net = SimNet::new(seed, clock.as_protocol_clock());
         net.set_default_policy(mild_policy());
@@ -223,7 +228,7 @@ impl SoakRun {
                 ))
                 .with_desync_detection_mode(DesyncDetection::On { interval: 60 })
                 .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
-                .with_hot_join(periodic_hot_join && local == n_players.saturating_sub(1))
+                .with_hot_join(hot_join_interval.is_some() && local == n_players.saturating_sub(1))
                 .with_recording(local == 0)
                 .with_violation_observer(Arc::clone(&observer) as Arc<_>);
             for (peer, &peer_addr) in addrs.iter().enumerate() {
@@ -267,10 +272,10 @@ impl SoakRun {
             spectator,
             spectator_observer,
             next_checkpoint: CHECKPOINT_FRAMES,
-            next_hot_join: HOT_JOIN_INTERVAL_FRAMES,
+            next_hot_join: hot_join_interval.unwrap_or(i32::MAX),
             replay_checked: false,
             hot_joins_completed: 0,
-            periodic_hot_join,
+            hot_join_interval,
             pending_hot_join: None,
             drop_commit_observers: BTreeSet::new(),
             high_water: ContainerHighWater::default(),
@@ -421,10 +426,10 @@ impl SoakRun {
     }
 
     fn maybe_hot_join(&mut self, confirmed: i32, seed: u64) -> Result<(), FortressError> {
-        if !self.periodic_hot_join
-            || confirmed < self.next_hot_join
-            || self.pending_hot_join.is_some()
-        {
+        let Some(interval) = self.hot_join_interval else {
+            return Ok(());
+        };
+        if confirmed < self.next_hot_join || self.pending_hot_join.is_some() {
             return Ok(());
         }
         let n_players = self.addrs.len();
@@ -439,7 +444,7 @@ impl SoakRun {
             .remove_player(PlayerHandle::new(slot))?;
         self.pending_hot_join = Some((slot, host, seed));
         self.drop_commit_observers.clear();
-        self.next_hot_join = self.next_hot_join.saturating_add(HOT_JOIN_INTERVAL_FRAMES);
+        self.next_hot_join = self.next_hot_join.saturating_add(interval);
         Ok(())
     }
 
@@ -508,8 +513,8 @@ impl SoakRun {
                         self.high_water
                     );
                 }
-                if self.periodic_hot_join {
-                    let expected = u32::try_from(target / HOT_JOIN_INTERVAL_FRAMES).unwrap_or(0);
+                if let Some(interval) = self.hot_join_interval {
+                    let expected = u32::try_from(target / interval).unwrap_or(0);
                     assert!(
                         self.hot_joins_completed >= expected,
                         "expected at least {expected} periodic hot-joins through the soak, got {}",
@@ -573,8 +578,8 @@ fn net_live_heap_bytes(stats: stats_alloc::Stats) -> i64 {
 #[test]
 #[ignore = "4,000,000-frame deterministic release-mode boundedness soak; nightly CI only"]
 fn four_million_frame_soak_preserves_bounds_replay_and_lifecycle() -> Result<(), FortressError> {
-    SoakRun::new(2, 0x50A4_0002, true)?.run_to_target(0x50A4_0002)?;
-    SoakRun::new(4, 0x50A4_0004, true)?.run_to_target(0x50A4_0004)
+    SoakRun::new(2, 0x50A4_0002, Some(HOT_JOIN_INTERVAL_FRAMES))?.run_to_target(0x50A4_0002)?;
+    SoakRun::new(4, 0x50A4_0004, Some(HOT_JOIN_INTERVAL_FRAMES))?.run_to_target(0x50A4_0004)
 }
 
 #[test]
@@ -638,4 +643,36 @@ fn net_live_heap_bytes_reports_shrinkage_as_negative() {
         bytes_reallocated: -32,
     };
     assert_eq!(net_live_heap_bytes(stats), -224);
+}
+
+/// The long soak has one seed, and once passed by luck for days (#1304). Here the spectator follows
+/// every machine while its first one leaves and rejoins, again and again, over many seeds.
+#[test]
+fn spectator_follows_through_removals_and_rejoins_over_many_seeds() {
+    const REJOINS: u32 = 4;
+    let mut failed = Vec::new();
+    for n_players in [2, 3, 4] {
+        for seed in (0..8).map(|index| 0x1000 + index * 977) {
+            let run = || -> Result<(), FortressError> {
+                let mut soak = SoakRun::new(n_players, seed, Some(300))?;
+                for step in 0..u64::from(REJOINS) * 1_200 {
+                    soak.poll_and_advance(step)?;
+                    let confirmed = soak.min_confirmed();
+                    soak.maybe_hot_join(confirmed, seed)?;
+                    if soak.hot_joins_completed == REJOINS && soak.pending_hot_join.is_none() {
+                        return Ok(());
+                    }
+                }
+                panic!("only {} rejoins", soak.hot_joins_completed);
+            };
+            if let Err(error) = run() {
+                failed.push(format!("{n_players} players, seed {seed:#x}: {error}"));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} runs failed: {failed:#?}",
+        failed.len()
+    );
 }

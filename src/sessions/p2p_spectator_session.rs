@@ -11,7 +11,7 @@ use crate::{
     frame_info::PlayerInput,
     network::{
         messages::ConnectionStatus,
-        protocol::{Event, UdpProtocol},
+        protocol::{Event, ReportedStatus, UdpProtocol},
     },
     report_violation, report_violation_to,
     sessions::event_drain::enqueue_event_bounded,
@@ -1083,7 +1083,7 @@ impl<T: Config> SpectatorSession<T> {
                     continue;
                 };
                 let addr = host.peer_addr();
-                let events = host.poll(&self.host_connect_status);
+                let events = host.poll(ReportedStatus::of_spectator(&self.host_connect_status));
                 // One best-effort bulk reservation. It ignores failure; the check in the loop below
                 // is what keeps growth from aborting.
                 let (lower_bound, upper_bound) = events.size_hint();

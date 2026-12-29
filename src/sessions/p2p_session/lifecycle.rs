@@ -199,9 +199,14 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Prepares each player's endpoint for its next poll: may a timeout count, and must the peer
-    /// hear that this session has halted?
+    /// Prepares each endpoint for its next poll: may a player's timeout count, and must the peer or
+    /// the spectator hear that this session has halted?
     pub(super) fn prepare_timeouts(&mut self) {
+        // Otherwise a spectator waits for this session instead of following another host (#1304).
+        let halted = self.halt_confirmed_ceiling.is_some();
+        for endpoint in self.player_reg.spectators.values_mut() {
+            endpoint.set_halted(halted);
+        }
         if self.disconnect_behavior != DisconnectBehavior::ContinueWithout {
             return;
         }
@@ -210,7 +215,6 @@ impl<T: Config> P2PSession<T> {
             endpoint.note_silence(now);
         }
         let hold = self.timeouts_must_wait();
-        let halted = self.halt_confirmed_ceiling.is_some();
         #[cfg(feature = "hot-join")]
         let hot_join = &self.hot_join;
         for endpoint in self.player_reg.remotes.values_mut() {
@@ -967,6 +971,22 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
+    /// The newest frame for which every connected player reports this session's own inputs, or
+    /// `i32::MAX` if there is no other player.
+    ///
+    /// [`Self::confirmed_frame_fold`] takes the own inputs as final when they are made. A removal
+    /// can still cut off those that no survivor holds, so spectators must not see them yet (#1304).
+    fn own_inputs_held_by_every_player(&self) -> Frame {
+        self.fold_endpoints()
+            .flat_map(|endpoint| {
+                self.player_reg
+                    .local_player_handles_iter()
+                    .map(|handle| endpoint.peer_connect_status(handle).last_frame)
+            })
+            .min()
+            .unwrap_or(Frame::new(i32::MAX))
+    }
+
     /// For each spectator, send all confirmed input up until the minimum confirmed frame.
     pub(super) fn send_confirmed_inputs_to_spectators(
         &mut self,
@@ -975,7 +995,9 @@ impl<T: Config> P2PSession<T> {
         if self.player_reg.spectators.is_empty() {
             return Ok(());
         }
-        let confirmed_frame = self.below_two_peer_activation(confirmed_frame);
+        let confirmed_frame = self
+            .below_two_peer_activation(confirmed_frame)
+            .min(self.own_inputs_held_by_every_player());
 
         while self.next_spectator_frame <= confirmed_frame {
             let frame = self.next_spectator_frame;
@@ -1056,6 +1078,11 @@ impl<T: Config> P2PSession<T> {
             // spectator ready for it (#893). A spectator's Running and
             // pending-output checks come first, so one at its limit is
             // disconnected even when the inputs cannot be encoded.
+            let reported = ReportedStatus::new(
+                frame_status,
+                self.coordinated_drop.promised_receipts(),
+                &mut self.reported_status,
+            );
             let mut encoded_frame: Option<Option<Frame>> = None;
             for endpoint in self.player_reg.spectators.values_mut() {
                 if endpoint.ready_to_send_input() {
@@ -1067,7 +1094,7 @@ impl<T: Config> P2PSession<T> {
                         )
                     });
                     if let Some(frame) = frame {
-                        endpoint.send_encoded_input(frame, &self.shared_input_bytes, frame_status);
+                        endpoint.send_encoded_input(frame, &self.shared_input_bytes, reported);
                     }
                 }
             }

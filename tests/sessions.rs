@@ -30,6 +30,7 @@ mod sessions {
     pub mod session_trait;
     pub mod slot_mismatch;
     pub mod spectator;
+    pub mod spectator_removal;
     pub mod synctest;
     pub mod synctest_enum;
     pub mod telemetry;

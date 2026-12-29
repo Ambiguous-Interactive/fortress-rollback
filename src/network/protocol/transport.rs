@@ -8,7 +8,11 @@
 use super::*;
 
 impl<T: Config> UdpProtocol<T> {
-    pub(crate) fn poll(&mut self, connect_status: &[ConnectionStatus]) -> Drain<'_, Event<T>> {
+    pub(crate) fn poll<'a>(
+        &mut self,
+        connect_status: impl Into<ReportedStatus<'a>>,
+    ) -> Drain<'_, Event<T>> {
+        let ReportedStatus(connect_status) = connect_status.into();
         let now = self.now();
         match self.state {
             ProtocolState::Synchronizing => {
@@ -347,12 +351,13 @@ impl<T: Config> UdpProtocol<T> {
     /// allocate for it, even after an ack that retired several frames
     /// (#1094). The wire bytes are the same as `send_input`'s, which encodes
     /// for one endpoint.
-    pub(crate) fn send_encoded_input(
+    pub(crate) fn send_encoded_input<'a>(
         &mut self,
         frame: Frame,
         bytes: &[u8],
-        connect_status: &[ConnectionStatus],
+        connect_status: impl Into<ReportedStatus<'a>>,
     ) {
+        let ReportedStatus(connect_status) = connect_status.into();
         if !self.ready_to_send_input() {
             return;
         }
@@ -601,7 +606,11 @@ impl<T: Config> UdpProtocol<T> {
     /// triggering a `send_pending_output` call. Used in tandem with
     /// [`Self::enqueue_replicated_input`] when bulk-pushing gap-fill frames after a
     /// mid-session frame-delay change.
-    pub(crate) fn flush_pending_output(&mut self, connect_status: &[ConnectionStatus]) {
+    pub(crate) fn flush_pending_output<'a>(
+        &mut self,
+        connect_status: impl Into<ReportedStatus<'a>>,
+    ) {
+        let ReportedStatus(connect_status) = connect_status.into();
         if self.state != ProtocolState::Running {
             return;
         }

@@ -1378,7 +1378,7 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // `max_encoded_input_bytes` alone. Survivors that can serve too (#1250) moved it: their
     // endpoint for the joiner is ready before the directive arrives, and 4 more frames confirm.
     // The common start (#1252) moved it: all players start later and level.
-    const EXPECTED_HASH: u64 = 0xadfe_2d0c_994f_ef03;
+    const EXPECTED_HASH: u64 = 0x8e92_cd87_17ea_2609;
     const EXPECTED_CONFIRMED: [i32; 4] = [888, 888, 889, 890];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
@@ -2559,18 +2559,19 @@ fn spectator_failover_survives_configured_host_kill_under_partition() {
     report.expect_pass(&killed);
     assert!(
         !partitioned_report.verdict.passed(),
-        "partition-only control should fail closed while the stale host remains \
-         connected; SpectatorHostKill is what removes it"
+        "the isolated host fails closed, which the oracle reports"
     );
-    // Without the host-kill event the stale host stays connected and
-    // canonical. The majority's hosts run hundreds of frames past its
-    // frontier, a whole spectator buffer and more, so the spectator drops
-    // them rather than stage over frames it acked and never resolved (#1147).
-    // Only the stale host remains.
+    // The isolated host still reaches the spectator. It halts, and says so, so the
+    // spectator follows the majority instead of the host that cannot go on (#1304).
     assert_eq!(
         partitioned_report.spectator_final_hosts,
-        Some(1),
-        "without the host-kill event the spectator should retain only the stale host"
+        Some(2),
+        "the spectator must keep the two hosts that play on"
+    );
+    assert!(
+        partitioned_report.spectator_max_frame >= Some(POST_HEAL_MIN_ADVANCE),
+        "the spectator must follow the majority: {:?}",
+        partitioned_report.spectator_max_frame
     );
     assert!(
         partitioned_report
@@ -2578,8 +2579,7 @@ fn spectator_failover_survives_configured_host_kill_under_partition() {
             .failures
             .iter()
             .any(|failure| matches!(failure, OracleFailure::EndProgress { peer: 0, .. })),
-        "partition-only control should fail closed at the isolated host's confirmed \
-         prefix before spectator failover can commit: {:?}",
+        "the isolated host must stop at its confirmed prefix: {:?}",
         partitioned_report.verdict.failures
     );
     assert!(
