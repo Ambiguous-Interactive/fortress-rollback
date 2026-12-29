@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798405601230,
+  "lastUpdate": 1798585878694,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "204e1691bd7e3375caeb727da2478b5da960c6ea",
-          "message": "chore(crate): trim network/protocol/mod.rs comments to their why (#593) (#1168)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Next slice of #593: shrink what we ship to crates.io and make\n`src/network/protocol/mod.rs` readable. Comments made up 49% of it.\n\n- Comments are cut to the non-obvious \"why\". The file goes from 170 KB\nto 122 KB.\n- Six long arguments move to `docs/specs/hot-join-lifecycle.md` and\n`docs/specs/confirmed-frame-fold.md`. The invariant lists for the\nproperty tests and Kani proofs move into those test modules. The\ncrates.io archive includes none of these files.\n- **Old comments that were wrong are corrected**, after checking them\nagainst the code. For example, `clear_pending_output` now says it is\nsafe only while the peer has acknowledged nothing, and the outstanding\nsync-request bound no longer claims that it prunes the stalest ID.\n\n**Package size** (`cargo package`): 617,079 to 601,144 bytes compressed\n(-15,935, -2.6%).\n\n**No code changes.** With comments stripped, the token streams of all\nfour touched `.rs` files are identical to `main`. Two deliberate code\nchanges to `mod.rs` were both detected by the same comparison.\n\nA fresh-context review compared every hunk with the code. It found no\nmajor problem, 12 minor ones and some nits, and the comments are fixed\nhere. One of them also raised a question about the code, filed as #1167.\n\n**Risk.** A shortened comment could mislead. **Rollback.** Revert;\nnothing at run time depends on this.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (n/a: comments only)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: documentation only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- (None; two test modules gained header comments)\n\n**Manual testing performed, on the final tree:**\n\n- `cargo tfull` 4,152 passed; nextest with `tokio,json,hot-join` 4,137\npassed; default-feature doctests 160 passed; script tests 3,675 passed,\n2 skipped.\n- Clippy with and without features; rustdoc with `-D warnings`, default\nand private-items with features; public API census unchanged (2,935\nsymbols); model impact none; doc-claims, link and changelog checks; full\nagent preflight.\n\n## Related Issues\n\nRelates to #593. Filed #1167.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-23T22:14:06Z",
-          "tree_id": "7162c7dd48c91b0f0459ffa88b412c7c3712df43",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/204e1691bd7e3375caeb727da2478b5da960c6ea"
-        },
-        "date": 1798064892425,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60939,
-            "range": "± 730",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31109,
-            "range": "± 421",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1688,
-            "range": "± 104",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 120",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3000,
-            "range": "± 184",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2876,
             "range": "± 188",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "86f8fa7a93e13f0770016ed2542476a6e05857f1",
+          "message": "fix(sessions): spectators play on when a connected player is removed (#1304) (#1315)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1304, which turns `CI - Network Tests (Nightly)` red. When a\nplayer who was still connected was removed, spectators often lost the\nstream (`SpectatorDivergence`) or stood still. Now they play on with the\nplayers who are left.\n\nThe cause in the issue was only suspected. It is right, and there are\ntwo ways into it. A spectator cannot take a frame back, so a host may\nsend only frames that no later agreement can change. That was broken\nbecause:\n\n1. **Survivors promised one thing and reported another.** After a\nsurvivor sent its inventory for the removal, it went on reporting newer\ninputs of the leaving player. That player took them as held by everybody\nand sent them to its spectators. The agreed cut came from the\ninventories, and was earlier.\n2. **A session counts its own inputs as final when it makes them.** It\nsent them to spectators before any other player had them.\n\nThe changes:\n\n- During a removal, a survivor reports no receipt past its inventory\n(`ReportedStatus`).\n- A host sends spectators only frames for which every connected player\nreports the host's own inputs.\n- A halted host says goodbye to its spectators, so they stop waiting for\nit, but first delivers the frames already sent to them.\n\n### Cost: more delay for some spectators\n\nMean frames that a spectator is behind the live player, two players:\n\n| One-way delay | main | this PR |\n| ---: | ---: | ---: |\n| 4 ms | 4.3 | 5.7 |\n| 25 ms | 7.0 | 9.9 |\n| 50 ms | 10.5 | 14.3 |\n| 100 ms | 15.0 | 22.6 |\n| 200 ms | 15.0 | 22.9 |\n\nWith 3 and 4 players on equal links nothing changes (within about 0.3\nframes). A host that is farther from the others than they are from each\nother also trails more: from 5 to 8 frames at 60 ms, and from 9 to 16 at\n120 ms. Players are not affected.\n\nIn a match of two, spectators also miss the last few frames when the\nhost halts (1 at 4 ms, 3 at 40 ms, 7 at 100 ms). I tried to send them,\nand review showed that this brings the bug back: after a timeout, a host\ncannot tell \"the other one crashed\" from \"the others removed me\".\n\n## Root cause\n\n- **Class:** something was told as final that a later agreement could\nstill change.\n- **Other places:** `confirmed_frame()` and the replay of the *removed*\nplayer's own session still contain its inputs after the cut. They\ndescribe what that session simulated, and the spec now says so. When the\nlast two players remove each other, there is no single match to follow;\nthat is also in the spec.\n- **Guard:** endpoints accept only the type `ReportedStatus`, so a new\nplace that reports receipts cannot forget the limit. Sweeps over many\nmoments and seeds, and a soak with rejoins on 8 seeds, replace the one\nlucky seed.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `updated:\nspectator_plays_on_when_one_of_3_connected_players_is_removed` is\nregistered for the six affected components. `set_input_delay` is mapped.\n`drive_frame` is on the list of explained exceptions, because existing\ntests forbid mapping it.\n\n## Checklist\n\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\nEach part of the fix switched off, one at a time, makes tests fail: the\nlimit on reports, the rule for own inputs, the goodbye, and the final\nframes before it.\n\n- Full suite with `tokio,json` on all targets passes. Clippy is clean in\nthree feature sets.\n- The unchanged 4,000,000-frame nightly soak passes in release mode.\n- A separate fuzz test by a reviewer (2 to 5 machines, overlapping\nremovals, one-way cuts, loss): 360 of 600 seeds were flagged before the\nfix (a few may be false alarms), 7 of 7,000 after it. Six of the seven\nwere read, and in all six the last two players removed each other.\n\nExisting expectations that changed, with the reason in each place:\n\n- `fleet.rs`: an isolated host that halts now says goodbye, so its\nspectator follows the majority. The hot-join trace digest moved; the\nsame frames confirm.\n- `spectator.rs`: one host gets a longer timeout, because a halted host\nnow leaves its spectators.\n- `oracle.rs`: the limit on repeated failures is now per observer, so it\nreports more, not less.\n\nPacked size: 553,662 → 555,559 bytes (+1,897).\n\n**Rollback:** revert this PR. No wire format changed.\n\n## Related Issues\n\nFixes #1304. Relates to #1313.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-29T22:57:27Z",
+          "tree_id": "01837647e861787a77aa7ff8748c3a7ce99c7b82",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/86f8fa7a93e13f0770016ed2542476a6e05857f1"
+        },
+        "date": 1798585877205,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24515,
+            "range": "± 289",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13164,
+            "range": "± 133",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 467,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 562,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5100,
+            "range": "± 160",
             "unit": "ns/iter"
           }
         ]
