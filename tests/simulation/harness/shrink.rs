@@ -233,6 +233,12 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
             lie.victim = remap_index(lie.victim, removed)?;
             Some(lie)
         }),
+        removal_lie: options.removal_lie.clone().and_then(|mut lie| {
+            lie.liar = remap_index(lie.liar, removed)?;
+            let victims = lie.victims.iter();
+            lie.victims = victims.filter_map(|&it| remap_index(it, removed)).collect();
+            Some(lie)
+        }),
         withhold: options.withhold.clone().and_then(|mut withhold| {
             withhold.liar = remap_index(withhold.liar, removed)?;
             withhold.bad_helper = withhold
@@ -1335,6 +1341,7 @@ mod tests {
                 min_steps: 2,
                 max_steps: 5,
             }),
+            removal_lie: None,
             withhold: Some(super::super::WithholdOptions {
                 liar: 3,
                 victims: vec![1, 2],

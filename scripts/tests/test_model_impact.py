@@ -2798,6 +2798,7 @@ DROP_COMPONENTS = (
     "participant-split-view",
 )
 DROP_MODULES = (
+    "src/sessions/p2p_session/removal_trust.rs",
     "src/sessions/p2p_session/coordinated_drop.rs",
     "src/sessions/p2p_session/coordinated_drop_transfer.rs",
     "src/sessions/coordinated_drop.rs",

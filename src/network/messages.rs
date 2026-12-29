@@ -786,7 +786,7 @@ pub(crate) struct DropPrepare {
 }
 
 /// Phase represented by a [`DropReport`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default, PartialOrd, Ord)]
 pub(crate) enum DropReportStage {
     /// Initial exposed-confirmation and retained-history inventory.
     #[default]

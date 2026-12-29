@@ -5742,26 +5742,6 @@ fn pure_membership_helpers_cover_every_branch() {
         &[0, 1, 2],
         None
     ));
-    assert!(P2PSession::<TestConfig>::source_has_authority(
-        Some(0),
-        0,
-        Some(1)
-    ));
-    assert!(P2PSession::<TestConfig>::source_has_authority(
-        Some(1),
-        0,
-        Some(1)
-    ));
-    assert!(!P2PSession::<TestConfig>::source_has_authority(
-        Some(2),
-        0,
-        Some(1)
-    ));
-    assert!(!P2PSession::<TestConfig>::source_has_authority(
-        None,
-        0,
-        Some(1)
-    ));
     assert!(!P2PSession::<TestConfig>::timeout_drop_is_automatic(true));
     assert!(P2PSession::<TestConfig>::timeout_drop_is_automatic(false));
     assert!(P2PSession::<TestConfig>::status_table_is_clean(true, true));
@@ -6867,7 +6847,7 @@ fn two_participant_fallback_abort_is_not_authoritative() {
 }
 
 #[test]
-fn newer_epoch_for_the_same_handles_at_a_new_generation_yields_mid_backfill() {
+fn newer_epoch_at_a_new_generation_does_not_end_a_mid_backfill_attempt() {
     // Handle 3's generation-1 digest sorts after its generation-0 digest, so
     // the identity comparator alone would keep the active generation-0
     // attempt. Only the shared epoch space can make the newer generation win.
@@ -6913,9 +6893,11 @@ fn newer_epoch_for_the_same_handles_at_a_new_generation_yields_mid_backfill() {
     );
     assert_eq!(
         session.coordinated_drop_accept_prepare(moved_on, Some(0)),
-        Err(DropAbortReason::ParticipantLost),
-        "the same handle set at a newer target generation shares the epoch space"
+        Ok(()),
+        "the word of one participant must not halt this session (#1305)"
     );
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    assert_eq!(active.operation, active_operation, "the attempt goes on");
 }
 
 #[test]
@@ -7657,7 +7639,7 @@ fn peer_prepare_cannot_fail_close_a_mid_backfill_attempt() {
 }
 
 #[test]
-fn authority_prepare_with_a_newer_epoch_still_yields_a_mid_backfill_attempt() {
+fn authority_prepare_with_a_newer_epoch_does_not_end_a_mid_backfill_attempt() {
     let (mut session, operation) = participant_drop_attempt(PlayerHandle::new(1));
     let active = session
         .coordinated_drop
@@ -7679,9 +7661,11 @@ fn authority_prepare_with_a_newer_epoch_still_yields_a_mid_backfill_attempt() {
     };
     assert_eq!(
         session.coordinated_drop_accept_prepare(moved_on, Some(0)),
-        Err(DropAbortReason::ParticipantLost),
-        "an authority that moved on means this endpoint missed a terminal close"
+        Ok(()),
+        "the word of one participant must not halt this session (#1305)"
     );
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    assert_eq!(active.operation, operation, "the attempt goes on");
 }
 
 #[test]
@@ -9056,6 +9040,7 @@ fn bounded_relay_fixture(
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     session.coordinated_drop.journal_cursor = cursor;
     (session, sent, local_report, operation, cut)
@@ -9303,6 +9288,7 @@ fn n16_removal_bounds_relayed_drop_control_journal_per_poll() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
 
     // Start the rotating slice mid-journal so the census observes the
@@ -9459,6 +9445,7 @@ fn bounded_relay_slice_pins_inventory_ready_and_backfill_content() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     assert_eq!(
         coordinated_drop_full_journal_count(CoordinatedDropPhase::Inventory, true, true, 3, 4, 2),
@@ -9609,6 +9596,7 @@ fn full_journal_at_the_relay_budget_keeps_canonical_order() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     assert_eq!(
         coordinated_drop_full_journal_count(CoordinatedDropPhase::Inventory, true, true, 3, 4, 1),
@@ -9715,6 +9703,7 @@ fn two_of_four_ready_witnesses_cannot_apply_a_commit() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     assert_eq!(
         session.coordinated_drop_apply_commit(commit),
@@ -9890,6 +9879,7 @@ fn coordinator_commit_waits_for_a_reachable_missing_witness() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
 
     // E=4 is still reachable, so a bare Ready quorum must not commit yet.
@@ -9994,6 +9984,7 @@ fn staged_post_inventory_backfill_attempt(
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     (operation, cut)
 }
@@ -10375,8 +10366,8 @@ fn donor_extension_is_relayed_once_per_node() {
         .expect("first announcement accepted");
     let before = report_count(&session);
     session
-        .coordinated_drop_accept_report_from(donor_report(operation, 1, Frame::new(2)), Some(2))
-        .expect("a relayed extension is accepted");
+        .coordinated_drop_accept_report_from(donor_report(operation, 1, Frame::new(2)), Some(1))
+        .expect("an extension is accepted");
     let after = report_count(&session);
     assert!(
         after > before,
@@ -10998,6 +10989,11 @@ fn committed_fence_mismatches_are_rejected_or_ignored_correctly() {
     );
     assert_eq!(
         session.coordinated_drop_accept_commit(commit, Some(1)),
+        Ok(()),
+        "one member may lie about it (#1305)"
+    );
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(3)),
         Err(DropAbortReason::ConflictingHistory)
     );
     // A fence for a DIFFERENT operation at the same cut is not an exact
@@ -11090,8 +11086,14 @@ fn commit_before_local_cut_adopts_the_certificate() {
         cut: Frame::new(10),
         cut_digest: 42,
     };
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(1)),
+        Ok(())
+    );
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    assert_eq!(active.cut, None, "one member alone does not decide (#1305)");
     session
-        .coordinated_drop_accept_commit(commit, Some(1))
+        .coordinated_drop_accept_commit(commit, Some(3))
         .expect("a commit before the local cut must stage the certificate");
     let active = session.coordinated_drop.active.as_ref().expect("active");
     assert_eq!(active.cut, Some(commit.cut));
@@ -11158,7 +11160,7 @@ fn partial_commit_mismatch_is_discarded_and_a_matching_commit_stages() {
                 cut: Frame::new(6),
                 cut_digest: 7,
             },
-            None,
+            Some(3),
         ),
         Ok(()),
         "a differing cut alone is a peer artifact; the locked cut stays authoritative"
@@ -11825,8 +11827,13 @@ fn single_peer_commit_for_a_competing_known_operation_cannot_fail_closed() {
     );
     assert_eq!(
         session.coordinated_drop_accept_commit(commit, Some(1)),
-        Err(DropAbortReason::ParticipantLost),
-        "a corroborated competing certificate makes the attempt yield"
+        Ok(())
+    );
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    assert_eq!(
+        (active.operation, active.cut),
+        (competing, Some(commit.cut)),
+        "the certificate of two members for the same removal is taken over"
     );
 }
 
@@ -12006,6 +12013,7 @@ fn multi_chunk_backfill_uses_each_chunks_grid_position() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     session
         .coordinated_drop_accept_report_from(donor_report(operation, 0, Frame::new(2)), Some(0))
@@ -12140,6 +12148,7 @@ fn announced_donor_must_cover_the_required_start() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     // Donor 1 announces a later start that does not cover the required
     // start (1); donor 2 announces the covering range. The deterministic
@@ -12322,6 +12331,7 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     for donor in [1_u16, 2] {
         session
@@ -12522,6 +12532,7 @@ fn inventory_donor_multi_chunk_reordered_installs() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     let plan = P2PSession::<TestConfig>::coordinated_drop_backfill_plan(
         targets.len(),
@@ -13455,6 +13466,7 @@ fn seed_inventory_attempt(
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
 }
 
@@ -13883,6 +13895,7 @@ fn coordinator_cut_announcement_requires_exact_shape_and_authority() {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
+            trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
         });
     };
     let announcement =
@@ -14065,6 +14078,7 @@ fn asymmetric_timeout_witness_omission_commits_majority_and_fails_omitted_closed
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
 
     majority
@@ -14204,6 +14218,7 @@ fn coordinated_drop_commit_rejects_empty_participant_certificate() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
 
     let result = session.coordinated_drop_apply_commit(DropCommit {
@@ -14461,6 +14476,7 @@ fn disconnected_target_commit_closes_reactivation_and_installs_the_fence() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     // The target timed out while the removal was in flight: it is already
     // disconnected at the exact committed generation.
@@ -16613,7 +16629,7 @@ fn repeated_request_preserves_the_earlier_failover_grace() {
 }
 
 #[test]
-fn coordinator_report_before_fallback_cut_blocks_adoption() {
+fn fallback_cut_is_adopted_if_a_heard_coordinator_does_not_decide() {
     let mut session = five_player_majority_session(PlayerHandle::new(2));
     let targets = vec![DropTarget {
         handle: 4,
@@ -16668,14 +16684,11 @@ fn coordinator_report_before_fallback_cut_blocks_adoption() {
     assert_eq!(
         result,
         Ok(()),
-        "a fallback cut is discarded after a coordinator report"
+        "a coordinator that is heard, but does not decide, is replaced (#1305)"
     );
     let active = session.coordinated_drop.active.as_ref().expect("active");
-    assert_eq!(active.acting_coordinator, None);
-    assert!(
-        active.cut.is_none(),
-        "the fallback cut must not be installed"
-    );
+    assert_eq!(active.acting_coordinator, Some(1));
+    assert_eq!(active.cut, Some(Frame::new(10)));
 }
 
 fn fallback_targets(handle: u16) -> Vec<DropTarget> {
@@ -16806,7 +16819,7 @@ fn fallback_prepare_keeps_the_lowest_operation() {
 }
 
 #[test]
-fn fallback_promotion_waits_for_grace_and_skips_two_survivors() {
+fn fallback_promotion_waits_for_grace_and_needs_enough_voters() {
     let mut session = five_player_majority_session(PlayerHandle::new(1));
     session
         .begin_coordinated_drop(PlayerHandle::new(4))
@@ -16839,8 +16852,8 @@ fn fallback_promotion_waits_for_grace_and_skips_two_survivors() {
         "the promotion is counted once (#1047)"
     );
 
-    // A strict majority of two survivors cannot fail over without one of
-    // them, so promotion must stay disabled at quorum == participants.
+    // Of two survivors both must vote. A takeover helps only while the coordinator is heard and
+    // can still vote, but does not decide (#1305).
     let mut builder = SessionBuilder::<TestConfig>::new()
         .with_num_players(3)
         .expect("three players")
@@ -16872,15 +16885,22 @@ fn fallback_promotion_waits_for_grace_and_skips_two_survivors() {
         .begin_coordinated_drop(PlayerHandle::new(2))
         .expect("two-survivor drop");
     age_active_grace(&mut three);
+    let acting = |session: &P2PSession<TestConfig>| {
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        active.acting_coordinator
+    };
+    let now = three.coordinated_drop_now();
+    let coordinator = three.player_reg.remotes.get_mut(&test_addr(9500));
+    let coordinator = coordinator.expect("the coordinator");
+    coordinator.set_last_recv_time_for_tests(now - COORDINATED_DROP_FALLBACK_GRACE);
     three.drive_coordinator_fallback();
-    assert!(
-        three
-            .coordinated_drop
-            .active
-            .as_ref()
-            .is_some_and(|active| active.acting_coordinator.is_none()),
-        "a two-survivor quorum cannot promote a fallback"
-    );
+    assert_eq!(acting(&three), None, "a silent coordinator cannot vote");
+    let coordinator = three.player_reg.remotes.get_mut(&test_addr(9500));
+    coordinator
+        .expect("the coordinator")
+        .set_last_recv_time_for_tests(now);
+    three.drive_coordinator_fallback();
+    assert_eq!(acting(&three), Some(1));
 }
 
 #[test]
@@ -17653,6 +17673,14 @@ fn evicted_coordinator_journal_cannot_release_an_heard_active_attempt() {
     if let Some(active) = session.coordinated_drop.active.as_mut() {
         active.started_at =
             now - COORDINATED_DROP_FALLBACK_GRACE - web_time::Duration::from_millis(1);
+        // It decided, and this session just voted for that.
+        active.cut = Some(Frame::new(10));
+        active.ready.set_lock_for_test(Some((Frame::new(10), 7)));
+        active
+            .ready
+            .record_locked(active.local_participant, Frame::new(10), 7)
+            .expect("the vote counts");
+        active.trust.voted_at = Some(now);
     }
     session.drive_coordinator_fallback();
     let active = session.coordinated_drop.active.as_ref().expect("active");
@@ -17675,16 +17703,17 @@ fn fallback_announcement_after_a_staged_commit_is_accepted() {
         .expect("active")
         .operation;
     // The fallback's commit overtakes its own cut announcement.
-    session
-        .coordinated_drop_accept_commit(
-            DropCommit {
-                operation,
-                cut: Frame::new(10),
-                cut_digest: 7,
-            },
-            Some(1),
-        )
-        .expect("the fallback certificate stages");
+    let commit = DropCommit {
+        operation,
+        cut: Frame::new(10),
+        cut_digest: 7,
+    };
+    for source in [1, 3] {
+        session
+            .coordinated_drop_accept_commit(commit, Some(source))
+            .expect("the certificate of two members stages");
+    }
+    age_active_grace(&mut session);
     assert_eq!(
         session
             .coordinated_drop
@@ -17702,12 +17731,11 @@ fn fallback_announcement_after_a_staged_commit_is_accepted() {
     assert_eq!(active.cut, Some(Frame::new(10)));
     assert_eq!(session.current_state(), SessionState::Running);
 
-    // A genuinely different cut from the acting fallback is an authority
-    // conflict and fails closed; the staged certificate is not replaced.
+    // A different cut from the acting fallback does not replace the certificate, nor halt.
     assert_eq!(
         session
             .coordinated_drop_accept_report_from(inventory_cut_report(operation, 1, 11), Some(1)),
-        Err(DropAbortReason::ConflictingHistory)
+        Ok(())
     );
     assert_eq!(
         session
@@ -17763,15 +17791,15 @@ fn a_participant_that_voted_never_votes_again() {
             },
             Some(0),
         );
-        assert!(session.halt_confirmed_ceiling.is_some(), "{reason:?}");
+        // Another survivor can still finish it (#1305).
+        assert_eq!(session.current_state(), SessionState::Running);
 
-        // Neither the coordinator's retry nor a local request opens an attempt.
+        // Neither the coordinator's retry nor a local request opens another attempt.
         let retry = DropOperationId {
             sequence: operation.sequence + 1,
             terminal_epoch: operation.terminal_epoch + 1,
             ..operation
         };
-        let sent = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
         let coordinator = session
             .player_reg
             .remotes
@@ -17788,20 +17816,17 @@ fn a_participant_that_voted_never_votes_again() {
             }),
         });
         assert_eq!(coordinator.received_drop_message_count(), 1, "{reason:?}");
-        assert!(session.remove_player(target).is_err(), "{reason:?}");
+        assert_eq!(session.remove_player(target), Ok(()), "{reason:?}");
         session.poll_coordinated_drop();
         session.poll_coordinated_drop();
-        assert!(session.coordinated_drop.active.is_none(), "{reason:?}");
-        assert_eq!(
-            sent_message_count(&session, crate::metrics::MessageKind::DropReport),
-            sent,
-            "{reason:?}"
-        );
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.operation, operation, "{reason:?}");
+        assert_eq!(active.cut, Some(Frame::new(10)), "{reason:?}");
     }
 }
 
 #[test]
-fn coordinator_conflicting_cut_after_a_fallback_lock_fails_closed() {
+fn coordinator_conflicting_cut_after_a_fallback_lock_is_ignored() {
     let mut session = five_player_majority_session(PlayerHandle::new(2));
     session
         .begin_coordinated_drop(PlayerHandle::new(4))
@@ -17812,16 +17837,17 @@ fn coordinator_conflicting_cut_after_a_fallback_lock_fails_closed() {
         .as_ref()
         .expect("active")
         .operation;
-    session
-        .coordinated_drop_accept_commit(
-            DropCommit {
-                operation,
-                cut: Frame::new(10),
-                cut_digest: 7,
-            },
-            Some(1),
-        )
-        .expect("fallback certificate stages");
+    let commit = DropCommit {
+        operation,
+        cut: Frame::new(10),
+        cut_digest: 7,
+    };
+    for source in [1, 3] {
+        session
+            .coordinated_drop_accept_commit(commit, Some(source))
+            .expect("the certificate of two members stages");
+    }
+    age_active_grace(&mut session);
     session
         .coordinated_drop_accept_report_from(inventory_cut_report(operation, 1, 10), Some(1))
         .expect("matching fallback announcement adopts");
@@ -17836,9 +17862,11 @@ fn coordinator_conflicting_cut_after_a_fallback_lock_fails_closed() {
     assert_eq!(
         session
             .coordinated_drop_accept_report_from(inventory_cut_report(operation, 0, 11), Some(0)),
-        Err(DropAbortReason::ConflictingHistory),
-        "a different cut from the deterministic coordinator must fail closed"
+        Ok(()),
+        "the coordinator alone must not halt this session (#1305)"
     );
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    assert_eq!(active.cut, Some(Frame::new(10)));
 }
 
 #[test]
@@ -18500,6 +18528,7 @@ fn commit_rejects_a_cut_below_the_admitted_hold() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
 
     assert_eq!(
@@ -18605,6 +18634,7 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
+            trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
         });
 
         confirm_through(&mut session, Frame::new(3));
@@ -18684,6 +18714,7 @@ fn ready_commit_attempt_for_relay_tests(
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     commit
 }
@@ -19574,9 +19605,10 @@ fn ready_conflicts_are_authority_scoped() {
 
     assert_eq!(
         session.coordinated_drop_accept_report_from(ready_report(operation, 0, 11, 7), Some(0)),
-        Err(DropAbortReason::ConflictingHistory),
-        "the coordinator's conflicting Ready fails closed"
+        Ok(()),
+        "the coordinator alone must not halt this session either (#1305)"
     );
+    assert_eq!(session.current_state(), SessionState::Running);
 }
 
 #[test]
@@ -19650,9 +19682,10 @@ fn committed_report_conflicts_are_authority_scoped() {
     };
     assert_eq!(
         session.coordinated_drop_accept_report_from(authority_conflict, Some(0)),
-        Err(DropAbortReason::ConflictingHistory),
-        "the coordinator's conflicting Committed report fails closed"
+        Ok(()),
+        "the coordinator alone must not halt this session either (#1305)"
     );
+    assert_eq!(session.current_state(), SessionState::Running);
 }
 
 #[test]
@@ -19819,7 +19852,7 @@ fn fallback_cut_adoption_requires_grace_fallback_sender_and_quiet_coordinator() 
 }
 
 #[test]
-fn fallback_ready_adoption_requires_grace_fallback_sender_and_quiet_coordinator() {
+fn fallback_ready_adoption_requires_grace_and_fallback_sender() {
     // After the grace, the fallback Ready is adopted.
     let mut adopted = five_player_majority_session(PlayerHandle::new(2));
     adopted
@@ -19860,9 +19893,8 @@ fn fallback_ready_adoption_requires_grace_fallback_sender_and_quiet_coordinator(
         .as_ref()
         .is_some_and(|active| active.acting_coordinator.is_none() && active.cut.is_none()));
 
-    // A non-fallback sender, the coordinator itself, a heard coordinator,
-    // and a recorded coordinator operation are all ignored.
-    for (local, sender, heard) in [(2_u16, 3_u16, false), (0, 1, false), (2, 1, true)] {
+    // A non-fallback sender is ignored, and the coordinator itself does not adopt.
+    for (local, sender) in [(2_u16, 3_u16), (0, 1)] {
         let mut session = five_player_majority_session(PlayerHandle::new(usize::from(local)));
         session
             .begin_coordinated_drop(PlayerHandle::new(4))
@@ -19874,9 +19906,6 @@ fn fallback_ready_adoption_requires_grace_fallback_sender_and_quiet_coordinator(
             .as_ref()
             .expect("active")
             .operation;
-        if heard {
-            session.coordinated_drop_record_coordinator_heard(operation);
-        }
         session
             .coordinated_drop_accept_report_from(
                 ready_report(operation, sender, 10, 42),
@@ -19889,7 +19918,7 @@ fn fallback_ready_adoption_requires_grace_fallback_sender_and_quiet_coordinator(
                 .active
                 .as_ref()
                 .is_some_and(|active| active.acting_coordinator.is_none() && active.cut.is_none()),
-            "local={local} sender={sender} heard={heard} must not adopt"
+            "local={local} sender={sender} must not adopt"
         );
     }
 
@@ -20249,6 +20278,7 @@ fn coordinated_drop_confirmation_invalidation_covers_every_live_state() {
         acting_coordinator: None,
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
     assert!(
         session.coordinated_drop_may_change_confirmation(),
@@ -30070,7 +30100,7 @@ mod npeer_mesh {
     #[test]
     fn survivors_with_different_inputs_at_the_cut_never_commit_both() {
         for (lied_to, alone) in [
-            (&[0][..], None),
+            (&[0][..], Some(0)),
             (&[1], Some(1)),
             (&[3], Some(3)),
             (&[0, 1], None),

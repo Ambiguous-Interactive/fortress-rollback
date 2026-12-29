@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::network::messages::{
     DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare, DropReceipt,
-    DropReport, DropTarget,
+    DropReport, DropReportStage, DropTarget,
 };
 use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::sessions::terminal_epoch::TerminalEpochTable;
@@ -107,6 +107,27 @@ pub(crate) struct CoordinatedDropAttempt<A> {
     /// silent.
     pub(crate) coordinator_heard_at: Option<web_time::Instant>,
     pub(crate) started_at: web_time::Instant,
+    pub(crate) trust: RemovalTrust,
+}
+
+/// What this session noticed about the other participants of one attempt (#1305). Bounded by the
+/// participant set.
+#[derive(Debug, Default)]
+pub(crate) struct RemovalTrust {
+    pub(crate) cut_at: Option<web_time::Instant>,
+    pub(crate) voted_at: Option<web_time::Instant>,
+    /// The coordinator ended the attempt.
+    pub(crate) coordinator_gave_up: bool,
+    /// When the first attempt at this removal began.
+    pub(crate) first_try_at: Option<web_time::Instant>,
+    /// The cut and digest of a certificate that two other members hold.
+    pub(crate) certified: Option<(Frame, u64)>,
+    /// Which reports each participant sent here itself.
+    pub(crate) spoke: BTreeSet<(u16, DropReportStage)>,
+    /// They claimed inputs that never came.
+    pub(crate) distrusted: BTreeSet<u16>,
+    /// The latest vote of each participant that does not match this session's.
+    pub(crate) other_votes: BTreeMap<u16, (Frame, u64)>,
 }
 
 /// A non-coordinator prepare retained while the deterministic coordinator is
@@ -332,6 +353,8 @@ pub(crate) struct CoordinatedDropState<A> {
     /// acceptable generations per remote endpoint, so the map is bounded by
     /// twice the roster (`alloc-bound` at insertion).
     pub(crate) terminal_epochs: TerminalEpochTable,
+    /// The removal of the last attempt, without its number, and when the first attempt at it began.
+    pub(crate) first_try: Option<((u16, u16, u64, u64), web_time::Instant)>,
     /// Recently rejected superseded prepares, bounded to one per player.
     pub(crate) rejected: VecDeque<RejectedDropOperation>,
     /// Targets of an uncertified attempt that a failed-closed session abandoned.
@@ -385,6 +408,7 @@ impl<A> Default for CoordinatedDropState<A> {
             closed: VecDeque::new(),
             terminal_targets: BTreeMap::new(),
             terminal_epochs: TerminalEpochTable::default(),
+            first_try: None,
             rejected: VecDeque::new(),
             halted_targets: std::collections::BTreeSet::new(),
             retiring: BTreeMap::new(),

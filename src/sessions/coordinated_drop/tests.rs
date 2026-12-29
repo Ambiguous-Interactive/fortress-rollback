@@ -132,6 +132,7 @@ fn attempt_with_buffered_grid() -> CoordinatedDropAttempt<()> {
         acting_coordinator: Some(2),
         coordinator_heard_at: None,
         started_at: now,
+        trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     }
 }
 

@@ -999,8 +999,13 @@ impl<T: Config> P2PSession<T> {
             .values()
             .any(|fence| fence.operation == commit.operation && fence.cut != commit.cut)
         {
-            // Two different cuts for one operation can never both be applied.
-            return Err(DropAbortReason::ConflictingHistory);
+            // Two different cuts for one operation can never both be applied. One member alone may
+            // lie about it (#1305).
+            return if self.coordinated_drop_unseen_commit_corroborated(commit, source) {
+                Err(DropAbortReason::ConflictingHistory)
+            } else {
+                Ok(())
+            };
         }
         // An unknown certificate carries no participant or target set to
         // verify, so the operation's embedded coordinator and that handle's
@@ -1061,6 +1066,9 @@ impl<T: Config> P2PSession<T> {
             ),
             (Some(active), false) if active != commit.operation
         ) {
+            if self.removal_adopt_certificate(commit) {
+                return Ok(());
+            }
             self.coordinated_drop_halt_on_unknown_commit(commit);
             return Ok(());
         }
@@ -1070,6 +1078,15 @@ impl<T: Config> P2PSession<T> {
             .as_ref()
             .map(|active| active.operation)
         else {
+            // An unknown one has the word of two members already. One alone must not halt this
+            // session, or make it join (#1305).
+            if known_operation && !self.coordinated_drop_unseen_commit_corroborated(commit, source)
+            {
+                return Ok(());
+            }
+            if self.removal_join_certificate(commit) {
+                return Ok(());
+            }
             // The commit is for an operation this session never observed. It is
             // either a stale retransmission (already closed) or this session was
             // omitted from the certificate (including being the drop target).
@@ -1088,6 +1105,17 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         };
         if active_operation != commit.operation {
+            let same_removal = Self::coordinated_drop_operation_identity(commit.operation)
+                == Self::coordinated_drop_operation_identity(active_operation);
+            if same_removal {
+                if self.coordinated_drop_unseen_commit_corroborated(commit, source)
+                    && !self.removal_adopt_certificate(commit)
+                {
+                    self.cap_at_unapplied_cut(&commit);
+                    return Err(DropAbortReason::ParticipantLost);
+                }
+                return Ok(());
+            }
             if Self::coordinated_drop_operation_cmp(commit.operation, active_operation)
                 == std::cmp::Ordering::Less
             {
@@ -1119,27 +1147,39 @@ impl<T: Config> P2PSession<T> {
             // window before borrowing the attempt mutably.
             self.coordinated_drop_record_coordinator_heard(commit.operation);
         }
+        // A lone participant that is not the authority could halt the others with a false
+        // certificate while the authority is still there to send the true one (#1305).
+        let corroborated = self.coordinated_drop_unseen_commit_corroborated(commit, source);
+        let trusted = corroborated || self.removal_source_may_decide(source);
+        let Some(active) = self.coordinated_drop.active.as_mut().filter(|_| trusted) else {
+            return Ok(());
+        };
+        // This session confirmed more, so it cannot apply the cut. Two members that hold the
+        // certificate play on without it, though, and then it must halt.
+        if commit.cut < active.held_at {
+            if corroborated {
+                self.cap_at_unapplied_cut(&commit);
+                return Err(DropAbortReason::ConflictingHistory);
+            }
+            return Ok(());
+        }
+        if corroborated {
+            active.trust.certified = Some((commit.cut, commit.cut_digest));
+        }
         // The transport source may be a relay rather than the committer, so it
         // is not counted as a ready witness here. Ready/Committed *reports*
         // carry their participant identity and supply the quorum evidence.
-        let effective_authority = self
-            .coordinated_drop
-            .active
-            .as_ref()
-            .filter(|active| active.operation == commit.operation)
-            .and_then(CoordinatedDropAttempt::effective_coordinator);
-        let conflicting_authority =
-            Self::source_has_authority(source, commit.operation.coordinator, effective_authority);
-        let Some(active) = self.coordinated_drop.active.as_mut() else {
+        if Self::coordinated_drop_stage_commit_locked(active, commit, None).is_ok() {
             return Ok(());
-        };
-        match Self::coordinated_drop_stage_commit_locked(active, commit, None) {
-            Ok(_relay) => Ok(()),
-            Err(reason) if conflicting_authority => Err(reason),
-            Err(reason) => {
-                Self::coordinated_drop_discard_artifact("commit", reason);
-                Ok(())
-            },
         }
+        // The latest word of an authority counts until this session has voted. A certificate that
+        // two members hold is final, whatever this session voted for.
+        if corroborated {
+            Self::removal_reset_cut(active);
+        } else if !Self::removal_forget_cut(active) {
+            Self::coordinated_drop_discard_artifact("commit", DropAbortReason::ConflictingHistory);
+            return Ok(());
+        }
+        Self::coordinated_drop_stage_commit_locked(active, commit, None).map(|_relay| ())
     }
 }

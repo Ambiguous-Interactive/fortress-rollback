@@ -5,14 +5,17 @@
 
 # Fortress Rollback Formal Specification
 
-**Version:** 1.14
-**Date:** December 25, 2026
+**Version:** 1.15
+**Date:** December 29, 2026
 **Status:** Complete
 
 This document provides a formal specification of Fortress Rollback's core components, invariants, and correctness properties. It serves as the foundation for formal verification using TLA+, Z3, and Kani.
 
 ## Changelog
 
+- **v1.15 (2026-12-29):** `RemovalCertificateAgreement.tla` has participants
+  that say anything (`LIARS`, #1305). Three votes of four are safe with one of
+  them. Two of three, and one of two, are not.
 - **v1.14 (2026-12-25):** Added SAFE-12c and `RemovalCertificateAgreement.tla`:
   two authorities, retries and an equivocating target cannot make two
   participants commit different certificates for one removal (#573). The digest
@@ -1181,6 +1184,10 @@ histories agree.
 participants, two authorities, two cuts, and two attempts. A smaller quorum
 (`_SmallQuorum`), digest-blind counting (`_CountByCut`), and a second vote
 (`_VoteAgain`) are enforced counterexamples, and so is the limit (`_BelowCut`).
+One lying participant (`_Liar`, `_LyingCoordinator`) changes nothing with three
+votes of four. Two votes of three are safe without a liar
+(`_ThreeSurvivorsTwoVotes`), and not with one (`_ThreeSurvivorsTwoVotesLiar`).
+Of two survivors, both must vote (`_TwoSurvivors`, `_TwoSurvivorsOneVote`).
 On real sessions:
 `survivors_with_different_inputs_at_the_cut_never_commit_both` and
 `survivors_with_different_inputs_below_the_cut_report_a_desync`.
@@ -1248,6 +1255,7 @@ and Kani harnesses named above are the production controls.
 
 | Version | Date       | Changes                                                      |
 | ------- | ---------- | ------------------------------------------------------------ |
+| 1.15    | 2026-12-29 | `RemovalCertificateAgreement.tla` checks participants that lie (#1305) |
 | 1.14    | 2026-12-25 | Added SAFE-12c and `RemovalCertificateAgreement.tla`: one certificate per removal with two authorities, retries and an equivocating target (#573); the digest covers the cut frame only |
 | 1.13    | 2026-12-13 | Added SAFE-12b and `MembershipEpochChain.tla`: removal certificates need a strict majority of the pre-removal epoch, target included (#980); the survivor-only rule is an enforced expected-fail |
 | 1.12    | 2026-12-07 | Added shared-premise controls to the 26 previously uncontrolled model-only Z3 rows (25 positive witnesses + the frame-discard boundary mutation); the other three keep existing controls; classification unchanged |

@@ -341,6 +341,49 @@ without a lie send the same bytes at the same time as before.
 Two liars can still halt a session. An explicit `remove_player` of one player is still carried out by
 the others without a check of their own.
 
+## A dishonest survivor
+
+Source: `src/sessions/p2p_session/removal_trust.rs`.
+
+A removal used to believe each message, and to halt when two of them did not fit together. So one
+wrong word of one survivor could stop the others (#1305). Now one participant cannot decide alone, and
+a word that does not fit is ignored:
+
+1. **Each speaks only for itself.** A report that somebody passes on counts only if its author is not
+   heard, or does not send its own.
+2. **A certificate needs two.** One from a participant that does not lead the removal counts once a
+   second member holds the same, or if the leader is silent. If two hold it, it is final.
+3. **The leader may change its mind** about the cut until this session has voted. After that, another
+   word is ignored. Nobody votes twice.
+4. **Nobody waits long.** A participant that is heard, but does not do its part within 0.5 s, is left
+   out of the decision. One that claimed inputs which never came is left out too.
+5. **A leader that does not decide is replaced** after 1 s, also if it is heard. It gets no more time by
+   starting again. Its number for the attempt does not matter: the certificate names the removal.
+
+What one liar can still do depends on the number of players in the match, counted before the removal:
+
+| Players | Votes needed | One liar |
+| ---: | ---: | --- |
+| 3 | both survivors | can always stop the match, but not split it |
+| 4 | 3, or 2 (see below) | can stop it in one case: it leads, and names two possible cuts |
+| 5 or more | a strict majority | found no way to stop it |
+
+**Why nothing helps with 3 players.** Two survivors are left. If both must vote, one can refuse. If one
+vote were enough, two honest players could each decide for another cut. The model finds that match
+(`RemovalCertificateAgreement_TwoSurvivorsOneVote.cfg`).
+
+**Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
+enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
+did not vote for another possible cut. Without a liar, two votes are always safe
+(`_ThreeSurvivorsTwoVotes.cfg`). With one they are not (`_ThreeSurvivorsTwoVotesLiar.cfg`): a leader can
+give each of the other two a different cut. The third condition stops that, because each of the two then
+sees the vote of the other. The model has no time, so it does not check this condition; the simulations
+do. With 5 players, 3 of 4 votes are safe whoever lies (`_Liar.cfg`, `_LyingCoordinator.cfg`).
+
+The simulations change every field of every removal message, one at a time, while a player crashes, and
+also invent messages in the name of others: 22,194 matches with 3 to 5 players. No two honest players
+ever got different matches. Honest removals take as long as before.
+
 ## A halted player
 
 Source: `P2PSession::prepare_timeouts` in `src/sessions/p2p_session/lifecycle.rs` and
