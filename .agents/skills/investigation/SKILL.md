@@ -191,7 +191,7 @@ Common desync causes:
 ## Phase 5: Close the Class
 
 A fix for one case is not done until the next case of the same kind would fail something. An audit of
-100 merged pull requests (2026-12-29, #1106 to #1296) found 37 good fixes whose class stayed open;
+100 merged pull requests (2026-12-29, #1313) found 37 good repairs whose class stayed open;
 several classes took five or more fixes, one case at a time.
 
 Answer three questions in the PR, under "Root cause":

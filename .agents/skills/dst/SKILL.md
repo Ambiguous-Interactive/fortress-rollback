@@ -39,7 +39,7 @@ if buggify() {  // ~25% chance when enabled, deterministic from seed
 ## Do Not Depend on One Moment
 
 A test with one seed or one step number passes or fails by luck when the timing moves. The nightly
-soak used one seed and passed, while about half of 24 seeds failed (#1304).
+soak used one seed and passed. With more frequent rejoins, about half of 24 seeds failed (#1304).
 
 - Start a fault on a condition ("a removal is running and no cut is known"), not at a step. If that is
   not possible, sweep the moments around it.
