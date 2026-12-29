@@ -673,6 +673,13 @@ fn spectator_follows_through_removals_and_rejoins_over_many_seeds() {
                         behind <= MAX_SPECTATOR_LAG_FRAMES,
                         "{n_players} players, seed {seed:#x}: the spectator is {behind} behind"
                     );
+                    let errors = soak
+                        .spectator_observer
+                        .violations_at_severity(ViolationSeverity::Error);
+                    assert!(
+                        errors.is_empty(),
+                        "{n_players} players, seed {seed:#x}: {errors:?}"
+                    );
                     return Ok(());
                 }
                 panic!("only {} rejoins", soak.hot_joins_completed);

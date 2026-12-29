@@ -2570,7 +2570,9 @@ fn spectator_failover_survives_configured_host_kill_under_partition() {
         Some(2),
         "the spectator must keep the two hosts that play on"
     );
+    // The partition starts at step 80, so no player had confirmed frame 80 by then.
     let majority = partitioned_report.final_confirmed[1];
+    assert!(majority > 80 + 60, "the majority plays on: {majority}");
     assert!(
         partitioned_report.spectator_max_frame >= Some(majority - 60),
         "the spectator must follow the majority to {majority}: {:?}",
