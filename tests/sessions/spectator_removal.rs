@@ -85,6 +85,15 @@ fn addr(index: usize) -> SocketAddr {
 
 impl Match {
     fn new(players: usize, delay: Duration, seed: u64) -> Result<Self, FortressError> {
+        Self::with(players, delay, seed, DisconnectBehavior::ContinueWithout)
+    }
+
+    fn with(
+        players: usize,
+        delay: Duration,
+        seed: u64,
+        behavior: DisconnectBehavior,
+    ) -> Result<Self, FortressError> {
         let clock = TestClock::new();
         let net = SimNet::new(seed, clock.as_protocol_clock());
         net.set_default_policy(LinkPolicy {
@@ -104,7 +113,7 @@ impl Match {
             let mut builder = SessionBuilder::<StubConfig>::new()
                 .with_num_players(players)?
                 .with_protocol_config(protocol(local as u64))
-                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+                .with_disconnect_behavior(behavior);
             for (peer, &peer_addr) in addrs.iter().enumerate() {
                 let kind = if peer == local {
                     PlayerType::Local
@@ -307,6 +316,36 @@ fn spectator_plays_on_when_one_of_3_or_4_players_is_cut_off() {
 #[test]
 fn spectator_plays_on_when_one_of_5_players_is_cut_off() {
     sweep(5, Leaves::CutOff);
+}
+
+/// Nobody plays on after a halt, so the spectators see the match to its last confirmed frame.
+#[test]
+fn spectator_sees_the_whole_match_when_it_ends() {
+    for players in 2..=4 {
+        for delay in [4, 40, 100] {
+            let delay = Duration::from_millis(delay);
+            let mut game = Match::with(players, delay, 7, DisconnectBehavior::Halt).expect("valid");
+            // The last player crashes, and the first host notices it by itself.
+            for now in 0..700 {
+                if now == 300 {
+                    for player in 1..players {
+                        game.net.detach(game.addrs[player]);
+                    }
+                }
+                let ended = game.step(now, (now >= 300).then_some(1));
+                if let Err(error) = ended {
+                    let over = matches!(error, FortressError::SpectatorStreamEnded { .. });
+                    assert!(over && now > 300, "{error}");
+                    break;
+                }
+            }
+            assert_eq!(
+                game.watched.state.frame,
+                game.players[0].0.confirmed_frame().as_i32() + 1,
+                "{players} players, {delay:?}"
+            );
+        }
+    }
 }
 
 /// A host that halts leaves its spectators, but only after they have every frame that it sent.

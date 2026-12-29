@@ -375,8 +375,14 @@ Two things broke this rule when a player was removed who was still connected (#1
 - A session counts its own inputs as final when it makes them. Now it sends spectators only the frames
   for which every connected player reports its inputs.
 
-The second rule makes spectators of a two-player match trail by about one more one-way trip. With three
-or more players the reports of the others already took that long.
+The second rule makes the spectators of a two-player match trail by about one more one-way trip. So do
+those of a host that is farther from the other players than they are from each other. Otherwise the
+reports of the others already took that long.
+
+A host that halts under `DisconnectBehavior::Halt` sends its spectators everything it confirmed, because
+nobody plays on. Under `ContinueWithout` another player may go on from an earlier frame, so the last own
+inputs that no player reported stay back. While the others are paused, they report nothing new, and the
+spectators wait at the same place.
 
 The rules do not cover these cases:
 

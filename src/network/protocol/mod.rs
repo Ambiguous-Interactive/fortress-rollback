@@ -1430,7 +1430,7 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     fn halt_goodbye_due(&self, now: Instant) -> bool {
-        // A spectator still gets the frames that were final before the halt.
+        // A spectator still gets the frames that were sent to it.
         let owes_frames = self.on_spectator_link() && !self.pending_output.is_empty();
         self.halted
             && !owes_frames

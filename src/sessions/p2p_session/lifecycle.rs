@@ -204,6 +204,16 @@ impl<T: Config> P2PSession<T> {
     pub(super) fn prepare_timeouts(&mut self) {
         // Otherwise a spectator waits for this session instead of following another host (#1304).
         let halted = self.halt_confirmed_ceiling.is_some();
+        if halted && self.disconnect_behavior == DisconnectBehavior::Halt {
+            if let Err(error) = self.send_confirmed_inputs_to_spectators(self.confirmed_frame()) {
+                report_violation!(
+                    ViolationSeverity::Warning,
+                    ViolationKind::InternalError,
+                    "could not send the last frames to the spectators: {}",
+                    error
+                );
+            }
+        }
         for endpoint in self.player_reg.spectators.values_mut() {
             endpoint.set_halted(halted);
         }
@@ -976,13 +986,18 @@ impl<T: Config> P2PSession<T> {
     ///
     /// [`Self::confirmed_frame_fold`] takes the own inputs as final when they are made. A removal
     /// can still cut off those that no survivor holds, so spectators must not see them yet (#1304).
+    /// If the match is over for everybody, only a removal that already happened can.
     fn own_inputs_held_by_every_player(&self) -> Frame {
+        let over = self.halt_confirmed_ceiling.is_some()
+            && self.disconnect_behavior == DisconnectBehavior::Halt;
         self.fold_endpoints()
             .flat_map(|endpoint| {
                 self.player_reg
                     .local_player_handles_iter()
-                    .map(|handle| endpoint.peer_connect_status(handle).last_frame)
+                    .map(|handle| endpoint.peer_connect_status(handle))
             })
+            .filter(|status| !over || status.disconnected)
+            .map(|status| status.last_frame)
             .min()
             .unwrap_or(Frame::new(i32::MAX))
     }

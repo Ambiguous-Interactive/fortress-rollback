@@ -2111,8 +2111,9 @@ impl<T: Config> P2PSession<T> {
     ///
     /// # Spectator endpoints at the same address
     ///
-    /// Only the endpoint `player_handle` refers to is disconnected. A Remote and a `Spectator`
-    /// registered at the same address are independent, and the other one keeps running.
+    /// A Remote and a `Spectator` registered at the same address are independent. With a spectator
+    /// handle, the Remote one keeps running. With a remote handle the session is over, so every
+    /// spectator gets the last frames and a goodbye.
     ///
     /// # In-flight hot-join reactivation (hot-join feature)
     ///
