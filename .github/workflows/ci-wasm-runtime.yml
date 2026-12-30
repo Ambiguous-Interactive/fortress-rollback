@@ -55,7 +55,7 @@ jobs:
 
       - name: Install wasm-bindgen CLI for browser runtime tests
         if: inputs.target == 'wasm32-unknown-unknown'
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: wasm-bindgen-cli@0.2.130
 
@@ -86,7 +86,7 @@ jobs:
 
       - name: Install wasmtime for the wasip1 runtime probe
         if: inputs.target == 'wasm32-wasip1'
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: wasmtime
 
