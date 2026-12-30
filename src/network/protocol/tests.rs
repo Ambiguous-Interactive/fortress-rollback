@@ -6731,9 +6731,45 @@ fn an_input_packet_moves_the_oldest_kept_input_up_to_its_reference() {
     };
     assert_eq!(receive(1, 30), (Some(0), 30), "the sender has no ack yet");
     assert_eq!(receive(11, 40), (Some(10), 40));
-    // An older packet that arrives late lowers nothing, and the next one still decodes.
-    assert_eq!(receive(5, 39), (Some(10), 40));
     assert_eq!(receive(12, 41), (Some(11), 41));
+}
+
+#[test]
+fn a_late_input_packet_does_not_lower_the_oldest_kept_input() {
+    let mut protocol = running_protocol_with_frame_zero();
+    protocol.max_prediction = PredictionWindow::new(1);
+    // Keeps everything, so that the late packet can still be read.
+    protocol.protocol_config.input_history_multiplier = 100;
+    for (start, end) in [(1, 30), (11, 40), (5, 42)] {
+        let reference = protocol.recv_inputs[&protocol.last_recv_frame()]
+            .bytes
+            .clone();
+        let frames = (start..=end).map(|_| &reference);
+        protocol.on_input(&Input {
+            start_frame: Frame::new(start),
+            ack_frame: Frame::NULL,
+            bytes: crate::network::compression::encode(&reference, frames),
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+            ..Input::default()
+        });
+        assert_eq!(protocol.last_recv_frame(), Frame::new(end));
+    }
+    protocol.protocol_config.input_history_multiplier = 1;
+    protocol.prune_recv_inputs();
+    let oldest = protocol.recv_inputs.keys().next();
+    assert_eq!(oldest, Some(&Frame::new(10)));
+}
+
+/// Without a packet of the peer, only the limit bounds what is kept.
+#[test]
+fn copies_from_others_do_not_pile_up() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    let copy = vec![0; protocol.input_frame_width()];
+    let limit = protocol.protocol_config.pending_output_limit;
+    for frame in (0..).take(limit * 3) {
+        assert!(protocol.accept_relayed_input(Frame::new(frame), &copy));
+    }
+    assert_eq!(protocol.recv_inputs.len(), limit + 1);
 }
 
 /// Test that first input (when no previous non-NULL input exists) is accepted
