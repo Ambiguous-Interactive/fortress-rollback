@@ -1,10 +1,11 @@
-"""A release waits for green nightly lanes on the same src/ (#1311)."""
+"""A release waits for green nightly lanes on the same code (#1311)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ import nightly_gate  # noqa: E402
 from nightly_gate import Run, Verdict  # noqa: E402
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-# Commits `a` and `docs` have the same src/. `old` has another one.
+# Commits `a` and `docs` have the same code. `old` has another one.
 TREES = {"a": "tree", "docs": "tree", "old": "other"}
 
 
@@ -110,6 +111,7 @@ def test_missing_lanes_are_started_once_and_awaited() -> None:
     assert waits([green], 9) == (green, [], 0)
     assert waits([red], 9) == (red, [], 0)
     # GitHub may list the new run late: a second look must not start another one.
+    assert waits([running, idle, idle, green], 9) == (green, ["a"], 3), "cancelled"
     assert waits([idle, idle, running, green], 9) == (green, ["a"], 3)
     assert waits([running, red], 9) == (red, [], 1)
     assert waits([idle, running, running], 2) == (running, ["a"], 2)
@@ -149,7 +151,10 @@ def test_command_starts_the_lanes_and_knows_newer_commits(
             started.append(path.split("/")[-2])
             return ""
         if "/git/trees/" in path:
-            return '{"tree": [{"path": "src", "sha": "tree"}]}'
+            assert path.endswith("/newer")
+            entries = [{"path": it, "sha": it.upper()} for it in nightly_gate.CODE]
+            other = {"path": "README.md", "sha": "0"}
+            return json.dumps({"tree": [other, *entries]})
         new = {
             "head_sha": "newer",
             "conclusion": "success",
@@ -159,13 +164,46 @@ def test_command_starts_the_lanes_and_knows_newer_commits(
         return json.dumps({"workflow_runs": [new] if len(started) == 3 else []})
 
     monkeypatch.setattr(nightly_gate, "_output", github)
-    monkeypatch.setattr(nightly_gate, "source_tree", TREES.get)
+    here = " ".join(it.upper() for it in nightly_gate.CODE)
+    monkeypatch.setattr(nightly_gate, "code_at", {"a": here}.get)
     monkeypatch.setattr(nightly_gate.wait_for, "__defaults__", (lambda _: None,))
     options = argparse.Namespace(
         repository="o/r", branch="main", commit="a", start_missing=start, wait_minutes=1
     )
     assert (nightly_gate.problems_for(options) == []) is start
     assert started == (list(nightly_gate.LANES) if start else [])
+
+
+def test_dependencies_and_the_rust_version_are_part_of_the_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        command = ["git", "-C", str(tmp_path), *identity, *args]
+        return subprocess.run(
+            command, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(path: str) -> str | None:
+        file = tmp_path / path
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(f"{path} {len(git('log', '--all', '--format=%H'))}\n")
+        git("add", "-A")
+        git("commit", "-qm", path)
+        return nightly_gate.code_at("HEAD")
+
+    git("init", "-q")
+    monkeypatch.chdir(tmp_path)
+    git("commit", "-qm", "empty", "--allow-empty")
+    files = ["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"]
+    assert [commit(path) for path in files] == [None] * 3
+    seen = [commit("src/lib.rs")]
+    assert seen[0] is not None
+    for path in [*files, "src/lib.rs"]:
+        seen.append(commit(path))
+    assert len(set(seen)) == 5
+    assert commit("README.md") == seen[-1]
+    assert nightly_gate.code_at("0" * 40) is None
 
 
 def test_both_release_workflows_ask_the_gate() -> None:

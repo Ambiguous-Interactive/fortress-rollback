@@ -952,7 +952,12 @@ PINNED_INSTALLERS = {
     LOCAL_INSTALLER,
     "./.github/actions/install-pinned-release",
 }
-CARGO = re.compile(r"(?:^|[\s;&|(])(?:cargo|cross|wasm-pack|rustc)\s", re.MULTILINE)
+# The script tests call cargo from several processes. If its version is missing, each of them
+# installs it at the same time, and some see half of it.
+CARGO = re.compile(
+    r"(?:^|[\s;&|(])(?:cargo|cross|wasm-pack|rustc|pytest\s+scripts/tests/)\s",
+    re.MULTILINE,
+)
 
 
 def test_jobs_that_build_rust_install_the_pinned_version_first() -> None:

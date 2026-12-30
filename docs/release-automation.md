@@ -37,10 +37,13 @@ labels or a previous workflow run's memory.
 
 Before it prepares a release, the conductor runs `scripts/release/nightly_gate.py`. The newest finished
 run of each nightly lane (network, simulation, and fuzz) must have succeeded on a commit with the same
-`src/`. Every run tests new seeds, so a later failure on the same code counts. The conductor starts the
-lanes that have not tested this `src/` yet, and waits up to 80 minutes. If a lane is red, or has no result
-by then, the decision is `blocked` and the run is red. The next weekly run tries again. The manual `Release - Prepare PR` workflow fails instead, and its dry run only
-reports. To try the check without a release:
+`src/`, `Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`. Every run tests new seeds, so a later
+failure on the same code counts. The conductor starts the lanes that have not tested this code yet, and
+waits up to 80 minutes. If a lane is red, or has no result by then, the decision is `blocked` and the run
+is red. The next weekly run tries again. The manual `Release - Prepare PR` workflow fails instead, and its
+dry run only reports. Nothing checks the lanes again between the release PR and publishing.
+
+To try the check without a release:
 
 ```bash
 python3 scripts/release/nightly_gate.py --repository OWNER/REPO --branch main

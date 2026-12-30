@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check that the nightly lanes are green on the code that a release would ship (#1311).
 
-A lane is green if its newest finished run on a commit with the same `src/` succeeded.
-Every run tests new seeds, so a later failure on the same `src/` counts, and an older
-success does not hide it. On most days `src/` changed after the nightly runs, so
-`--start-missing` starts the lanes that have not tested it, and `--wait-minutes` waits.
+A lane is green if its newest finished run on a commit with the same code succeeded: the
+same `src/`, dependencies and Rust version. Every run tests new seeds, so a later failure
+on the same code counts, and an older success does not hide it. On most days the code
+changed after the nightly runs, so `--start-missing` starts the lanes that have not tested
+it, and `--wait-minutes` waits.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ LANES = (
     "ci-simulation-nightly.yml",
     "ci-fuzz-nightly.yml",
 )
+# What decides how the released code behaves.
+CODE = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "src")
 # A cancelled or skipped run says nothing about the code.
 VERDICTS = {"success", "failure", "timed_out", "startup_failure"}
 
@@ -47,7 +50,7 @@ class Verdict:
 
     red: dict[str, str]
     untested: dict[str, str]
-    """Lanes without a finished run on this `src/`."""
+    """Lanes without a finished run on this code."""
     idle: list[str]
     """Those of them that are not running on it now."""
 
@@ -56,16 +59,16 @@ class Verdict:
 
 
 def judge(
-    lanes: dict[str, list[Run]], tree: str, tree_of: Callable[[str], str | None]
+    lanes: dict[str, list[Run]], code: str, code_of: Callable[[str], str | None]
 ) -> Verdict:
-    """Compare the runs of each lane with the `src/` that a release would ship."""
+    """Compare the runs of each lane with the code that a release would ship."""
     verdict = Verdict(red={}, untested={}, idle=[])
     for lane, runs in lanes.items():
-        same = [run for run in runs if tree_of(run.head_sha) == tree]
+        same = [run for run in runs if code_of(run.head_sha) == code]
         finished = [run for run in same if run.conclusion in VERDICTS]
         newest = max(finished, key=lambda run: run.created_at, default=None)
         if newest is None:
-            verdict.untested[lane] = "no finished run on this src/ yet"
+            verdict.untested[lane] = "no finished run on this code yet"
             if all(run.conclusion for run in same):
                 verdict.idle.append(lane)
         elif newest.conclusion != "success":
@@ -79,13 +82,20 @@ def wait_for(
     minutes: int,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Verdict:
-    """Start the idle lanes once, then look every minute until all have a verdict."""
-    verdict = look()
-    if verdict.red:
-        return verdict
-    if start is not None:
+    """Start each idle lane once, and look every minute until all have a verdict."""
+    started: set[str] = set()
+
+    def start_idle(verdict: Verdict) -> None:
+        if start is None or verdict.red:
+            return
+        # GitHub may list a new run late, so a lane that was started can still look idle.
         for lane in verdict.idle:
-            start(lane)
+            if lane not in started:
+                started.add(lane)
+                start(lane)
+
+    verdict = look()
+    start_idle(verdict)
     failed = 0
     for _ in range(minutes):
         if verdict.red or not verdict.untested:
@@ -93,6 +103,8 @@ def wait_for(
         sleep(60)
         try:
             verdict = look()
+            # Somebody may have cancelled a run that this waited for.
+            start_idle(verdict)
             failed = 0
         except NightlyGateError:
             # One failed request must not waste the lanes that run now.
@@ -111,22 +123,29 @@ def _output(args: list[str]) -> str:
     return result.stdout
 
 
-def source_tree(commit: str) -> str | None:
-    """The Git tree of `src/` at `commit`, or `None` if this clone does not have it."""
+def _code(objects: dict[str, str]) -> str | None:
+    """One name for the Git objects of `CODE`, or `None` if one is missing."""
+    if not all(path in objects for path in CODE):
+        return None
+    return " ".join(objects[path] for path in CODE)
+
+
+def code_at(commit: str) -> str | None:
+    """The code at `commit`, or `None` if this clone does not have it."""
     result = subprocess.run(  # noqa: S603 - Git only resolves the name
-        ["git", "rev-parse", "--verify", "--quiet", f"{commit}:src"],  # noqa: S607
+        ["git", "ls-tree", "--format=%(path) %(objectname)", commit, "--", *CODE],  # noqa: S607
         check=False,
         capture_output=True,
         text=True,
     )
-    return result.stdout.strip() or None
+    return _code(dict(line.split() for line in result.stdout.splitlines()))
 
 
-def tree_on_github(repository: str, commit: str) -> str | None:
-    """The Git tree of `src/` at a `commit` that was merged after this clone was made."""
+def code_on_github(repository: str, commit: str) -> str | None:
+    """The code at a `commit` that was merged after this clone was made."""
     path = f"repos/{repository}/git/trees/{commit}"
     entries = json.loads(_output(["gh", "api", path])).get("tree", [])
-    return next((it["sha"] for it in entries if it["path"] == "src"), None)
+    return _code({it["path"]: it["sha"] for it in entries})
 
 
 def newest_runs(repository: str, branch: str, lane: str) -> list[Run]:
@@ -156,23 +175,23 @@ def start_lane(repository: str, branch: str, lane: str) -> None:
 
 def problems_for(args: argparse.Namespace) -> list[str]:
     """Return why a release of `args.commit` must wait, after the wait that was asked for."""
-    tree = source_tree(args.commit)
-    if tree is None:
-        raise NightlyGateError(f"{args.commit} has no src/ in this clone")
+    code = code_at(args.commit)
+    if code is None:
+        raise NightlyGateError(f"{args.commit} has no code in this clone")
 
-    trees: dict[str, str | None] = {}
+    codes: dict[str, str | None] = {}
 
-    def tree_of(commit: str) -> str | None:
-        if commit not in trees:
-            local = source_tree(commit)
-            trees[commit] = local or tree_on_github(args.repository, commit)
-        return trees[commit]
+    def code_of(commit: str) -> str | None:
+        if commit not in codes:
+            local = code_at(commit)
+            codes[commit] = local or code_on_github(args.repository, commit)
+        return codes[commit]
 
     def look() -> Verdict:
         runs = {
             lane: newest_runs(args.repository, args.branch, lane) for lane in LANES
         }
-        return judge(runs, tree, tree_of)
+        return judge(runs, code, code_of)
 
     def start(lane: str) -> None:
         start_lane(args.repository, args.branch, lane)
@@ -202,7 +221,7 @@ def main() -> int:
     for problem in problems:
         print(f"::warning::The release waits. {problem}")
     if not problems:
-        print("Every nightly lane is green on this src/.")
+        print("Every nightly lane is green on this code.")
     if args.github_output is None:
         return 1 if problems else 0
     with args.github_output.open("a", encoding="utf-8") as output:

@@ -26,6 +26,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
+
       - name: Install test dependencies
         run: pip install pytest==9.2.0 pyyaml pytest-xdist==3.8.0
 
