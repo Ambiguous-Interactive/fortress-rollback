@@ -989,6 +989,8 @@ jobs:
   # corpus replays (the default corpus already includes the extended-ring
   # schedule; its separate duplicate replay exceeds the cross-arch per-test
   # budget under QEMU). All must stay byte-identical on every lane.
+  # The spectator removal sweeps play many moments of the same logic, which the
+  # native lanes test. Under QEMU they took over 4 minutes each, so one stays.
   cross-arch-runtime:
     name: Cross-Arch Runtime (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -1010,6 +1012,8 @@ jobs:
               not test(checked_in_extended_ring_schedule_recycles_rings_and_replays_identically)))
               and not test(network::multi_process::)
               and not test(network::compression::property_tests::)
+              and not (test(sessions::spectator_removal::) and
+              not test(removed_host_that_hears_nothing_sends_no_wrong_frame_with_3_players))
           - name: i686-32bit
             target: i686-unknown-linux-gnu
             packages: gcc-i686-linux-gnu libc6-dev-i386-cross libc6-i386 lib32gcc-s1
