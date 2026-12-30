@@ -194,7 +194,7 @@ PY
         {
             "PATH": f"{tmp_path}{os.pathsep}{env['PATH']}",
             "EVENT_NAME": "schedule",
-            "TEST_TIMEOUT_SECONDS": "180",
+            "TEST_TIMEOUT_SECONDS": "600",
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(summary),
             "FAKE_MUTANT_COUNT": str(mutant_count),
@@ -287,6 +287,22 @@ def test_mutation_oracle_keeps_bench_and_example_targets() -> None:
     assert config["additional_cargo_test_args"] == ["--all-targets"]
     assert "--all-targets" in baseline
     assert "--features tokio,json,hot-join,violation-census" in baseline
+
+
+def test_a_mutant_has_time_for_all_tests() -> None:
+    """Else a survivor runs into its time limit, and the lane calls it a timeout."""
+    text = workflow_text()
+    baseline = named_step(text, "Run authoritative baseline")
+    limit = re.search(r"(?m)^          timeout (\d+) cargo nextest run ", baseline)
+    default = re.search(r"inputs\.test_timeout_seconds \|\| '(\d+)'", text)
+    smallest = re.search(r'"\$TEST_TIMEOUT_SECONDS" -lt (\d+)', plan_step_script())
+    assert limit is not None and default is not None and smallest is not None
+    assert int(default[1]) >= int(smallest[1]) >= 2 * int(limit[1])
+    assert 'exit "$status"' in baseline
+    # The build must not use up the time of the tests.
+    build = named_step(text, "Build the baseline tests")
+    assert "--no-run" in build
+    assert text.index(build) < text.index(baseline)
 
 
 def test_runtime_flags_are_reproducible_and_list_only_json() -> None:
