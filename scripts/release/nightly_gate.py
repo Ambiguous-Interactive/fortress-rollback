@@ -40,7 +40,8 @@ class Run:
 
     head_sha: str
     conclusion: str
-    created_at: str
+    started_at: str
+    """When its newest attempt began. Somebody may start an old run again."""
     url: str
 
 
@@ -66,7 +67,7 @@ def judge(
     for lane, runs in lanes.items():
         same = [run for run in runs if code_of(run.head_sha) == code]
         finished = [run for run in same if run.conclusion in VERDICTS]
-        newest = max(finished, key=lambda run: run.created_at, default=None)
+        newest = max(finished, key=lambda run: run.started_at, default=None)
         if newest is None:
             verdict.untested[lane] = "no finished run on this code yet"
             if all(run.conclusion for run in same):
@@ -91,8 +92,8 @@ def wait_for(
         # GitHub may list a new run late, so a lane that was started can still look idle.
         for lane in verdict.idle:
             if lane not in started:
-                started.add(lane)
                 start(lane)
+                started.add(lane)
 
     verdict = look()
     start_idle(verdict)
@@ -159,7 +160,7 @@ def newest_runs(repository: str, branch: str, lane: str) -> list[Run]:
         Run(
             head_sha=run["head_sha"],
             conclusion=run["conclusion"] or "",
-            created_at=run["created_at"],
+            started_at=run["run_started_at"],
             url=run["html_url"],
         )
         for run in runs

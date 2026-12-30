@@ -24,8 +24,8 @@ TREES = {"a": "tree", "docs": "tree", "old": "other"}
 
 
 def run(commit: str, conclusion: str, day: int) -> Run:
-    created = f"2026-12-{day:02}T03:00:00Z"
-    return Run(commit, conclusion, created, f"https://example.invalid/{commit}/{day}")
+    started = f"2026-12-{day:02}T03:00:00Z"
+    return Run(commit, conclusion, started, f"https://example.invalid/{commit}/{day}")
 
 
 @pytest.mark.parametrize(
@@ -137,6 +137,38 @@ def test_a_few_failed_requests_do_not_end_the_wait() -> None:
         wait([idle, *[None] * 5, green])
 
 
+def test_a_lane_that_could_not_be_started_is_tried_again() -> None:
+    running = Verdict(red={}, untested={"a": "no run"}, idle=[])
+    idle = Verdict(red={}, untested={"a": "no run"}, idle=["a"])
+    left = iter([running, idle, idle, idle, Verdict(red={}, untested={}, idle=[])])
+    tries: list[str] = []
+
+    def start(lane: str) -> None:
+        tries.append(lane)
+        if len(tries) == 1:
+            raise nightly_gate.NightlyGateError("502")
+
+    verdict = nightly_gate.wait_for(lambda: next(left), start, 9, lambda _: None)
+    assert (verdict.problems(), tries) == ([], ["a", "a"])
+
+
+def test_the_newest_attempt_of_a_run_decides(monkeypatch: pytest.MonkeyPatch) -> None:
+    def answer(sha: str, conclusion: str, created: int, started: int) -> dict[str, str]:
+        return {
+            "head_sha": sha,
+            "conclusion": conclusion,
+            "created_at": f"2026-12-0{created}T03:00:00Z",
+            "run_started_at": f"2026-12-0{started}T03:00:00Z",
+            "html_url": "https://example.invalid",
+        }
+
+    runs = [answer("a", "success", 2, 2), answer("a", "failure", 1, 3)]
+    reply = json.dumps({"workflow_runs": runs})
+    monkeypatch.setattr(nightly_gate, "_output", lambda _: reply)
+    lane = {"lane.yml": nightly_gate.newest_runs("o/r", "main", "lane.yml")}
+    assert list(nightly_gate.judge(lane, "tree", TREES.get).red) == ["lane.yml"]
+
+
 @pytest.mark.parametrize("start", [True, False])
 def test_command_starts_the_lanes_and_knows_newer_commits(
     monkeypatch: pytest.MonkeyPatch, start: bool
@@ -158,7 +190,7 @@ def test_command_starts_the_lanes_and_knows_newer_commits(
         new = {
             "head_sha": "newer",
             "conclusion": "success",
-            "created_at": "2026-12-02T03:00:00Z",
+            "run_started_at": "2026-12-02T03:00:00Z",
             "html_url": "https://example.invalid",
         }
         return json.dumps({"workflow_runs": [new] if len(started) == 3 else []})
