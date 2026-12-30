@@ -191,14 +191,23 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// Notes a removal of one of the participants by the target of this one.
+    pub(super) fn removal_note_rival(&mut self, prepare: &DropPrepare) {
+        if let Some(active) = self.coordinated_drop.active.as_mut() {
+            let mut targets = prepare.targets.iter().map(|it| it.handle);
+            active.trust.rival |= targets.any(|it| active.participants.contains(&it));
+        }
+    }
+
     /// Whether this session holds back its vote until all three survivors reported here.
     ///
-    /// It still hears the target. So two survivors may have lost each other, and each removes the
-    /// other. If the third helps one of them, it is missing here, and two votes must not be enough.
+    /// Two survivors lost each other, and each removes the other. If the third helps the other one, it
+    /// is missing here, and two votes must not be enough. A target that is gone cannot win.
     pub(super) fn removal_vote_must_wait(&self) -> bool {
         let now = self.coordinated_drop_now();
         self.coordinated_drop.active.as_ref().is_some_and(|active| {
-            active.participants.len() == 3
+            active.trust.rival
+                && active.participants.len() == 3
                 && active.reports.len() < active.participants.len()
                 && active
                     .targets

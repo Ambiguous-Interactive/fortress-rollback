@@ -11045,6 +11045,46 @@ fn two_equal_votes_prove_that_the_claimed_inputs_exist() {
     }
 }
 
+/// Players 0 and 1 lost each other, and each removes the other. Player 2 hears both, in any order.
+#[test]
+fn who_sees_two_survivors_remove_each_other_notes_the_rival() {
+    let prepare = |leader: u16, target: u16| {
+        let targets = vec![DropTarget {
+            handle: target,
+            generation: 0,
+        }];
+        let participants: Vec<u16> = (0..5).filter(|it| *it != target).collect();
+        let operation = DropOperationId {
+            coordinator: leader,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: P2PSession::<TestConfig>::coordinated_drop_participant_digest(
+                &participants,
+            ),
+            terminal_epoch: 0,
+        };
+        DropPrepare {
+            operation,
+            targets,
+            participants,
+        }
+    };
+    let mut winners = Vec::new();
+    for (leaders, rival) in [(vec![0], false), (vec![0, 1], true), (vec![1, 0], true)] {
+        let mut session = five_player_majority_session(PlayerHandle::new(2));
+        for &leader in &leaders {
+            session
+                .coordinated_drop_accept_prepare(prepare(leader, 1 - leader), Some(leader))
+                .expect("a prepare of a peer");
+        }
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.trust.rival, rival, "{leaders:?}");
+        winners.push(active.operation.coordinator);
+    }
+    assert_eq!(winners[1], winners[2]);
+}
+
 /// Two of three others already voted, and nobody votes twice. So only their cut can still win, even if
 /// their inputs came so late that this session stopped believing them.
 #[test]

@@ -2012,6 +2012,7 @@ impl<T: Config> P2PSession<T> {
         source: Option<u16>,
         acting: Option<u16>,
     ) -> Result<(), DropAbortReason> {
+        self.removal_note_rival(&prepare);
         self.removal_follow_fallback(&prepare, source);
         // Before the terminal history: a superseded operation is in both, and only this one
         // sends another abort.
@@ -2176,6 +2177,10 @@ impl<T: Config> P2PSession<T> {
         if !self.coordinated_drop_admit_epoch(&prepare, local_participant, coordinator, acting) {
             return Ok(());
         }
+        let rival = self.coordinated_drop.active.as_ref().is_some_and(|active| {
+            let mut targets = active.targets.iter().map(|it| it.handle);
+            targets.any(|it| prepare.participants.contains(&it))
+        });
         if let Some(active) = self.coordinated_drop.active.as_ref() {
             if active.phase == CoordinatedDropPhase::Committed {
                 if !self
@@ -2371,6 +2376,7 @@ impl<T: Config> P2PSession<T> {
             started_at: now,
             trust: crate::sessions::coordinated_drop::RemovalTrust {
                 first_try_at,
+                rival,
                 ..Default::default()
             },
         });

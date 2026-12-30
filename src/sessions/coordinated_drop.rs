@@ -132,6 +132,8 @@ pub(crate) struct RemovalTrust {
     pub(crate) spoke: BTreeSet<(u16, DropReportStage)>,
     /// They claimed inputs that never came, or sent false ones.
     pub(crate) distrusted: BTreeSet<u16>,
+    /// Somebody leads a removal of one of these participants at the same time.
+    pub(crate) rival: bool,
     /// The latest vote of each participant.
     pub(crate) votes: BTreeMap<u16, Vote>,
     /// They sent inputs that fit their vote for another cut.

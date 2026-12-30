@@ -392,9 +392,9 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. A player that still hears the one to be removed also waits with
-its vote until all three have reported. Otherwise two survivors that lost each other could each find a
-helper, and both removals would succeed. A cut is possible if this session has the inputs there, and they
+did not vote for another possible cut. If two survivors lose each other, each may remove the other and
+find a helper, and both would succeed. So who sees both removals, and still hears the one to be removed,
+votes only after all three have reported. A cut is possible if this session has the inputs there, and they
 fit the vote. If it lacks them, the voter has 1 s to hand them over. A new leader takes over such a cut.
 Without a liar, two votes are always safe (`_ThreeSurvivorsTwoVotes.cfg`). With one they are not
 (`_ThreeSurvivorsTwoVotesLiar.cfg`): a leader can give each of the other two a different cut. The third
