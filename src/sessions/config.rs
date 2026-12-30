@@ -403,9 +403,9 @@ pub struct ProtocolConfig {
     /// Default: 3000
     pub sync_duration_warning_ms: u128,
 
-    /// Received inputs are kept for `input_history_multiplier * max_prediction` frames behind the
-    /// newest one, to decode packets that arrive late. More tolerates heavier reordering but uses
-    /// more memory.
+    /// Received inputs are kept for at least `input_history_multiplier * max_prediction` frames
+    /// behind the newest one. Inputs that the sender can still refer to are kept too, up to
+    /// [`pending_output_limit`](Self::pending_output_limit), so a long link needs no more.
     ///
     /// Default: 2
     pub input_history_multiplier: usize,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use web_time::Duration;
 
+use crate::sessions::window::{PredictionWindow, RollbackWindow};
 use crate::{
     error::{allocation_failed, InvalidRequestKind},
     network::protocol::UdpProtocol,
@@ -1220,7 +1221,7 @@ impl<T: Config> SessionBuilder<T> {
     /// entry a full protocol batch can displace has its own slot
     /// (`InputQueue::reclaimed_floor_input`).
     fn validate_rollback_window_storage(&self, machines: usize) -> Result<(), FortressError> {
-        let window = super::p2p_session::rollback_window(self.max_prediction, machines);
+        let window = RollbackWindow::new(PredictionWindow::new(self.max_prediction), machines);
         let actual = window.saturating_add(self.input_delay);
         let max = self.input_queue_config.queue_length.saturating_sub(1);
         if actual > max {
@@ -1433,7 +1434,7 @@ impl<T: Config> SessionBuilder<T> {
 
         let session = P2PSession::<T>::new(
             self.num_players,
-            self.max_prediction,
+            PredictionWindow::new(self.max_prediction),
             Box::new(socket),
             self.player_reg,
             self.save_mode,
@@ -1664,7 +1665,7 @@ impl<T: Config> SessionBuilder<T> {
 
         P2PSession::<T>::new(
             self.num_players,
-            self.max_prediction,
+            PredictionWindow::new(self.max_prediction),
             Box::new(socket),
             self.player_reg,
             self.save_mode,
@@ -1869,7 +1870,7 @@ impl<T: Config> SessionBuilder<T> {
             host_addr,
             self.num_players,
             1, // sizes a send buffer a spectator never uses: it sends no inputs
-            self.max_prediction,
+            PredictionWindow::new(self.max_prediction),
             // See `create_endpoint` for the zero queue length.
             0,
             self.disconnect_timeout,
@@ -2050,7 +2051,7 @@ impl<T: Config> SessionBuilder<T> {
             peer_addr,
             self.num_players,
             local_players,
-            self.max_prediction,
+            PredictionWindow::new(self.max_prediction),
             queue_length,
             self.disconnect_timeout,
             self.disconnect_notify_start,

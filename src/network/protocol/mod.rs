@@ -45,6 +45,7 @@ use crate::network::messages::{
 use crate::rle;
 use crate::rng::{os_secret, random, Pcg32, Rng, SeedableRng};
 use crate::sessions::config::{validate_disconnect_timing, ProtocolConfig, SyncConfig};
+use crate::sessions::window::PredictionWindow;
 use crate::telemetry::{ViolationKind, ViolationSeverity};
 use crate::time_sync::{TimeSync, TimeSyncConfig};
 use crate::{report_violation, safe_frame_add, safe_frame_sub};
@@ -542,8 +543,11 @@ where
     /// so a warmed send copies the session's shared encoding without allocating (#893,
     /// #1094). Holds at most `pending_output_limit` buffers of one input frame each.
     spare_input_buffers: Vec<Vec<u8>>,
-    max_prediction: usize,
+    max_prediction: PredictionWindow,
     recv_inputs: BTreeMap<Frame, InputBytes>,
+    /// The newest received input that the peer has encoded a batch against. On a player link it
+    /// never refers to an older one again.
+    recv_reference: Frame,
     /// The blank input that a batch flagged [`blank_reference`](Input::blank_reference)
     /// decodes against (#1074).
     recv_blank_reference: Vec<u8>,
@@ -754,7 +758,7 @@ pub fn fuzz_protocol_input_packet(
         1,
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -838,9 +842,8 @@ pub fn fuzz_protocol_input_packet(
     let _ = protocol.take_input_mismatch();
 
     let history_limit = protocol
-        .protocol_config
-        .input_history_multiplier
-        .saturating_mul(protocol.max_prediction);
+        .configured_input_history()
+        .max(protocol.protocol_config.pending_output_limit);
     assert!(
         protocol.recv_inputs.len() <= history_limit.saturating_add(1),
         "protocol input history exceeded configured bound"
@@ -969,7 +972,7 @@ impl<T: Config> UdpProtocol<T> {
         peer_addr: T::Address,
         num_players: usize,
         local_players: usize,
-        max_prediction: usize,
+        max_prediction: PredictionWindow,
         queue_length: usize,
         disconnect_timeout: Duration,
         disconnect_notify_start: Duration,
@@ -1016,7 +1019,7 @@ impl<T: Config> UdpProtocol<T> {
             num_players: narrow_u16("num_players", num_players)?,
             input_bytes_per_player: narrow_u16("input_bytes_per_player", input_size)?,
             fps: narrow_u32("fps", fps)?,
-            max_prediction: narrow_u16("max_prediction", max_prediction)?,
+            max_prediction: narrow_u16("max_prediction", max_prediction.frames())?,
             desync_interval,
             queue_length: narrow_u32("queue_length", queue_length)?,
             pending_output_limit,
@@ -1146,6 +1149,7 @@ impl<T: Config> UdpProtocol<T> {
             spare_input_buffers: Vec::new(),
             max_prediction,
             recv_inputs,
+            recv_reference: Frame::NULL,
             recv_blank_reference,
 
             connect_status_nudge: false,
@@ -2638,6 +2642,7 @@ impl<T: Config> UdpProtocol<T> {
                 self.input_ack_owed = true;
             }
 
+            self.recv_reference = self.recv_reference.max(decode_frame);
             self.prune_recv_inputs();
         } else {
             // A stale retransmission outlived its pruned reference. Its oldest frames are
@@ -3221,20 +3226,29 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
-    /// Drops received inputs below the history window, keeping its lowest frame.
+    fn configured_input_history(&self) -> usize {
+        self.protocol_config
+            .input_history_multiplier
+            .saturating_mul(self.max_prediction.frames())
+    }
+
+    /// Drops the received inputs that the peer cannot encode a batch against any more.
     fn prune_recv_inputs(&mut self) {
         let last_recv_frame = self.last_recv_frame();
-        let history_frames = self
-            .protocol_config
-            .input_history_multiplier
-            .checked_mul(self.max_prediction)
-            .and_then(|frames| i32::try_from(frames).ok())
-            .unwrap_or(i32::MAX);
-        let prune_floor = safe_frame_sub!(
-            last_recv_frame,
-            history_frames,
-            "UdpProtocol::on_input history prune"
-        );
+        let behind = |frames: usize| {
+            let frames = i32::try_from(frames).unwrap_or(i32::MAX);
+            safe_frame_sub!(last_recv_frame, frames, "UdpProtocol::prune_recv_inputs")
+        };
+        // The peer holds no more unacknowledged inputs than this, if its limit is the same.
+        let oldest_possible = behind(self.protocol_config.pending_output_limit);
+        let still_needed = if self.on_spectator_link() {
+            // One send can hold several batches, each encoded against the one before it (#1097).
+            oldest_possible
+        } else {
+            oldest_possible.max(self.recv_reference)
+        };
+        let configured = behind(self.configured_input_history());
+        let prune_floor = still_needed.min(configured);
         while self
             .recv_inputs
             .first_key_value()

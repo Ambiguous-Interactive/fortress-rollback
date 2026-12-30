@@ -157,7 +157,7 @@ fn assert_initial_state(
         "num_players should be set correctly",
     );
     kani::assert(
-        sync_layer.max_prediction == expected_max_prediction,
+        sync_layer.rollback_window.frames() == expected_max_prediction,
         "max_prediction should be set correctly",
     );
     kani::assert(

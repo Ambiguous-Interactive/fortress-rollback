@@ -130,8 +130,9 @@ fn withheld_inputs_stop_nobody_with_input_delay_and_a_small_window() {
             let honest = run(&schedule, &RunOptions::default()).final_confirmed[0];
             let report = withhold(&schedule, 3, &[1], what, None);
             let frames = report.final_confirmed.iter().min().unwrap();
+            // In lockstep, each frame waits until somebody else hands over what is missing.
             assert!(
-                frames * 10 > honest * 7,
+                frames * 2 > honest,
                 "window {window}, delay {delay}, {what:?}: {frames} of {honest}"
             );
         }

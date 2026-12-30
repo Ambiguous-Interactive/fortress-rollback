@@ -410,7 +410,7 @@ fn drop_at_the_current_frame_keeps_other_players_open_predictions() {
         receive(&mut session, late, Frame::new(0), 1);
         receive(&mut session, late, Frame::new(1), 1);
         let mut current = Frame::new(0);
-        for _ in 0..session.max_prediction + 4 {
+        for _ in 0..session.max_prediction.frames() + 4 {
             let _ = advance(&mut session);
             if session.current_frame() == current {
                 break;
@@ -1133,8 +1133,10 @@ fn each_window_limits_the_advance() {
         }
         let confirmed = Frame::new(confirmed);
         assert_eq!(
-            session.has_room(session.received_frame(confirmed), session.max_prediction)
-                && session.has_room(confirmed, session.rollback_window),
+            session.has_room(
+                session.received_frame(confirmed),
+                session.max_prediction.frames()
+            ) && session.has_room(confirmed, session.rollback_window.frames()),
             room,
             "current {current}, received {received}, confirmed {confirmed}"
         );
@@ -1255,9 +1257,16 @@ fn missing_reports_ask_for_a_resend_only_at_the_second_limit() {
 #[test]
 fn the_rollback_window_doubles_with_the_second_remote_machine() {
     for (max_prediction, machines, window) in [(8, 0, 8), (8, 1, 8), (8, 2, 16), (8, 15, 16)] {
-        assert_eq!(rollback_window(max_prediction, machines), window);
+        assert_eq!(
+            RollbackWindow::new(PredictionWindow::new(max_prediction), machines).frames(),
+            window
+        );
     }
-    assert_eq!(rollback_window(0, 7), 0, "lockstep stays lockstep");
+    assert_eq!(
+        RollbackWindow::new(PredictionWindow::new(0), 7).frames(),
+        0,
+        "lockstep stays lockstep"
+    );
     let session = |second_remote| {
         SessionBuilder::<TestConfig>::new()
             .with_num_players(3)
@@ -1280,7 +1289,7 @@ fn the_rollback_window_doubles_with_the_second_remote_machine() {
                 .start_p2p_session(DummySocket)
         };
         let built = start(8).expect("session");
-        assert_eq!(built.rollback_window, window);
+        assert_eq!(built.rollback_window, RollbackWindow::exactly(window));
         assert_eq!(built.max_prediction(), 8);
         assert!(start(largest).is_ok(), "window {largest}");
         for too_large in [largest + 1, usize::MAX] {
@@ -1313,7 +1322,7 @@ fn a_reserved_machine_doubles_the_rollback_window_from_the_start() {
         .expect("reserved slot")
         .start_p2p_session(DummySocket)
         .expect("session");
-    assert_eq!(session.rollback_window, 16);
+    assert_eq!(session.rollback_window, RollbackWindow::exactly(16));
 }
 
 /// #1138: every correction a halted session cannot apply counts, and the
@@ -2767,7 +2776,7 @@ fn hot_join_serve_skips_activation_outside_rollback_window() {
     // Move the simulation beyond the rollback window without saving: the
     // last saved frame (the only legal activation frame) is now too old to
     // serve, so the request must be skipped rather than served stale.
-    for _ in 0..=host.max_prediction {
+    for _ in 0..=host.max_prediction.frames() {
         host.sync_layer.advance_frame();
     }
     host.player_reg
@@ -3417,7 +3426,7 @@ fn joiner_backfill_reports_guard_failures() {
         addr,
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
@@ -3446,7 +3455,7 @@ fn joiner_backfill_reports_guard_failures() {
         addr,
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
@@ -3530,7 +3539,7 @@ fn joiner_backfill_replaces_organic_output_that_starts_after_f() {
         addr,
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
@@ -3600,7 +3609,7 @@ fn remote_disconnect_snapshot_reports_missing_handles_and_unbounded_frame() {
         addr,
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
@@ -3891,7 +3900,7 @@ fn construction_reports_frame_delay_and_reserved_slot_guards() {
 
     let _session = P2PSession::<TestConfig>::new(
         2,
-        8,
+        PredictionWindow::new(8),
         Box::new(DummySocket),
         players,
         SaveMode::EveryFrame,
@@ -15865,7 +15874,7 @@ fn same_advance_uncertified_propagated_prune_fails_closed_before_confirming() {
     // Lockstep (zero prediction) skips the rollback section, keeping this
     // regression focused on the confirmation fold (the disconnect still
     // prunes B through `update_player_disconnects`).
-    session.max_prediction = 0;
+    session.max_prediction = PredictionWindow::new(0);
 
     // Every endpoint is running and has a completed (fresh) round when the
     // advance starts.
@@ -24730,7 +24739,7 @@ fn checksum_skip_resume_frame_lands_on_the_grid_inside_the_ring() {
             checksum_skip_resume_frame(
                 Frame::new(case.missed),
                 Frame::new(case.current),
-                case.max_prediction,
+                RollbackWindow::exactly(case.max_prediction),
                 case.interval,
             ),
             Frame::new(case.expected),
@@ -24897,7 +24906,7 @@ fn checksum_schedule_frames_are_positive_multiples_of_the_interval() {
 #[test]
 fn checksum_cursor_resumes_after_its_cell_is_overwritten() {
     let mut session = create_three_player_desync_session();
-    let window = i32::try_from(session.rollback_window).unwrap_or(i32::MAX);
+    let window = session.rollback_window.as_i32();
     let last = window.saturating_mul(3);
     for f in 0..=last {
         let request = session.sync_layer.save_current_state();
@@ -29756,9 +29765,9 @@ mod npeer_mesh {
             let mut proto = UdpProtocol::<TestConfig>::new(
                 vec![PlayerHandle::new(peer_handle)],
                 peer,
-                3, // num_players
-                1, // local players (the joiner's own slot)
-                8, // max_prediction
+                3,                        // num_players
+                1,                        // local players (the joiner's own slot)
+                PredictionWindow::new(8), // max_prediction
                 queue_length,
                 Duration::from_secs(2),
                 Duration::from_millis(500),
@@ -29792,7 +29801,7 @@ mod npeer_mesh {
                 peer,
                 num_players,
                 num_players, // the spectator's host sends inputs for all players
-                8,           // max_prediction
+                PredictionWindow::new(8), // max_prediction
                 0,           // a spectator link sends no queue length (#912)
                 Duration::from_secs(2),
                 Duration::from_millis(500),

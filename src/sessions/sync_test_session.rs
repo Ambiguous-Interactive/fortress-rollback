@@ -9,6 +9,7 @@ use crate::report_violation;
 use crate::sessions::config::SaveMode;
 use crate::sessions::event_drain::EventDrain;
 use crate::sessions::session_trait::Session;
+use crate::sessions::window::RollbackWindow;
 use crate::sync_layer::{RollbackCheckpoint, SyncLayer};
 use crate::telemetry::{ViolationKind, ViolationObserver, ViolationSeverity};
 use crate::{
@@ -77,8 +78,11 @@ impl<T: Config> SyncTestSession<T> {
             local_inputs.push(None);
         }
 
-        let mut sync_layer =
-            SyncLayer::try_with_queue_length(num_players, max_prediction, queue_length)?;
+        let mut sync_layer = SyncLayer::try_with_queue_length(
+            num_players,
+            RollbackWindow::exactly(max_prediction),
+            queue_length,
+        )?;
         for i in 0..num_players {
             // This should never fail during construction as player handles are sequential and valid
             if let Err(e) = sync_layer.set_frame_delay(PlayerHandle::new(i), input_delay) {

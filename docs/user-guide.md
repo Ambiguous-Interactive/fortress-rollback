@@ -206,7 +206,7 @@ Set `max_prediction_window(0)` for lockstep networking:
 ```rust
 let session = SessionBuilder::<GameConfig>::new()
     .with_max_prediction_window(0) // Lockstep mode
-    .with_input_delay(0)?          // No delay needed
+    .with_input_delay(4)?          // Hides the wait for the inputs of the others
     // ...
 ```
 
@@ -216,7 +216,11 @@ In lockstep mode:
 - No load requests. With desync detection on (the default), you receive a `SaveGameState` at each
   scheduled checksum frame; save the state with its checksum so peers can compare. With
   `DesyncDetection::Off`, you receive no save requests.
-- Frame rate limited by slowest connection
+- Each frame waits until the inputs of all players are there. So the frame rate depends on the
+  slowest connection, unless the input delay hides the wait. With two players, use the time that a
+  packet takes one way, plus 2 frames. With three or more, use the whole round trip plus 2 frames,
+  because each player also waits for the reports of the others. At 60 frames per second and a round
+  trip of 100 ms, that is 5 and 8 frames.
 - Good for turn-based or slower-paced games
 
 ---
