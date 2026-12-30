@@ -120,8 +120,8 @@ Triage in this order:
 1. Red `main` at HEAD, caused by a recent merge, or a red/pending scheduled lane reported above.
 2. Open authored PRs from previous sessions, then unresolved review threads from PRs updated in the
    last five days.
-3. Approved `PLAN.md` or maintainer-approved issues, including the production queue (#903) and
-   P0/P1 findings approved under the `bug-hunt` rule (rubric-row evidence recorded in the issue).
+3. Approved `PLAN.md` items or maintainer-approved issues, and P0/P1 findings approved under
+   the `bug-hunt` rule (rubric-row evidence recorded in the issue).
    Production items rank ahead of the tooling queue (operator, 2026-12-08).
 4. Correctness, consistency, or CAP findings with evidence. Within tiers 4 to 7, the `bug-hunt`
    rubric orders production findings, so a P1 speed item outranks a P2 correctness item.

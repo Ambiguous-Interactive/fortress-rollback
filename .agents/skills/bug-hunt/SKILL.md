@@ -8,7 +8,7 @@ description: "Production bug hunt and prioritization for Fortress Rollback. Use 
 Production work comes first: correctness and runtime speed of `src/`, interleaved by impact
 (operator, 2026-12-08). A bug hunt is a read-only audit of one area of `src/`. It reports evidence,
 never fixes, and may correctly report nothing. Sessions turn its findings into red tests and then
-fixes. The ranked queue lives in `PLAN.md` and is mirrored in #903.
+fixes. The ranked queue lives in `PLAN.md`.
 
 The shape follows the `run-playtest` skill in the `Ambiguous-Interactive/vibe-games` repository.
 Each run uses one lens and produces one digest with P0–P3 findings. Every finding records its
@@ -235,8 +235,7 @@ never a required check.
 ## Consuming findings
 
 - A P0/P1 finding enters the `PLAN.md` `Future` queue by rank once its evidence is recorded under
-  the approval rule, and is mirrored in #903. P2/P3 findings wait under "Awaiting approval" in #903
-  until the operator approves them.
+  the approval rule. Each P2/P3 finding waits in its own issue until the operator approves it there.
 - A session picks the highest-ranked unblocked item. Suspected items go red-first. Record the red
   command and failure, then follow
   [`session-loop` Step 5](../session-loop/SKILL.md#step-5-implement-red-to-green).
@@ -257,7 +256,7 @@ never a required check.
 
 ## References
 
-- Queue and approvals: `PLAN.md`, #903, [`session-loop`](../session-loop/SKILL.md)
+- Queue and approvals: `PLAN.md`, [`session-loop`](../session-loop/SKILL.md)
 - Evidence quality: [`investigation`](../investigation/SKILL.md),
   [`performance`](../performance/SKILL.md), [`testing`](../testing/SKILL.md)
 - Wire and allocation bounds: [`defensive-programming`](../defensive-programming/SKILL.md)
