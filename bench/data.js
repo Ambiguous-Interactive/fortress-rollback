@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798661486222,
+  "lastUpdate": 1798662569319,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ecb3e35e3cbd99d8a161245b868b030a148b977b",
-          "message": "fix(session): a halted session no longer confirms frames it can never correct (#1138) (#1174)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1138 (operator-approved, 2026-12-23, choosing the more\ncorrect option): after a session fails closed, `confirmed_frame()` could\nreport frames whose states the application still holds wrong.\n\n**Cause.** The ceiling set at the halt sees only a rollback that is\npending at that moment. It misses five cases:\n\n- **a dropped rollback:** an advance completes a rollback, then fails,\nand the `Err` drops the requests;\n- **a later correction:** gossip lowers a dropped player's last frame\nafter the halt;\n- **a refused correction:** a hot-joiner learns of a disconnect from\nbefore its snapshot, which it has no history to redo. In an existing\ntest it reported frame 18 when the states were wrong from frame 4;\n- **a refused removal:** the other survivors may apply a removal cut\nthat this session refused because it had already confirmed past it, or\ngave up before it heard the cut;\n- **its own removal:** a certificate that removed or left out this\nsession names the cut, but the session kept its value above it. In a\nsimulated one-way partition the isolated peer reported 104 when the mesh\nagreed only through 95; it now reports 95.\n\n**Fix.** A halted session now tracks the last frame it can vouch for.\n\n- `confirmed_frame()` and `confirmed_inputs_for_frame()` stop there.\n- A session that hears a certificate after it halted lowers its value\nonly with the evidence that would halt a running session (two members),\nand acknowledges it only then, because the ack stops the other copies.\n- The internal value that the drop and hot-join protocols use does not\nchange.\n- An exported replay keeps its frames, with no checksum from that frame\non. Before, rows recorded before the halt could keep the checksum of a\nwrong state. This replaces the separate checksum handling from #933.\n\n**Evidence.** The first two cases failed on the unfixed code (recorded\nin #1138). A fresh-context reviewer broke the first version by running\ncode: it found the last two cases and the replay checksum gap, and all\nare fixed here. Each hand-made mutation of the new logic (30) fails at\nleast one test.\n\nCodeRabbit found that an attempt discarded after the halt lost its cut.\nFixing that showed the last case. The reviewer then broke the first\nversion of that fix (one forged certificate could pull a halted\nsession's value to 0) and found that certificates for a closed attempt\nwere ignored. Both are fixed, and its last pass on 13b3c1be reports no\nCritical or Major finding.\n\n**Known limits, filed as #1177 (P3):** certificate copies heard before\nthe halt are not all kept as evidence, and a hot-joiner does not know\nthe cuts of removals it imported. Older problems found on the way:\n#1175, #1176.\n\n**CAP:** PC/EC as before; no posture change. **Risk.** A halted session\nreports a lower `confirmed_frame()` than before. Running sessions are\nunaffected. **Rollback.** Revert; no wire change.\n\n**Session note.** The operator signed off up to 10 CI rounds for this PR\non 2026-12-24.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: mapped tests` — `confirmed_frame` is mapped to\n`coordinated-barrier` and `double-failure-relay`. The models describe\nthe internal fold, which does not change. New mapped tests check that.\n`provisional-ready` and `coordinator-failover` gained mapped tests for\nthe certificate path. Their scopes say the halted public value is not\nmodeled. TLC and Kani were not re-run, because no model or proof changed\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Added in `src/sessions/p2p_session/tests.rs`:\n`failing_closed_after_a_dropped_rollback_does_not_confirm_its_speculative_frames`,\n`a_freeze_lowered_after_failing_closed_lowers_the_confirmed_frame`,\n`a_halted_export_voids_rows_recorded_before_the_halt`,\n`a_dropped_window_clamped_rollback_caps_at_the_first_wrong_frame`,\n`a_halted_session_stops_at_its_earliest_lost_correction`,\n`a_dropped_batch_with_two_loads_caps_at_the_lowest`,\n`refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut`,\n`an_unseen_removal_certificate_stops_confirmation_at_its_cut`,\n`a_halted_session_stops_at_a_corroborated_cut_it_hears_later`,\n`a_halted_session_ignores_cuts_that_are_not_news`,\n`a_batch_that_halts_the_session_still_delivers_its_cuts`,\n`yielding_to_another_known_certificate_stops_confirmation_at_its_cut`.\n-\n`asymmetric_one_way_partition_isolated_peer_exposes_only_a_bounded_tail`\npinned the old value (the shared prefix plus the tail) and now expects\nthe shared prefix.\n- Three hot-join baseline tests gained assertions.\n- `replay_checksum_settling_stops_at_the_resimulation_window` lost its\n`discard` half, because that function is gone. The export tests cover\nthe replacement.\n\n- `resetting_detected_mispredictions_clears_the_detected_one` closes a\ngap from #1171: one mutant survived its merge-queue mutation run, and\nthis test kills it.\n\n**Checks run locally on 13b3c1be:** clippy (default and all features),\nrustdoc, `cargo tfull` (4,173 passed) and nextest with\n`tokio,json,hot-join` (4,158 passed), doctests, script tests (3,675\npassed, 2 skipped), API census, model impact, changelog, links and\npreflight all pass.\n\n## Related Issues\n\nFixes #1138. Relates to #933, #1137.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-24T02:43:07Z",
-          "tree_id": "f9d0fb7ce41e56c7d2fff9a2c3fcd8b9e70f494d",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ecb3e35e3cbd99d8a161245b868b030a148b977b"
-        },
-        "date": 1798081116641,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 33947,
-            "range": "± 625",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 19175,
-            "range": "± 416",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 757,
-            "range": "± 63",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 846,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6273,
-            "range": "± 122",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6989,
             "range": "± 271",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "cdae44a0b6b8435516aa52652af08323397a9fd7",
+          "message": "fix(protocol): long links lose no frames (#1306) (#1324)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nGames on long links lost up to more than half of their frames. A\nreceiver kept only as many received inputs as the prediction window is\nlong. But the sender writes each packet as a difference to an input that\nwas confirmed about one round trip ago. If the receiver had thrown that\ninput away already, it could not read the packet, and waited for a new\none.\n\nNow a receiver keeps received inputs for as long as the sender can still\nrefer to them: down to the oldest input that it has confirmed to the\nsender.\n\n**Why lockstep (window 0) was slow too:** it is the same bug. With a\nwindow of 0 the receiver kept one input, so nearly every packet on a\nlonger link was unreadable. With 3 or more players lockstep also needs\nan input delay of one round trip plus 2 frames; the docs now say so.\n\n### Frames played, in % of 700 steps, no loss (before → after)\n\n| Players | Window | 50 ms | 100 ms | 200 ms | 300 ms | 400 ms |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| 2 | 0 | 84 → **97** | 64 → **93** | 56 → **92** | 51 → **89** | 47 →\n**85** |\n| 2 | 2 | 97 | 93 → **94** | 61 → **92** | 53 → **89** | 48 → **86** |\n| 2 | 4 | 97 | 94 | 84 → **93** | 59 → **89** | 54 → **86** |\n| 2 | 8 | 97 | 94 | 93 | 89 → **90** | 75 → **86** |\n| 4 | 0 | 76 → **95** | 37 → **91** | 42 → **89** | 43 → **86** | 42 →\n**81** |\n| 4 | 2 | 97 | 53 → **93** | 41 → **74** | 35 → **63** | 32 → **56** |\n| 4 | 4 | 97 | 93 | 54 → **91** | 43 → **79** | 38 → **69** |\n| 4 | 8 | 97 | 93 | 92 | 88 | 55 → **84** |\n| 8 | 0 | 76 → **95** | 37 → **91** | 42 → **89** | 43 → **86** | 42 →\n**81** |\n| 8 | 2 | 97 | 53 → **93** | 41 → **74** | 35 → **63** | 32 → **56** |\n| 8 | 4 | 97 | 93 | 54 → **91** | 43 → **79** | 38 → **69** |\n| 8 | 8 | 97 | 93 | 92 | 88 | 55 → **84** |\n\n### The same with 2% loss\n\n| Players | Window | 50 ms | 100 ms | 200 ms | 300 ms | 400 ms |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| 2 | 0 | 77 → **97** | 52 → **93** | 49 → **92** | 49 → **89** | 47 →\n**85** |\n| 2 | 2 | 97 | 57 → **94** | 48 → **92** | 53 → **89** | 48 → **86** |\n| 2 | 4 | 97 | 94 | 56 → **93** | 59 → **89** | 54 → **86** |\n| 2 | 8 | 97 | 94 | 93 | 90 | 75 → **86** |\n| 4 | 0 | 48 → **93** | 33 → **84** | 37 → **85** | 36 → **82** | 39 →\n**78** |\n| 4 | 2 | 94 | 50 → **86** | 39 → **70** | 33 → **59** | 30 → **52** |\n| 4 | 4 | 95 | 89 | 52 → **89** | 41 → **75** | 36 → **65** |\n| 4 | 8 | 95 | 89 | 90 | 82 → **86** | 55 → **82** |\n| 8 | 0 | 49 → **91** | 32 → **76** | 35 → **74** | 35 → **77** | 33 →\n**73** |\n| 8 | 2 | 94 | 45 → **79** | 37 → **65** | 33 → **57** | 27 → **49** |\n| 8 | 4 | 95 | 87 | 49 → **86** | 40 → **73** | 34 → **62** |\n| 8 | 8 | 95 | 88 | 88 | 75 → **86** | 52 → **80** |\n\nIn 3 of all 288 cells one frame fewer is played (of about 620), in none\nmore than one. The rows for a window of 0 with 4 and 8 players use an\ninput delay of one round trip + 2 frames, the others half a round trip +\n2.\n\n### Longest freeze in frames, 2% loss\n\n| Players | Window | 100 ms | 200 ms | 300 ms | 400 ms |\n| ---: | ---: | ---: | ---: | ---: | ---: |\n| 2 | 0 | 14 → 0 | 11 → 0 | 11 → 0 | 14 → 0 |\n| 2 | 2 | 6 → 0 | 11 → 0 | 16 → 0 | 14 → 0 |\n| 2 | 4 | 0 | 7 → 0 | 8 → 0 | 14 → 0 |\n| 2 | 8 | 0 | 0 | 0 | 6 → 0 |\n| 4 | 0 | 27 → 2 | 26 → 2 | 41 → 3 | 34 → 3 |\n| 4 | 2 | 7 → 2 | 8 → 4 | 19 → 6 | 18 → 9 |\n| 4 | 4 | 0 | 5 → 1 | 9 → 3 | 13 → 5 |\n| 4 | 8 | 0 | 0 | 4 → 0 | 8 → 0 |\n| 8 | 0 | 26 → 2 | 35 → 12 | 41 → 11 | 43 → 6 |\n| 8 | 2 | 5 → 3 | 8 → 4 | 19 → 6 | 21 → 9 |\n| 8 | 4 | 0 | 6 → 1 | 9 → 4 | 11 → 6 |\n| 8 | 8 | 0 | 0 | 8 → 0 | 8 → 0 |\n\n### Cost\n\nProcessor instructions of the simulated match (Callgrind, no loss), per\nplayer and played frame. This does not depend on how busy the machine\nis:\n\n| Players | Window | Round trip | Frames played | Instructions per\nplayer and played frame |\n| ---: | ---: | ---: | ---: | ---: |\n| 2 | 8 | 100 ms | 656 → 656 | 35.8k → 35.8k (+0.0%) |\n| 2 | 8 | 200 ms | 651 → 651 | 39.2k → 39.2k (+0.0%) |\n| 2 | 8 | 300 ms | 625 → 628 | 44.1k → 42.9k (-2.8%) |\n| 2 | 0 | 100 ms | 405 → 652 | 46.5k → 35.4k (-23.9%) |\n| 2 | 0 | 300 ms | 341 → 620 | 55.4k → 42.8k (-22.8%) |\n| 4 | 8 | 100 ms | 652 → 652 | 88.5k → 88.5k (+0.0%) |\n| 4 | 8 | 200 ms | 644 → 644 | 98.8k → 98.8k (+0.0%) |\n| 4 | 8 | 300 ms | 612 → 615 | 115.9k → 109.8k (-5.3%) |\n| 4 | 0 | 100 ms | 262 → 639 | 144.9k → 87.6k (-39.5%) |\n| 4 | 0 | 300 ms | 300 → 599 | 141.4k → 109.0k (-22.9%) |\n| 8 | 8 | 100 ms | 652 → 652 | 228.7k → 228.7k (+0.0%) |\n| 8 | 8 | 200 ms | 644 → 644 | 253.6k → 253.6k (+0.0%) |\n| 8 | 8 | 300 ms | 612 → 615 | 303.6k → 279.7k (-7.9%) |\n| 8 | 0 | 100 ms | 262 → 639 | 391.7k → 226.6k (-42.1%) |\n| 8 | 0 | 300 ms | 300 → 599 | 361.9k → 278.0k (-23.2%) |\n\n- **A normal match (window 8, up to 200 ms) costs the same.** Longer\nlinks and lockstep cost less per played frame, because fewer packets are\nthrown away.\n- **Memory per link:** inputs kept for a window of 8: 17 up to 200 ms as\nbefore, 23 at 300 ms, 29 at 400 ms. For a window of 0: 1 before, 7 at 50\nms, 29 at 400 ms. The upper limit is `pending_output_limit` (256), which\nis also what a sender may have open, unless the configured history is\nlarger. **A spectator now always keeps that many** from its host: 257\ninputs instead of 17, because one send can hold several batches.\n- **Size:** packed +854 bytes (571,444 → 572,298).\n\n## Root cause\n\n- **Class:** one number was used for two limits: how far a game may\npredict, and how long received inputs are needed.\n- **Other places:** all uses of `max_prediction` were read. The relay,\nthe hot-join and the sync-test limits follow the rollback, so they were\nright.\n- **Guard:** two types, `PredictionWindow` and `RollbackWindow`\n(`src/sessions/window.rs`). Storing or passing one for the other does\nnot compile. The check that lets the game advance compares plain\nnumbers, so there only tests notice a swap (at least 17 fail).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 📚 Documentation (changes to documentation only)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed in its\nmeaning\n\n## Checklist\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n- `tests/simulation/long_links.rs`: matches on long links play nearly\nall frames. It fails on main.\n- Unit tests in `src/network/protocol/tests.rs` for what is kept and\nwhat is dropped.\n- `pacing_cliff.rs`: the pinned numbers got better (532 → 475 stalls).\n- `withheld_input.rs`: in one of the 10 cases (lockstep, input delay 2,\nwithheld reports) a cheated player must now play half of an honest\nmatch, before 70%. In all 10 that player plays as many frames as on main\nor more (89 → 109 in that one), but honest matches got better still (84\n→ 181).\n\nAn independent review tried 14 hand-made errors. The tests missed three:\ntwo of them are caught now. The third is older than this change: in the\n1,428 tests that the review ran for it, none fails if a player asks\nothers for missing inputs at half the distance.\n\n## Related Issues\n\nFixes #1306\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T20:10:55Z",
+          "tree_id": "3134f68935e8b4c28546a3fcdcdc4dcbe4907067",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cdae44a0b6b8435516aa52652af08323397a9fd7"
+        },
+        "date": 1798662566670,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 43513,
+            "range": "± 1200",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26198,
+            "range": "± 287",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 845,
+            "range": "± 78",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1023,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7983,
+            "range": "± 175",
             "unit": "ns/iter"
           }
         ]
