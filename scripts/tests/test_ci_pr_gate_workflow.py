@@ -22,6 +22,7 @@ WASM_RUNTIME_CHANGE_SCRIPT = (
 )
 WASM_RUNTIME_WORKFLOW = "./.github/workflows/ci-wasm-runtime.yml"
 SCRIPT_TESTS_WORKFLOW = "./.github/workflows/ci-script-tests.yml"
+MSRV_WORKFLOW = "./.github/workflows/ci-msrv.yml"
 TLA_PIN_CHANGE_SCRIPT = REPO_ROOT / "scripts" / "ci" / "detect-tla-pin-changes.sh"
 BROWSER_TARGET = "wasm32-unknown-unknown"
 WASIP1_TARGET = "wasm32-wasip1"
@@ -226,6 +227,7 @@ def test_pr_gate_has_one_aggregate_required_job() -> None:
         "changes",
         "fast",
         "script-tests",
+        "msrv-check",
         "api-census",
         "wasm-check",
         "wasm-runtime",
@@ -270,6 +272,57 @@ def test_docs_workflow_does_not_repeat_the_gated_script_tests() -> None:
     job = _load(WORKFLOWS / "ci-docs.yml")["jobs"]["script-tests"]
 
     assert job["uses"] == SCRIPT_TESTS_WORKFLOW
+    assert job["if"] == (
+        "github.event_name != 'pull_request' && github.event_name != 'merge_group'"
+    )
+
+
+def test_msrv_check_gates_every_pull_request_and_merge_group() -> None:
+    """A change that the oldest supported Rust cannot build must not merge (#1311).
+
+    #1318 was green and turned main red, because the check ran only after the merge.
+    """
+    workflow = _load(PR_GATE)
+    jobs = workflow["jobs"]
+    job = jobs["msrv-check"]
+
+    assert "merge_group" in _triggers(workflow)
+    assert job["name"] == "MSRV Check"
+    assert job["uses"] == MSRV_WORKFLOW
+    # The gate accepts a skipped job, so nothing may skip this one.
+    assert "if" not in job
+    assert "needs" not in job
+    assert "msrv-check" in jobs["gate"]["needs"]
+
+    called = _load(WORKFLOWS / Path(MSRV_WORKFLOW).name)
+    assert set(_triggers(called)) == {"workflow_call"}
+    assert list(called["jobs"]) == ["run"]
+    run = called["jobs"]["run"]
+    assert "if" not in run
+    assert run.get("continue-on-error") is not True
+    for step in run["steps"]:
+        assert "if" not in step, step
+        assert "||" not in step.get("run", ""), step
+        assert "; true" not in step.get("run", ""), step
+        assert step.get("continue-on-error") is not True, step
+
+    # Without the override, rust-toolchain.toml selects the newer pinned Rust.
+    msrv = "${{ steps.cargo-msrv.outputs.msrv }}"
+    builds = [step for step in run["steps"] if "cargo " in step.get("run", "")]
+    assert [step["run"].strip() for step in builds] == [
+        "cargo check --all-targets",
+        "cargo check --workspace --all-targets --features tokio,json,hot-join",
+    ]
+    assert all(step["env"]["RUSTUP_TOOLCHAIN"] == msrv for step in builds)
+    source = next(step for step in run["steps"] if step.get("id") == "cargo-msrv")
+    assert "rust-version" in source["run"]
+    assert "Cargo.toml" in source["run"]
+
+
+def test_msrv_check_still_runs_on_main() -> None:
+    job = _load(WORKFLOWS / "ci-rust.yml")["jobs"]["msrv-check"]
+
+    assert job["uses"] == MSRV_WORKFLOW
     assert job["if"] == (
         "github.event_name != 'pull_request' && github.event_name != 'merge_group'"
     )

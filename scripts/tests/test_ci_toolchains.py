@@ -973,9 +973,9 @@ def test_jobs_that_build_rust_install_the_pinned_version_first() -> None:
             if first is not None and PINNED_INSTALLERS.isdisjoint(uses[:first]):
                 missing.append(f"{path.name}/{name}")
     assert missing == [
+        "ci-msrv.yml/run",  # The oldest supported Rust.
         "ci-newest-rust.yml/newest-stable",  # Advice only: the newest version.
         "ci-pr.yml/kani-compile",  # Kani brings its own Rust.
-        "ci-rust.yml/msrv-check",
         "ci-rust.yml/godot-emscripten",  # A dated nightly.
         "ci-security.yml/supply-chain-security",  # Builds nothing.
         "publish.yml/publish",  # install-pinned-release of the trusted checkout.

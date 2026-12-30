@@ -122,6 +122,14 @@ jobs:
     permissions:
       contents: read
 
+  # Always runs: the oldest supported Rust must build every change, and nothing
+  # else before the merge uses that version (#1311).
+  msrv-check:
+    name: MSRV Check
+    uses: ./.github/workflows/ci-msrv.yml
+    permissions:
+      contents: read
+
   # `cargo kani --only-codegen` type-checks the real cfg(kani) tree (the
   # stack-backed ProofVec shim and every `#[cfg(kani)]` module) without running
   # any proof. PR #427 merged a by-reference `ProofVec` iteration that clippy,
@@ -247,7 +255,7 @@ jobs:
 
   gate:
     name: CI Gate
-    needs: [changes, fast, script-tests, api-census, wasm-check, wasm-runtime, tla-tools-pin, kani-compile]
+    needs: [changes, fast, script-tests, msrv-check, api-census, wasm-check, wasm-runtime, tla-tools-pin, kani-compile]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
