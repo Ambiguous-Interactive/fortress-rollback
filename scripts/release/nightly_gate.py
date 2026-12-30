@@ -3,7 +3,8 @@
 
 A lane is green if its newest finished run on a commit with the same `src/` succeeded.
 Every run tests new seeds, so a later failure on the same `src/` counts, and an older
-success does not hide it.
+success does not hide it. On most days `src/` changed after the nightly runs, so
+`--start-missing` starts the lanes that have not tested it, and `--wait-minutes` waits.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +33,7 @@ class NightlyGateError(RuntimeError):
 
 @dataclass(frozen=True)
 class Run:
-    """One finished run of a lane on the default branch."""
+    """One run of a lane on the default branch. Its conclusion is empty until it ends."""
 
     head_sha: str
     conclusion: str
@@ -39,23 +41,57 @@ class Run:
     url: str
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """Why the release must wait, by lane."""
+
+    red: dict[str, str]
+    untested: dict[str, str]
+    """Lanes without a finished run on this `src/`."""
+    idle: list[str]
+    """Those of them that are not running on it now."""
+
+    def problems(self) -> list[str]:
+        return [f"{lane}: {why}" for lane, why in {**self.red, **self.untested}.items()]
+
+
 def judge(
     lanes: dict[str, list[Run]], tree: str, tree_of: Callable[[str], str | None]
-) -> list[str]:
-    """Return why the release must wait: one line for each lane that is not green."""
-    problems = []
+) -> Verdict:
+    """Compare the runs of each lane with the `src/` that a release would ship."""
+    verdict = Verdict(red={}, untested={}, idle=[])
     for lane, runs in lanes.items():
-        same = [
-            run
-            for run in runs
-            if run.conclusion in VERDICTS and tree_of(run.head_sha) == tree
-        ]
-        newest = max(same, key=lambda run: run.created_at, default=None)
+        same = [run for run in runs if tree_of(run.head_sha) == tree]
+        finished = [run for run in same if run.conclusion in VERDICTS]
+        newest = max(finished, key=lambda run: run.created_at, default=None)
         if newest is None:
-            problems.append(f"{lane}: no finished run on this src/ yet")
+            verdict.untested[lane] = "no finished run on this src/ yet"
+            if all(run.conclusion for run in same):
+                verdict.idle.append(lane)
         elif newest.conclusion != "success":
-            problems.append(f"{lane}: {newest.conclusion}, {newest.url}")
-    return problems
+            verdict.red[lane] = f"{newest.conclusion}, {newest.url}"
+    return verdict
+
+
+def wait_for(
+    look: Callable[[], Verdict],
+    start: Callable[[str], None] | None,
+    minutes: int,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Verdict:
+    """Start the idle lanes once, then look every minute until all have a verdict."""
+    verdict = look()
+    if verdict.red:
+        return verdict
+    if start is not None:
+        for lane in verdict.idle:
+            start(lane)
+    for _ in range(minutes):
+        if verdict.red or not verdict.untested:
+            break
+        sleep(60)
+        verdict = look()
+    return verdict
 
 
 def _output(args: list[str]) -> str:
@@ -78,9 +114,9 @@ def source_tree(commit: str) -> str | None:
     return result.stdout.strip() or None
 
 
-def finished_runs(repository: str, branch: str, lane: str) -> list[Run]:
-    """The newest finished runs of `lane` on `branch`."""
-    query = f"branch={branch}&status=completed&per_page=50"
+def newest_runs(repository: str, branch: str, lane: str) -> list[Run]:
+    """The newest runs of `lane` on `branch`."""
+    query = f"branch={branch}&per_page=50"
     path = f"repos/{repository}/actions/workflows/{lane}/runs?{query}"
     runs = json.loads(_output(["gh", "api", path])).get("workflow_runs")
     if not isinstance(runs, list):
@@ -96,13 +132,30 @@ def finished_runs(repository: str, branch: str, lane: str) -> list[Run]:
     ]
 
 
-def problems_for(repository: str, branch: str, commit: str) -> list[str]:
-    """Read the lanes, and return why a release of `commit` must wait."""
-    tree = source_tree(commit)
+def start_lane(repository: str, branch: str, lane: str) -> None:
+    """Start `lane` on the head of `branch`."""
+    path = f"repos/{repository}/actions/workflows/{lane}/dispatches"
+    _output(["gh", "api", "--method", "POST", path, "-f", f"ref={branch}"])
+    print(f"Started {lane} on {branch}.")
+
+
+def problems_for(args: argparse.Namespace) -> list[str]:
+    """Return why a release of `args.commit` must wait, after the wait that was asked for."""
+    tree = source_tree(args.commit)
     if tree is None:
-        raise NightlyGateError(f"{commit} has no src/ in this clone")
-    lanes = {lane: finished_runs(repository, branch, lane) for lane in LANES}
-    return judge(lanes, tree, source_tree)
+        raise NightlyGateError(f"{args.commit} has no src/ in this clone")
+
+    def look() -> Verdict:
+        runs = {
+            lane: newest_runs(args.repository, args.branch, lane) for lane in LANES
+        }
+        return judge(runs, tree, source_tree)
+
+    def start(lane: str) -> None:
+        start_lane(args.repository, args.branch, lane)
+
+    starter = start if args.start_missing else None
+    return wait_for(look, starter, args.wait_minutes).problems()
 
 
 def main() -> int:
@@ -110,6 +163,8 @@ def main() -> int:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--branch", required=True)
     parser.add_argument("--commit", default="HEAD")
+    parser.add_argument("--start-missing", action="store_true")
+    parser.add_argument("--wait-minutes", type=int, default=0)
     parser.add_argument(
         "--github-output",
         type=Path,
@@ -117,12 +172,12 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        problems = problems_for(args.repository, args.branch, args.commit)
+        problems = problems_for(args)
     except NightlyGateError as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1
     for problem in problems:
-        print(f"::notice::The release waits. {problem}")
+        print(f"::warning::The release waits. {problem}")
     if not problems:
         print("Every nightly lane is green on this src/.")
     if args.github_output is None:

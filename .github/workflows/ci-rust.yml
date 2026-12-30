@@ -28,6 +28,11 @@ on:
       - '.github/actions/setup-rust-cache/**'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-wasm-runtime.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
   schedule:
     - cron: '0 5 * * 0'
@@ -610,7 +615,7 @@ jobs:
   # Compares the public API with the last release on crates.io. A break is allowed if the version in
   # Cargo.toml permits it, or if the same change adds a `**Breaking:**` entry to the changelog
   # (#1302). Without a new entry, the change is compared with its own base too. That passes if an
-  # earlier change made the break, and fails if this one did.
+  # earlier, planned change made the break. scripts/ci/semver_plan.py has the rules.
   semver-checks:
     name: Semver Check
     runs-on: ubuntu-latest
@@ -669,7 +674,7 @@ jobs:
       # Surface an actionable explanation in the job summary when the gate trips,
       # so the fix (bump + document, or revert) is visible without reading logs.
       - name: Explain semver failure
-        if: failure() && steps.semver.outcome == 'failure'
+        if: failure() && (steps.semver.outcome == 'failure' || steps.plan.outcome == 'failure')
         # Diagnostics only: never let a hiccup here mask the real semver failure.
         continue-on-error: true
         run: |

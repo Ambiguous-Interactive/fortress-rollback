@@ -16,6 +16,11 @@ on:
       - '.cargo/config.toml'
       - 'benches/**'
       - '.github/workflows/ci-benchmarks.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
 
 permissions:

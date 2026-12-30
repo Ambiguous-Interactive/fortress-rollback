@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Decide whether a breaking change against the last release was planned (#1302).
 
-Main may hold breaking changes until the next release. Each needs a `**Breaking:**`
-entry under `[Unreleased]`. So a change that breaks the API is planned if it adds such an
-entry. If it adds none, the caller compares it with its own base: a break that is not in
-that comparison came with an earlier change, which was judged then.
+The caller runs this if the API breaks with the last release. Main may hold such breaks
+until the next release, if a `**Breaking:**` entry under `[Unreleased]` names them. So:
+
+- A release, which changes the version, must fit its version. Its break is an error.
+- Without any such entry, the break is not planned.
+- A change that adds or rewrites such an entry plans its break.
+- Any other change must not break the API of its own base, and the caller compares them.
 """
 
 from __future__ import annotations
@@ -16,21 +19,54 @@ import sys
 from pathlib import Path
 
 UNRELEASED = re.compile(r"^## \[Unreleased\]\s*$(.*?)(?=^## \[|\Z)", re.M | re.S)
-BREAKING = re.compile(r"^- \*\*Breaking:?\*\*", re.M)
+BREAKING = re.compile(r"^- \*\*Breaking:\*\*.*(?:\n[ \t]+\S.*)*", re.M)
+VERSION = re.compile(r'^version = "([^"]+)"', re.M)
 NO_COMMIT = "0" * 40
 
 
-def breaking_entries(changelog: str) -> int:
-    """Count the planned breaking changes since the last release."""
+class UnplannedBreak(Exception):
+    """The API break is an error, whatever the base of this change looks like."""
+
+
+def breaking_entries(changelog: str) -> set[str]:
+    """The planned breaking changes since the last release."""
     section = UNRELEASED.search(changelog)
     if section is None:
         raise ValueError("CHANGELOG.md has no [Unreleased] section")
-    return len(BREAKING.findall(section.group(1)))
+    return set(BREAKING.findall(section.group(1)))
 
 
-def is_planned(base: str, head: str) -> bool:
-    """Whether this change adds a `**Breaking:**` entry."""
-    return breaking_entries(head) > breaking_entries(base)
+def version(manifest: str) -> str:
+    """The version of the package in `manifest`."""
+    found = VERSION.search(manifest)
+    if found is None:
+        raise ValueError("Cargo.toml has no version")
+    return found.group(1)
+
+
+def is_planned(base: tuple[str, str], head: tuple[str, str]) -> bool:
+    """Whether a change plans its break. Each side is its changelog and its `Cargo.toml`."""
+    if version(base[1]) != version(head[1]):
+        raise UnplannedBreak("The new version does not allow this API break.")
+    entries = breaking_entries(head[0])
+    if not entries:
+        raise UnplannedBreak(
+            "The API breaks, but [Unreleased] has no **Breaking:** entry."
+        )
+    return bool(entries - breaking_entries(base[0]))
+
+
+def file_at(commit: str, path: str) -> str:
+    """The text of `path` at `commit`."""
+    result = subprocess.run(  # noqa: S603 - the commit is a checked SHA
+        ["git", "show", f"{commit}:{path}"],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise UnplannedBreak(f"Cannot read {path} at {commit}: {result.stderr.strip()}")
+    return result.stdout
 
 
 def main() -> int:
@@ -41,19 +77,23 @@ def main() -> int:
     if args.base == NO_COMMIT or not re.fullmatch(r"[0-9a-f]{40}", args.base):
         print(f"::error::No commit to compare with: {args.base!r}", file=sys.stderr)
         return 1
-    base = subprocess.run(  # noqa: S603 - the commit is a checked SHA
-        ["git", "show", f"{args.base}:CHANGELOG.md"],  # noqa: S607
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    planned = is_planned(base, Path("CHANGELOG.md").read_text(encoding="utf-8"))
+    log, manifest = "CHANGELOG.md", "Cargo.toml"
+    try:
+        base = (file_at(args.base, log), file_at(args.base, manifest))
+        head = (
+            Path(log).read_text(encoding="utf-8"),
+            Path(manifest).read_text(encoding="utf-8"),
+        )
+        planned = is_planned(base, head)
+    except UnplannedBreak as error:
+        print(f"::error::{error}", file=sys.stderr)
+        return 1
     with args.github_output.open("a", encoding="utf-8") as output:
         output.write(f"planned={str(planned).lower()}\n")
     if planned:
-        print("This change adds a **Breaking:** entry, so its API break is planned.")
+        print("This change adds or rewrites a **Breaking:** entry, so its break is planned.")
     else:
-        print(f"No new **Breaking:** entry. Comparing the API with {args.base}.")
+        print(f"No new or rewritten **Breaking:** entry. Comparing the API with {args.base}.")
     return 0
 
 

@@ -290,6 +290,14 @@ def test_no_panics_gate_rejects_debug_assertions_and_scan_failures() -> None:
     assert 'exit "$grep_status"' in run
 
 
+def _only_a_new_rust_version(workflow: dict, event: str) -> bool:
+    """These pull requests alone run the deep lanes before the queue (#1303)."""
+    return event == "pull_request" and _workflow_paths(workflow, event) == {
+        "rust-toolchain.toml",
+        ".github/actions/install-rust/**",
+    }
+
+
 @pytest.mark.parametrize("workflow_path", CARGO_HEAVY_WORKFLOWS_WITH_PATH_FILTERS)
 def test_cargo_heavy_workflows_trigger_on_cargo_config_changes(
     workflow_path: Path,
@@ -299,7 +307,9 @@ def test_cargo_heavy_workflows_trigger_on_cargo_config_changes(
     triggers = _triggers(workflow)
 
     checked_events = [
-        event for event in ("push", "pull_request") if event in triggers
+        event
+        for event in ("push", "pull_request")
+        if event in triggers and not _only_a_new_rust_version(workflow, event)
     ]
     assert checked_events, f"{workflow_path.name} must trigger on push or PR"
     for event in checked_events:

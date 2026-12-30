@@ -16,7 +16,8 @@ permissions:
 jobs:
   dependabot:
     name: Enable auto-merge for Dependabot PRs
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
+    # A person merges a new Rust version, once all lanes are green: most of them block no merge (#1303).
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && !startsWith(github.event.pull_request.title, 'chore(rust)') && !startsWith(github.event.pull_request.head.ref, 'dependabot/rust') && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 40
     concurrency:
       group: dependabot-automerge-${{ github.event.pull_request.number }}

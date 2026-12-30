@@ -36,13 +36,14 @@ jobs:
   decide:
     name: Decide weekly release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 100
     permissions:
       contents: read
       pull-requests: read
-      actions: read
+      # Start a nightly lane that has not tested this src/ yet, and wait for it.
+      actions: write
     outputs:
-      action: ${{ steps.nightly.outputs.green == 'false' && 'skip' || steps.decide.outputs.action }}
+      action: ${{ steps.nightly.outputs.green == 'false' && 'blocked' || steps.decide.outputs.action }}
       reason: ${{ steps.nightly.outputs.green == 'false' && 'the nightly lanes are not green on this src/' || steps.decide.outputs.reason }}
       previous_version: ${{ steps.decide.outputs.previous_version }}
       target_version: ${{ steps.decide.outputs.target_version }}
@@ -141,7 +142,7 @@ jobs:
             --automation-enabled "${AUTOMATION_ENABLED}" \
             --github-output "${GITHUB_OUTPUT}"
 
-      # v0.17.0 shipped code that no nightly run had tested (#1311). The next weekly run tries again.
+      # v0.17.0 shipped code that no nightly run had tested (#1311).
       - name: Check the nightly lanes
         id: nightly
         if: ${{ steps.decide.outputs.action == 'prepare' || steps.decide.outputs.action == 'resume' }}
@@ -152,6 +153,8 @@ jobs:
             --repository "${GITHUB_REPOSITORY}" \
             --branch "${DEFAULT_BRANCH}" \
             --commit "${SOURCE_SHA}" \
+            --start-missing \
+            --wait-minutes 80 \
             --github-output "${GITHUB_OUTPUT}"
 
   prepare:

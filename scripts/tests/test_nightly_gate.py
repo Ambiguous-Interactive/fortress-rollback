@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "release"))
 
 import nightly_gate  # noqa: E402
-from nightly_gate import Run  # noqa: E402
+from nightly_gate import Run, Verdict  # noqa: E402
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 # Commits `a` and `docs` have the same src/. `old` has another one.
@@ -45,14 +46,14 @@ def run(commit: str, conclusion: str, day: int) -> Run:
     ],
 )
 def test_newest_run_on_the_same_source_decides(runs: list[Run], green: bool) -> None:
-    problems = nightly_gate.judge({"lane.yml": runs}, "tree", TREES.get)
-    assert (problems == []) is green, problems
+    verdict = nightly_gate.judge({"lane.yml": runs}, "tree", TREES.get)
+    assert (verdict.problems() == []) is green, verdict
 
 
 def test_one_red_lane_is_enough_to_wait() -> None:
     lanes = {"a.yml": [run("a", "success", 2)], "b.yml": [run("a", "failure", 2)]}
-    problems = nightly_gate.judge(lanes, "tree", TREES.get)
-    assert problems == ["b.yml: failure, https://example.invalid/a/2"]
+    verdict = nightly_gate.judge(lanes, "tree", TREES.get)
+    assert verdict.problems() == ["b.yml: failure, https://example.invalid/a/2"]
 
 
 def test_every_nightly_workflow_is_a_lane() -> None:
@@ -74,16 +75,89 @@ def test_command_waits_or_fails(
     assert output.read_text(encoding="utf-8") == "green=true\ngreen=false\n"
 
 
+def test_only_a_lane_that_is_not_running_is_started() -> None:
+    lanes = {
+        "none.yml": [],
+        "old.yml": [run("old", "success", 2)],
+        "cancelled.yml": [run("a", "cancelled", 2)],
+        "running.yml": [run("a", "", 2)],
+        "green.yml": [run("a", "", 3), run("a", "success", 2)],
+    }
+    verdict = nightly_gate.judge(lanes, "tree", TREES.get)
+    assert verdict.idle == ["none.yml", "old.yml", "cancelled.yml"]
+    assert set(verdict.untested) == {*verdict.idle, "running.yml"}
+
+
+def waits(looks: list[Verdict], minutes: int) -> tuple[Verdict, list[str], int]:
+    """Return the verdict, the lanes that were started, and the minutes waited."""
+    started: list[str] = []
+    slept: list[float] = []
+    left = iter(looks)
+    verdict = nightly_gate.wait_for(
+        lambda: next(left), started.append, minutes, slept.append
+    )
+    assert set(slept) <= {60}
+    return verdict, started, len(slept)
+
+
+def test_missing_lanes_are_started_once_and_awaited() -> None:
+    green = Verdict(red={}, untested={}, idle=[])
+    red = Verdict(red={"a": "failure"}, untested={}, idle=[])
+    idle = Verdict(red={}, untested={"a": "no run"}, idle=["a"])
+    running = Verdict(red={}, untested={"a": "no run"}, idle=[])
+    assert waits([green], 9) == (green, [], 0)
+    assert waits([red], 9) == (red, [], 0)
+    # GitHub may list the new run late: a second look must not start another one.
+    assert waits([idle, idle, running, green], 9) == (green, ["a"], 3)
+    assert waits([running, red], 9) == (red, [], 1)
+    assert waits([idle, running, running], 2) == (running, ["a"], 2)
+
+
 def test_both_release_workflows_ask_the_gate() -> None:
     weekly = yaml.safe_load((WORKFLOWS / "release-weekly.yml").read_text("utf-8"))
     decide = weekly["jobs"]["decide"]
-    waits = "steps.nightly.outputs.green == 'false' && 'skip'"
-    assert waits in decide["outputs"]["action"]
-    steps = [step for step in decide["steps"] if step.get("id") == "nightly"]
-    assert "nightly_gate.py" in steps[0]["run"]
-    assert '--commit "${SOURCE_SHA}"' in steps[0]["run"]
+    waits = "steps.nightly.outputs.green == 'false' && 'blocked'"
+    assert decide["outputs"]["action"].startswith(f"${{{{ {waits} || ")
+    assert decide["permissions"]["actions"] == "write"
+    step = next(step for step in decide["steps"] if step.get("id") == "nightly")
+    assert "continue-on-error" not in step
+    assert step["if"] == (
+        "${{ steps.decide.outputs.action == 'prepare'"
+        " || steps.decide.outputs.action == 'resume' }}"
+    )
+    command = shlex.split(step["run"].replace("\\\n", " "))
+    assert command[:2] == ["python3", "scripts/release/nightly_gate.py"]
+    options = {"--start-missing", "--github-output", "--commit", "${SOURCE_SHA}"}
+    assert options <= set(command)
+    minutes = int(command[command.index("--wait-minutes") + 1])
+    assert minutes + 10 <= decide["timeout-minutes"]
 
     prepare = yaml.safe_load((WORKFLOWS / "release-prepare.yml").read_text("utf-8"))
-    names = [str(step.get("name")) for step in prepare["jobs"]["prepare"]["steps"]]
+    steps = prepare["jobs"]["prepare"]["steps"]
+    names = [str(step.get("name")) for step in steps]
     gate = names.index("Check the nightly lanes")
     assert gate < names.index("Plan release version")
+    assert steps[gate]["if"] == "${{ !inputs.automated }}"
+    assert "continue-on-error" not in steps[gate]
+    # Only a dry run may go on after a red lane.
+    assert steps[gate]["run"].splitlines() == [
+        "set -euo pipefail",
+        'gate_args=(--repository "${GITHUB_REPOSITORY}" --branch "${DEFAULT_BRANCH}")',
+        'if [ "${DRY_RUN}" = "true" ]; then',
+        '  gate_args+=(--github-output "${RUNNER_TEMP}/nightly-gate.txt")',
+        "fi",
+        'python3 scripts/release/nightly_gate.py "${gate_args[@]}"',
+    ]
+
+
+def test_only_runs_of_the_default_branch_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(
+        nightly_gate,
+        "_output",
+        lambda args: asked.append(args[-1]) or '{"workflow_runs": []}',
+    )
+    assert nightly_gate.newest_runs("o/r", "main", "lane.yml") == []
+    assert "branch=main&" in asked[0]

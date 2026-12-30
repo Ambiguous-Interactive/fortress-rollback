@@ -22,6 +22,10 @@ def changelog(*entries: str) -> str:
     return f"# Changelog\n\n## [Unreleased]\n\n### Changed\n\n{lines}{RELEASED}"
 
 
+def manifest(version: str = "0.2.0") -> str:
+    return f'[package]\nname = "x"\nversion = "{version}"\nedition = "2021"\n'
+
+
 @pytest.mark.parametrize(
     ("base", "head", "planned"),
     [
@@ -29,15 +33,37 @@ def changelog(*entries: str) -> str:
         (("**Breaking:** a.",), ("**Breaking:** a.", "**Breaking:** b."), True),
         # The entry of an earlier change does not cover this one.
         (("**Breaking:** a.",), ("**Breaking:** a.",), False),
-        (("**Breaking:** a.",), ("**Breaking:** other words.",), False),
-        ((), ("Mentions **Breaking:** later.",), False),
-        ((), (), False),
+        # An author may merge entries, or change one whose API was never released.
+        (("**Breaking:** a.",), ("**Breaking:** other words.",), True),
+        (("**Breaking:** a.\n  b",), ("**Breaking:** a.\n  c",), True),
+        (("**Breaking:** a.", "**Breaking:** b."), ("**Breaking:** a.",), False),
     ],
 )
-def test_only_a_new_breaking_entry_is_a_plan(
+def test_a_new_or_changed_breaking_entry_is_a_plan(
     base: tuple[str, ...], head: tuple[str, ...], planned: bool
 ) -> None:
-    assert semver_plan.is_planned(changelog(*base), changelog(*head)) is planned
+    sides = [(changelog(*entries), manifest()) for entries in (base, head)]
+    assert semver_plan.is_planned(*sides) is planned
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "version"),
+    [
+        # No entry at all: an earlier, unplanned break stays red until someone plans it.
+        ((), (), "0.2.0"),
+        ((), ("Mentions **Breaking:** later.",), "0.2.0"),
+        # A release cannot ship a break that its version does not allow.
+        ((), (), "0.2.1"),
+        (("**Breaking:** a.",), ("**Breaking:** a.", "**Breaking:** b."), "0.2.1"),
+    ],
+)
+def test_some_breaks_are_never_planned(
+    base: tuple[str, ...], head: tuple[str, ...], version: str
+) -> None:
+    with pytest.raises(semver_plan.UnplannedBreak):
+        semver_plan.is_planned(
+            (changelog(*base), manifest()), (changelog(*head), manifest(version))
+        )
 
 
 def test_command_compares_with_the_base_commit(tmp_path: Path) -> None:
@@ -48,8 +74,10 @@ def test_command_compares_with_the_base_commit(tmp_path: Path) -> None:
             command, cwd=tmp_path, check=True, capture_output=True, text=True
         ).stdout.strip()
 
+    log = tmp_path / "CHANGELOG.md"
     git("init", "-q")
-    (tmp_path / "CHANGELOG.md").write_text(changelog(), encoding="utf-8")
+    log.write_text(changelog("**Breaking:** a."), encoding="utf-8")
+    (tmp_path / "Cargo.toml").write_text(manifest(), encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
@@ -57,20 +85,28 @@ def test_command_compares_with_the_base_commit(tmp_path: Path) -> None:
     script = REPO_ROOT / "scripts" / "ci" / "semver_plan.py"
     command = [sys.executable, str(script), "--github-output", str(output), "--base"]
     subprocess.run([*command, base], cwd=tmp_path, check=True)
-    text = changelog("**Breaking:** a.")
-    (tmp_path / "CHANGELOG.md").write_text(text, encoding="utf-8")
+    both = changelog("**Breaking:** a.", "**Breaking:** b.")
+    log.write_text(both, encoding="utf-8")
     subprocess.run([*command, base], cwd=tmp_path, check=True)
     assert output.read_text(encoding="utf-8") == "planned=false\nplanned=true\n"
-    no_base = subprocess.run([*command, "0" * 40], cwd=tmp_path, check=False)
-    assert no_base.returncode == 1
+    for missing in ("0" * 40, "1" * 40):
+        no_base = subprocess.run(
+            [*command, missing], cwd=tmp_path, check=False, capture_output=True
+        )
+        assert no_base.returncode == 1
+        assert no_base.stderr.startswith(b"::error::")
 
 
 def test_job_compares_with_the_base_only_without_a_plan() -> None:
     text = (REPO_ROOT / ".github/workflows/ci-rust.yml").read_text(encoding="utf-8")
-    steps = yaml.safe_load(text)["jobs"]["semver-checks"]["steps"]
+    job = yaml.safe_load(text)["jobs"]["semver-checks"]
+    assert job["if"] == "github.event_name == 'merge_group' || github.event_name == 'push'"
+    steps = job["steps"]
+    assert steps[0]["with"]["fetch-depth"] == 0
     by_id = {step["id"]: step for step in steps if "id" in step}
     assert by_id["release"]["continue-on-error"] is True
     assert by_id["plan"]["if"] == "steps.release.outcome == 'failure'"
+    assert "continue-on-error" not in by_id["plan"]
     last = by_id["semver"]
     assert "continue-on-error" not in last
     assert last["if"] == (

@@ -27,6 +27,11 @@ on:
       - 'clippy.toml'
       - '.github/actions/install-pinned-nightly/**'
       - '.github/workflows/ci-safety.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
   schedule:
     # Run weekly on Sundays at 3 AM UTC for thorough analysis

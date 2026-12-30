@@ -789,6 +789,14 @@ def test_workflows_have_no_unqualified_nightly() -> None:
     assert issues == []
 
 
+RUST_VERSION_PATHS = ["rust-toolchain.toml", ".github/actions/install-rust/**"]
+
+
+def _only_a_new_rust_version(event: str, event_config: object) -> bool:
+    """These pull requests alone run the deep lanes before the queue (#1303)."""
+    return event == "pull_request" and event_config == {"paths": RUST_VERSION_PATHS}
+
+
 def test_every_canonical_installer_consumer_observes_action_updates() -> None:
     consumers: list[tuple[Path, str, dict]] = [
         (workflow_path, job_name, step)
@@ -805,6 +813,8 @@ def test_every_canonical_installer_consumer_observes_action_updates() -> None:
         assert step.get("id") == "nightly", f"{workflow_path.name}/{job_name}"
         for event in ("push", "pull_request"):
             event_config = on_block.get(event)
+            if _only_a_new_rust_version(event, event_config):
+                continue
             if isinstance(event_config, dict) and "paths" in event_config:
                 assert ".github/actions/install-pinned-nightly/**" in event_config[
                     "paths"
@@ -896,6 +906,8 @@ def test_nightly_installer_changes_trigger_consuming_workflows(
     assert checked_events
     for event in checked_events:
         event_config = on_block[event]
+        if _only_a_new_rust_version(event, event_config):
+            continue
         # An unfiltered trigger (for example the PR gate) runs on every change,
         # so it already observes installer updates.
         if isinstance(event_config, dict) and "paths" in event_config:
@@ -932,6 +944,62 @@ def test_blocking_jobs_install_the_rust_version_of_the_repository() -> None:
         if path.is_file() and floating.search(path.read_text(encoding="utf-8"))
     }
     assert found == {"ci-newest-rust.yml"}, "only the advice job may use the newest Rust"
+
+
+INSTALL_RUST = "./.github/actions/install-rust"
+PINNED_INSTALLERS = {
+    INSTALL_RUST,
+    LOCAL_INSTALLER,
+    "./.github/actions/install-pinned-release",
+}
+CARGO = re.compile(r"(?:^|[\s;&|(])(?:cargo|cross|wasm-pack|rustc)\s", re.MULTILINE)
+
+
+def test_jobs_that_build_rust_install_the_pinned_version_first() -> None:
+    missing = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in _load_yaml(path).get("jobs", {}).items():
+            steps = job.get("steps", [])
+            uses = [str(step.get("uses", "")) for step in steps]
+            first = next(
+                (i for i, it in enumerate(steps) if CARGO.search(str(it.get("run", "")))),
+                None,
+            )
+            if first is not None and PINNED_INSTALLERS.isdisjoint(uses[:first]):
+                missing.append(f"{path.name}/{name}")
+    assert missing == [
+        "ci-newest-rust.yml/newest-stable",  # Advice only: the newest version.
+        "ci-pr.yml/kani-compile",  # Kani brings its own Rust.
+        "ci-rust.yml/msrv-check",
+        "ci-rust.yml/godot-emscripten",  # A dated nightly.
+        "ci-security.yml/supply-chain-security",  # Builds nothing.
+        "publish.yml/publish",  # install-pinned-release of the trusted checkout.
+    ]
+
+
+def test_every_workflow_with_the_pinned_rust_runs_when_the_pin_changes() -> None:
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        if INSTALL_RUST not in text:
+            continue
+        workflow = _load_yaml(path)
+        on_block = workflow.get("on", workflow.get(True))
+        for event in ("push", "pull_request"):
+            config = on_block.get(event)
+            if isinstance(config, dict) and "paths" in config:
+                assert set(RUST_VERSION_PATHS) <= set(config["paths"]), path.name
+
+
+def test_a_new_rust_version_does_not_merge_by_itself() -> None:
+    """Most lanes block no merge, so a person looks at them."""
+    config = _load_yaml(REPO_ROOT / ".github" / "dependabot.yml")
+    prefix = next(
+        update["commit-message"]["prefix"]
+        for update in config["updates"]
+        if update["package-ecosystem"] == "rust-toolchain"
+    )
+    job = _load_yaml(WORKFLOWS / "dependabot-auto-merge.yml")["jobs"]["dependabot"]
+    assert f"!startsWith(github.event.pull_request.title, '{prefix}')" in job["if"]
 
 
 def test_jobs_with_the_semver_action_do_not_let_it_install_rust() -> None:
