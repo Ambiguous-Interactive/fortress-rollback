@@ -387,8 +387,10 @@ pub struct ProtocolConfig {
     /// smaller one it cannot decode a backlog that the host may send, and the host drops it at the
     /// host's limit.
     ///
-    /// It also limits how many received inputs are kept for each link. A spectator's link to its host
-    /// always keeps that many. A link between players keeps only about one round trip of them.
+    /// Received inputs that the sender can still refer to are kept up to this limit too. A
+    /// spectator's link to its host always keeps that many. A link between players keeps about one
+    /// round trip of them, but at least the history that
+    /// [`input_history_multiplier`](Self::input_history_multiplier) sets.
     ///
     /// Default: 256, also in every preset, so that peers on different presets can play together
     /// (#1173).
