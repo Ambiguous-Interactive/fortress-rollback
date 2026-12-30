@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import shlex
 import sys
 from pathlib import Path
@@ -113,6 +115,59 @@ def test_missing_lanes_are_started_once_and_awaited() -> None:
     assert waits([idle, running, running], 2) == (running, ["a"], 2)
 
 
+def test_a_few_failed_requests_do_not_end_the_wait() -> None:
+    idle = Verdict(red={}, untested={"a": "no run"}, idle=["a"])
+    green = Verdict(red={}, untested={}, idle=[])
+
+    def wait(answers: list[Verdict | None]) -> Verdict:
+        left = iter(answers)
+
+        def look() -> Verdict:
+            answer = next(left)
+            if answer is None:
+                raise nightly_gate.NightlyGateError("502")
+            return answer
+
+        return nightly_gate.wait_for(look, lambda _: None, 20, lambda _: None)
+
+    assert wait([idle, *[None] * 4, idle, *[None] * 4, green]) == green
+    with pytest.raises(nightly_gate.NightlyGateError):
+        wait([idle, *[None] * 5, green])
+
+
+@pytest.mark.parametrize("start", [True, False])
+def test_command_starts_the_lanes_and_knows_newer_commits(
+    monkeypatch: pytest.MonkeyPatch, start: bool
+) -> None:
+    """The lane runs on a commit that was merged after this clone was made."""
+    started: list[str] = []
+
+    def github(args: list[str]) -> str:
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if path.endswith("/dispatches"):
+            assert args[-2:] == ["-f", "ref=main"]
+            started.append(path.split("/")[-2])
+            return ""
+        if "/git/trees/" in path:
+            return '{"tree": [{"path": "src", "sha": "tree"}]}'
+        new = {
+            "head_sha": "newer",
+            "conclusion": "success",
+            "created_at": "2026-12-02T03:00:00Z",
+            "html_url": "https://example.invalid",
+        }
+        return json.dumps({"workflow_runs": [new] if len(started) == 3 else []})
+
+    monkeypatch.setattr(nightly_gate, "_output", github)
+    monkeypatch.setattr(nightly_gate, "source_tree", TREES.get)
+    monkeypatch.setattr(nightly_gate.wait_for, "__defaults__", (lambda _: None,))
+    options = argparse.Namespace(
+        repository="o/r", branch="main", commit="a", start_missing=start, wait_minutes=1
+    )
+    assert (nightly_gate.problems_for(options) == []) is start
+    assert started == (list(nightly_gate.LANES) if start else [])
+
+
 def test_both_release_workflows_ask_the_gate() -> None:
     weekly = yaml.safe_load((WORKFLOWS / "release-weekly.yml").read_text("utf-8"))
     decide = weekly["jobs"]["decide"]
@@ -130,7 +185,10 @@ def test_both_release_workflows_ask_the_gate() -> None:
     options = {"--start-missing", "--github-output", "--commit", "${SOURCE_SHA}"}
     assert options <= set(command)
     minutes = int(command[command.index("--wait-minutes") + 1])
-    assert minutes + 10 <= decide["timeout-minutes"]
+    # The slowest lane takes about 30 minutes.
+    assert 60 <= minutes <= decide["timeout-minutes"] - 10
+    report = str(weekly["jobs"]["report"]["steps"][-1]["if"])
+    assert "needs.decide.outputs.action == 'blocked'" in report
 
     prepare = yaml.safe_load((WORKFLOWS / "release-prepare.yml").read_text("utf-8"))
     steps = prepare["jobs"]["prepare"]["steps"]

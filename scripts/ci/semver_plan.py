@@ -2,7 +2,8 @@
 """Decide whether a breaking change against the last release was planned (#1302).
 
 The caller runs this if the API breaks with the last release. Main may hold such breaks
-until the next release, if a `**Breaking:**` entry under `[Unreleased]` names them. So:
+until the next release, if an entry under `[Unreleased]` names them: a `**Breaking:**`
+entry, or any entry under `### Removed`. So:
 
 - A release, which changes the version, must fit its version. Its break is an error.
 - Without any such entry, the break is not planned.
@@ -19,6 +20,8 @@ import sys
 from pathlib import Path
 
 UNRELEASED = re.compile(r"^## \[Unreleased\]\s*$(.*?)(?=^## \[|\Z)", re.M | re.S)
+REMOVED = re.compile(r"^### Removed[ \t]*$(.*?)(?=^### |\Z)", re.M | re.S)
+ENTRY = re.compile(r"^- .*(?:\n[ \t]+\S.*)*", re.M)
 BREAKING = re.compile(r"^- \*\*Breaking:\*\*.*(?:\n[ \t]+\S.*)*", re.M)
 VERSION = re.compile(r'^version = "([^"]+)"', re.M)
 NO_COMMIT = "0" * 40
@@ -33,7 +36,9 @@ def breaking_entries(changelog: str) -> set[str]:
     section = UNRELEASED.search(changelog)
     if section is None:
         raise ValueError("CHANGELOG.md has no [Unreleased] section")
-    return set(BREAKING.findall(section.group(1)))
+    text = section.group(1)
+    removed = "".join(REMOVED.findall(text))
+    return {*BREAKING.findall(text), *ENTRY.findall(removed)}
 
 
 def version(manifest: str) -> str:

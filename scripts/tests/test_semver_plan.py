@@ -66,6 +66,17 @@ def test_some_breaks_are_never_planned(
         )
 
 
+def test_a_removal_needs_no_breaking_prefix() -> None:
+    """The changelog rules accept it, and the release makes it a minor version."""
+    base = changelog()
+    head = base.replace(RELEASED, f"\n### Removed\n\n- `old()`.\n{RELEASED}")
+    assert semver_plan.is_planned((base, manifest()), (head, manifest())) is True
+    assert semver_plan.is_planned((head, manifest()), (head, manifest())) is False
+    other = base.replace(RELEASED, f"\n### Fixed\n\n- `old()`.\n{RELEASED}")
+    with pytest.raises(semver_plan.UnplannedBreak):
+        semver_plan.is_planned((base, manifest()), (other, manifest()))
+
+
 def test_command_compares_with_the_base_commit(tmp_path: Path) -> None:
     def git(*args: str) -> str:
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]

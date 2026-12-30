@@ -933,7 +933,7 @@ def test_blocking_jobs_install_the_rust_version_of_the_repository() -> None:
     pin = (REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
     assert re.search(r'^channel = "\d+\.\d+\.\d+"$', pin, re.MULTILINE)
     floating = re.compile(
-        r"toolchain:\s*['\"]?(?:stable|beta)|\+(?:stable|beta)\b"
+        r"rust-toolchain@(?:stable|beta|master)\b|toolchain:\s*['\"]?(?:stable|beta)|\+(?:stable|beta)\b"
         r"|RUSTUP_TOOLCHAIN[:=]\s*['\"]?(?:stable|beta)"
         r"|\brustup\b[^\n]*\b(?:stable|beta)\b"
     )
@@ -988,6 +988,17 @@ def test_every_workflow_with_the_pinned_rust_runs_when_the_pin_changes() -> None
             config = on_block.get(event)
             if isinstance(config, dict) and "paths" in config:
                 assert set(RUST_VERSION_PATHS) <= set(config["paths"]), path.name
+
+
+def test_shared_cache_belongs_to_one_rust_version() -> None:
+    path = REPO_ROOT / ".github/actions/setup-rust-cache/action.yml"
+    lines = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "-cargo-" in line
+    ]
+    assert len(lines) == 2
+    assert all("hashFiles('rust-toolchain.toml')" in line for line in lines)
 
 
 def test_a_new_rust_version_does_not_merge_by_itself() -> None:

@@ -86,11 +86,19 @@ def wait_for(
     if start is not None:
         for lane in verdict.idle:
             start(lane)
+    failed = 0
     for _ in range(minutes):
         if verdict.red or not verdict.untested:
             break
         sleep(60)
-        verdict = look()
+        try:
+            verdict = look()
+            failed = 0
+        except NightlyGateError:
+            # One failed request must not waste the lanes that run now.
+            failed += 1
+            if failed == 5:
+                raise
     return verdict
 
 
@@ -112,6 +120,13 @@ def source_tree(commit: str) -> str | None:
         text=True,
     )
     return result.stdout.strip() or None
+
+
+def tree_on_github(repository: str, commit: str) -> str | None:
+    """The Git tree of `src/` at a `commit` that was merged after this clone was made."""
+    path = f"repos/{repository}/git/trees/{commit}"
+    entries = json.loads(_output(["gh", "api", path])).get("tree", [])
+    return next((it["sha"] for it in entries if it["path"] == "src"), None)
 
 
 def newest_runs(repository: str, branch: str, lane: str) -> list[Run]:
@@ -145,11 +160,19 @@ def problems_for(args: argparse.Namespace) -> list[str]:
     if tree is None:
         raise NightlyGateError(f"{args.commit} has no src/ in this clone")
 
+    trees: dict[str, str | None] = {}
+
+    def tree_of(commit: str) -> str | None:
+        if commit not in trees:
+            local = source_tree(commit)
+            trees[commit] = local or tree_on_github(args.repository, commit)
+        return trees[commit]
+
     def look() -> Verdict:
         runs = {
             lane: newest_runs(args.repository, args.branch, lane) for lane in LANES
         }
-        return judge(runs, tree, source_tree)
+        return judge(runs, tree, tree_of)
 
     def start(lane: str) -> None:
         start_lane(args.repository, args.branch, lane)
