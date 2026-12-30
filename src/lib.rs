@@ -278,6 +278,7 @@ pub(crate) mod network {
     pub mod messages;
     pub mod network_stats;
     pub mod protocol;
+    pub mod removal_lies;
     mod socket_receive;
     #[cfg(all(feature = "tokio", not(target_family = "wasm")))]
     pub mod tokio_socket;
@@ -314,6 +315,7 @@ pub mod __internal {
         HandshakeReplyDisposition, HandshakeRequestDisposition, HandshakeRequestIdDisposition,
         HandshakeTraceAction, HandshakeTraceConfig, HandshakeTraceEvent, HandshakeTraceOverflow,
     };
+    pub use crate::network::removal_lies::{forge_vote, removal_lie_names, removal_lies, TwoCuts};
     #[cfg(feature = "trace-validation")]
     pub use crate::sessions::coordinated_drop_trace::{
         CoordinatedDropTraceAction, CoordinatedDropTraceEvent, CoordinatedDropTraceOperation,

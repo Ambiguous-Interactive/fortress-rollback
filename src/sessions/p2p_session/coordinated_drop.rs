@@ -315,14 +315,6 @@ impl<T: Config> P2PSession<T> {
         participants.first().copied() == Some(participant) || acting == Some(participant)
     }
 
-    pub(super) fn source_has_authority(
-        source: Option<u16>,
-        coordinator: u16,
-        effective: Option<u16>,
-    ) -> bool {
-        source == Some(coordinator) || source == effective
-    }
-
     /// A peer's goodbye is exempt from the automatic admission checks, so its intent is
     /// explicit.
     pub(super) fn timeout_drop_is_automatic(peer_sent_goodbye: bool) -> bool {
@@ -1531,7 +1523,7 @@ impl<T: Config> P2PSession<T> {
         started
     }
 
-    fn start_coordinated_drop(
+    pub(super) fn start_coordinated_drop(
         &mut self,
         player_handle: PlayerHandle,
         automatic: bool,
@@ -1725,6 +1717,7 @@ impl<T: Config> P2PSession<T> {
         reports.insert(local_participant, report.clone());
         let coordinator_heard_at = self.coordinated_drop_last_coordinator_heard(prepare.operation);
         self.coordinated_drop.fallback_prepare = None;
+        let first_try_at = Some(self.removal_first_try(prepare.operation, now));
         self.coordinated_drop.active = Some(CoordinatedDropAttempt {
             operation,
             target_addr,
@@ -1750,6 +1743,10 @@ impl<T: Config> P2PSession<T> {
             acting_coordinator: None,
             coordinator_heard_at,
             started_at,
+            trust: crate::sessions::coordinated_drop::RemovalTrust {
+                first_try_at,
+                ..Default::default()
+            },
         });
         self.coordinated_drop_send_prepare(prepare, &targets);
         self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
@@ -1972,6 +1969,10 @@ impl<T: Config> P2PSession<T> {
         if !self.coordinated_drop_prepare_is_canonical(prepare) {
             return false;
         }
+        // No honest coordinator gets this far, and the next number must exist.
+        if prepare.operation.terminal_epoch > crate::sessions::terminal_epoch::MAX_ADOPTED_EPOCH {
+            return false;
+        }
         // Any other participant list would let one peer choose who certifies a removal.
         if !self.coordinated_drop_prepare_matches_current_membership(prepare) {
             return false;
@@ -2011,6 +2012,8 @@ impl<T: Config> P2PSession<T> {
         source: Option<u16>,
         acting: Option<u16>,
     ) -> Result<(), DropAbortReason> {
+        self.removal_note_rival(&prepare, source);
+        self.removal_follow_fallback(&prepare, source);
         // Before the terminal history: a superseded operation is in both, and only this one
         // sends another abort.
         if self.coordinated_drop_reject_retransmission(prepare.operation) {
@@ -2054,19 +2057,19 @@ impl<T: Config> P2PSession<T> {
             let now = self.coordinated_drop_now();
             let mut coordinator_heard = false;
             if let Some(active) = self.coordinated_drop.active.as_mut() {
-                let coordinator_silent =
-                    Self::coordinated_drop_silent_since(active.coordinator_heard_at, now);
+                let coordinator_failed = Self::removal_coordinator_failed(active, now);
                 let fallback = fallback_coordinator(&active.participants);
                 let adopt_fallback = acting.is_none()
                     && active.acting_coordinator.is_none()
-                    && coordinator_silent
+                    && coordinator_failed
                     && source == fallback
-                    && active.participants.len() >= 3
-                    && now.saturating_duration_since(active.started_at)
-                        >= COORDINATED_DROP_FALLBACK_GRACE;
+                    && active.participants.len() >= 3;
                 let acting = acting.or_else(|| adopt_fallback.then_some(fallback).flatten());
                 let is_deterministic_coordinator =
                     active.participants.first().copied() == Some(active.local_participant);
+                if adopt_fallback && !is_deterministic_coordinator {
+                    Self::removal_forget_cut(active);
+                }
                 if acting.is_some() && !is_deterministic_coordinator && active.cut.is_none() {
                     active.acting_coordinator = acting;
                 }
@@ -2174,6 +2177,10 @@ impl<T: Config> P2PSession<T> {
         if !self.coordinated_drop_admit_epoch(&prepare, local_participant, coordinator, acting) {
             return Ok(());
         }
+        let rival = self.coordinated_drop.active.as_ref().is_some_and(|active| {
+            let mut targets = active.targets.iter().map(|it| it.handle);
+            targets.any(|it| prepare.participants.contains(&it))
+        });
         if let Some(active) = self.coordinated_drop.active.as_ref() {
             if active.phase == CoordinatedDropPhase::Committed {
                 if !self
@@ -2243,10 +2250,10 @@ impl<T: Config> P2PSession<T> {
                 );
                 return Ok(());
             }
-            if active.phase != CoordinatedDropPhase::Inventory {
-                if authority_source {
-                    return Err(DropAbortReason::ParticipantLost);
-                }
+            // A coordinator that starts again and again must not hold up the removal (#1305).
+            let too_late =
+                same_epoch_space && Self::removal_is_decided(active, self.coordinated_drop_now());
+            if too_late || active.phase != CoordinatedDropPhase::Inventory {
                 // A peer must not end an attempt that already left inventory (#505). It can
                 // retry.
                 self.coordinated_drop_note_rejected(prepare.operation, &prepare.targets);
@@ -2341,6 +2348,7 @@ impl<T: Config> P2PSession<T> {
         let mut reports = BTreeMap::new();
         reports.insert(local_participant, report.clone());
         let coordinator_heard_at = self.coordinated_drop_last_coordinator_heard(prepare.operation);
+        let first_try_at = Some(self.removal_first_try(prepare.operation, now));
         self.coordinated_drop.active = Some(CoordinatedDropAttempt {
             operation: prepare.operation,
             target_addr,
@@ -2366,6 +2374,11 @@ impl<T: Config> P2PSession<T> {
             acting_coordinator: acting,
             coordinator_heard_at,
             started_at: now,
+            trust: crate::sessions::coordinated_drop::RemovalTrust {
+                first_try_at,
+                rival,
+                ..Default::default()
+            },
         });
         self.coordinated_drop_broadcast(DropControlMessage::Report(report), &prepare.targets);
         Ok(())
@@ -2396,6 +2409,9 @@ impl<T: Config> P2PSession<T> {
             if candidate_matches {
                 self.coordinated_drop.fallback_prepare = None;
             }
+        }
+        if report.stage == DropReportStage::Committed && report.receipts.is_empty() {
+            return self.coordinated_drop_accept_committed(report, source);
         }
         let relay_message = report.clone();
         // A participant that missed the commit still sends its Ready. Answer only that
@@ -2430,18 +2446,30 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         }
         let now = self.coordinated_drop_now();
-        let Some(active) = self.coordinated_drop.active.as_mut() else {
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
             return Ok(());
         };
         if active.operation != report.operation {
             return Ok(());
         }
-        let coordinator_silent =
-            Self::coordinated_drop_silent_since(active.coordinator_heard_at, now);
         if !active.participants.contains(&report.participant) {
             Self::coordinated_drop_discard_artifact("report", DropAbortReason::GenerationChanged);
             return Ok(());
         }
+        if self.removal_ignores_relay(report.participant, report.stage, source) {
+            return Ok(());
+        }
+        if report.stage == DropReportStage::Ready {
+            self.removal_note_vote(&report, source);
+        }
+        if report.stage == DropReportStage::Donor && report.exposed_confirmed.is_valid() {
+            self.removal_note_voucher(&report, source);
+            return Ok(());
+        }
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return Ok(());
+        };
+        let coordinator_failed = Self::removal_coordinator_failed(active, now);
         let targets = active.targets.clone();
         let mut relay = false;
         match report.stage {
@@ -2455,16 +2483,20 @@ impl<T: Config> P2PSession<T> {
                     && report.exposed_confirmed.is_null();
                 if coordinator_cut_announcement {
                     let effective = active.effective_coordinator();
-                    // Before any discard: a different cut from either authority is a
-                    // genuine conflict.
+                    // This session could never vote for it.
+                    if report.cut < active.held_at {
+                        return Ok(());
+                    }
+                    // The latest word of an authority counts until this session has voted.
                     if active.cut.is_some_and(|cut| cut != report.cut)
                         && Self::report_has_authority(
                             report.participant,
                             &active.participants,
                             active.acting_coordinator,
                         )
+                        && !Self::removal_forget_cut(active)
                     {
-                        return Err(DropAbortReason::ConflictingHistory);
+                        return Ok(());
                     }
                     let mut coordinator = effective;
                     if Some(report.participant) != coordinator {
@@ -2477,10 +2509,7 @@ impl<T: Config> P2PSession<T> {
                             && active.participants.first().copied()
                                 != Some(active.local_participant)
                             && (matching_staged_cut
-                                || (active.cut.is_none()
-                                    && coordinator_silent
-                                    && now.saturating_duration_since(active.started_at)
-                                        >= COORDINATED_DROP_FALLBACK_GRACE));
+                                || (active.cut.is_none() && coordinator_failed));
                         if may_adopt {
                             active.acting_coordinator = fallback;
                             coordinator = fallback;
@@ -2493,10 +2522,6 @@ impl<T: Config> P2PSession<T> {
                         }
                     }
                     if active.cut.is_some_and(|cut| cut != report.cut) {
-                        // A guard: the check above already returned for a different cut.
-                        if active.participants.first().copied() == Some(report.participant) {
-                            return Err(DropAbortReason::ConflictingHistory);
-                        }
                         Self::coordinated_drop_discard_artifact(
                             "report",
                             DropAbortReason::ConflictingHistory,
@@ -2576,22 +2601,39 @@ impl<T: Config> P2PSession<T> {
                     return Ok(());
                 }
                 let coordinator = active.effective_coordinator();
+                let conflicts = active.cut.is_some_and(|cut| cut != report.cut)
+                    || active
+                        .ready
+                        .digest()
+                        .is_some_and(|digest| digest != report.cut_digest);
+                if conflicts {
+                    // The latest word of an authority counts until this session has voted.
+                    if !Self::report_has_authority(
+                        report.participant,
+                        &active.participants,
+                        active.acting_coordinator,
+                    ) || !Self::removal_forget_cut(active)
+                    {
+                        return Ok(());
+                    }
+                }
                 // Only the effective coordinator may choose the cut.
                 if active.cut.is_none() {
                     if Some(report.participant) != coordinator {
                         let fallback = fallback_coordinator(&active.participants);
                         let may_adopt = active.acting_coordinator.is_none()
-                            && coordinator_silent
+                            && coordinator_failed
                             && Some(report.participant) == fallback
                             && active.participants.first().copied()
-                                != Some(active.local_participant)
-                            && now.saturating_duration_since(active.started_at)
-                                >= COORDINATED_DROP_FALLBACK_GRACE;
+                                != Some(active.local_participant);
                         if may_adopt {
                             active.acting_coordinator = fallback;
                         } else {
                             return Ok(());
                         }
+                    }
+                    if report.cut < active.held_at {
+                        return Ok(());
                     }
                     active.cut = Some(report.cut);
                     active
@@ -2606,17 +2648,6 @@ impl<T: Config> P2PSession<T> {
                         &active.participants,
                         active.acting_coordinator,
                     );
-                    if active.cut != Some(report.cut) {
-                        // From an authority this is a genuine conflict.
-                        if !conflicting_authority {
-                            Self::coordinated_drop_discard_artifact(
-                                "report",
-                                DropAbortReason::ConflictingHistory,
-                            );
-                            return Ok(());
-                        }
-                        return Err(DropAbortReason::ConflictingHistory);
-                    }
                     // The same cut does not mean the same history, so a non-authority
                     // report stays provisional.
                     match active.ready.admit(
@@ -2627,48 +2658,18 @@ impl<T: Config> P2PSession<T> {
                     ) {
                         Ok(new_information) => relay |= new_information,
                         Err(_conflict) => {
-                            if !conflicting_authority {
-                                Self::coordinated_drop_discard_artifact(
-                                    "report",
-                                    DropAbortReason::ConflictingHistory,
-                                );
-                                return Ok(());
-                            }
-                            return Err(DropAbortReason::ConflictingHistory);
+                            Self::coordinated_drop_discard_artifact(
+                                "report",
+                                DropAbortReason::ConflictingHistory,
+                            );
+                            return Ok(());
                         },
                     }
                 }
             },
             DropReportStage::Committed => {
-                if !report.receipts.is_empty() {
-                    Self::coordinated_drop_discard_artifact(
-                        "report",
-                        DropAbortReason::ConflictingHistory,
-                    );
-                    return Ok(());
-                }
-                let conflicting_authority = Self::report_has_authority(
-                    report.participant,
-                    &active.participants,
-                    active.acting_coordinator,
-                );
-                match Self::coordinated_drop_stage_commit_locked(
-                    active,
-                    DropCommit {
-                        operation: report.operation,
-                        cut: report.cut,
-                        cut_digest: report.cut_digest,
-                    },
-                    Some(report.participant),
-                ) {
-                    Ok(relayed) => relay |= relayed,
-                    Err(reason) if conflicting_authority => return Err(reason),
-                    Err(reason) => {
-                        Self::coordinated_drop_discard_artifact("committed report", reason);
-                        return Ok(());
-                    },
-                }
-                relay |= active.committed_acks.insert(report.participant);
+                // Handled above, or malformed.
+                return Ok(());
             },
             DropReportStage::TargetAck => {
                 // Handled above.
@@ -2705,18 +2706,12 @@ impl<T: Config> P2PSession<T> {
                     );
                     return Ok(());
                 }
-                let donor_authority = Self::report_has_authority(
-                    report.participant,
-                    &active.participants,
-                    active.acting_coordinator,
-                );
                 let plan = match Self::coordinated_drop_backfill_plan(
                     active.targets.len(),
                     report.cut,
                     cut,
                 ) {
                     Ok(plan) => plan,
-                    Err(reason) if donor_authority => return Err(reason),
                     Err(reason) => {
                         Self::coordinated_drop_discard_artifact("report", reason);
                         return Ok(());
@@ -2774,6 +2769,47 @@ impl<T: Config> P2PSession<T> {
         }
         if relay {
             self.coordinated_drop_broadcast(DropControlMessage::Report(relay_message), &targets);
+        }
+        Ok(())
+    }
+
+    /// A participant says that it committed: that is its vote, and a copy of the certificate.
+    fn coordinated_drop_accept_committed(
+        &mut self,
+        report: DropReport,
+        source: Option<u16>,
+    ) -> Result<(), DropAbortReason> {
+        let member = self.coordinated_drop.active.as_ref().is_some_and(|active| {
+            active.operation == report.operation
+                && active.participants.contains(&report.participant)
+        });
+        if !member {
+            return Ok(());
+        }
+        if self.removal_ignores_relay(report.participant, report.stage, source) {
+            self.removal_note_relayed_end(&report);
+            return Ok(());
+        }
+        let commit = DropCommit {
+            operation: report.operation,
+            cut: report.cut,
+            cut_digest: report.cut_digest,
+        };
+        let author = source.map(|_| report.participant);
+        self.coordinated_drop_accept_commit(commit, author)?;
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return Ok(());
+        };
+        // A vote for another history does not count.
+        let mut relay = active.cut == Some(report.cut)
+            && active
+                .ready
+                .admit(report.participant, report.cut, report.cut_digest, false)
+                .unwrap_or(false);
+        relay |= active.committed_acks.insert(report.participant);
+        if relay {
+            let targets = active.targets.clone();
+            self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
         }
         Ok(())
     }
@@ -2880,6 +2916,15 @@ impl<T: Config> P2PSession<T> {
         if active_phase == Some(CoordinatedDropPhase::Committed) {
             return;
         }
+        // Another survivor finishes it already, or can (#1305).
+        let now = self.coordinated_drop_now();
+        if self.coordinated_drop.active.as_ref().is_some_and(|active| {
+            active.participants.len() > 2
+                && active.participants.first().copied() == source
+                && Self::removal_is_decided(active, now)
+        }) {
+            return;
+        }
         if abort.reason == DropAbortReason::Superseded
             && active_phase == Some(CoordinatedDropPhase::Inventory)
         {
@@ -2890,7 +2935,14 @@ impl<T: Config> P2PSession<T> {
                 self.coordinated_drop_close_operation(attempt.operation);
             }
         } else {
-            self.coordinated_drop_fail_closed(abort.reason, false);
+            // The coordinator will not commit any more, so another survivor can finish. With two
+            // survivors there is none.
+            match self.coordinated_drop.active.as_mut() {
+                Some(active) if active.participants.len() > 2 => {
+                    active.trust.coordinator_gave_up = true;
+                },
+                _ => self.coordinated_drop_fail_closed(abort.reason, false),
+            }
         }
     }
 
@@ -2941,6 +2993,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     pub(super) fn coordinated_drop_mark_ready(&mut self) -> Result<(), DropAbortReason> {
+        let now = self.coordinated_drop_now();
         let (operation, participant, targets, cut, held_at) = {
             let active = self
                 .coordinated_drop
@@ -2976,18 +3029,20 @@ impl<T: Config> P2PSession<T> {
             .as_mut()
             .ok_or(DropAbortReason::ParticipantLost)?;
         // A donor whose digest differs announced another history.
-        if active
+        active
             .donor_announcements
-            .values()
-            .any(|announcement| announcement.cut_digest != digest)
-        {
-            return Err(DropAbortReason::ConflictingHistory);
+            .retain(|_, announcement| announcement.cut_digest == digest);
+        // This session's own inputs beat anybody's word about them.
+        if active.ready.digest().is_some_and(|it| it != digest) {
+            active.ready = ReadyTranscripts::default();
+            active.pending_commit = None;
         }
         active
             .ready
             .admit(participant, cut, digest, true)
             .map_err(|_conflict| DropAbortReason::ConflictingHistory)?;
         active.phase = CoordinatedDropPhase::Ready;
+        active.trust.voted_at = Some(now);
         self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
         Ok(())
     }
@@ -3009,7 +3064,7 @@ impl<T: Config> P2PSession<T> {
                 || active.cut != Some(commit.cut)
                 || active.ready.digest() != Some(commit.cut_digest)
                 || !active.ready.is_counted(active.local_participant)
-                || active.ready.count() < active.quorum
+                || !self.removal_votes_suffice()
                 || active.phase != CoordinatedDropPhase::Ready
             {
                 return Err(DropAbortReason::ConflictingHistory);
@@ -3240,12 +3295,12 @@ impl<T: Config> P2PSession<T> {
             }
         }
         let promote = self.coordinated_drop.active.as_ref().is_some_and(|active| {
+            let heard = |it: &u16| Self::removal_hears(&self.player_reg, *it, now);
             active.acting_coordinator.is_none()
-                && active.quorum < active.participants.len()
-                && Self::coordinated_drop_silent_since(active.coordinator_heard_at, now)
+                && (active.quorum < active.participants.len()
+                    || active.participants.first().is_some_and(heard))
+                && Self::removal_coordinator_failed(active, now)
                 && fallback_coordinator(&active.participants) == Some(active.local_participant)
-                && now.saturating_duration_since(active.started_at)
-                    >= COORDINATED_DROP_FALLBACK_GRACE
         });
         if promote {
             let candidate = self
@@ -3263,6 +3318,7 @@ impl<T: Config> P2PSession<T> {
                 });
                 if recorded {
                     if let Some(active) = self.coordinated_drop.active.as_mut() {
+                        Self::removal_forget_cut(active);
                         active.acting_coordinator = Some(active.local_participant);
                         self.metrics.record_coordinated_drop_takeover();
                     }
@@ -3688,17 +3744,25 @@ impl<T: Config> P2PSession<T> {
             if complete {
                 self.coordinated_drop_close_operation(operation);
                 self.coordinated_drop.active = None;
+            } else {
+                self.removal_vouch();
+                self.removal_help_after_commit();
             }
             return;
         }
 
+        self.removal_drop_empty_claims();
+        self.removal_drop_useless_donor();
         let choose_cut = self
             .coordinated_drop
             .active
             .as_ref()
             .is_some_and(|attempt| {
+                let trusted =
+                    |report: &&DropReport| !attempt.trust.distrusted.contains(&report.participant);
                 if attempt.cut.is_some()
-                    || attempt.reports.len() < attempt.quorum
+                    || attempt.reports.values().filter(trusted).count()
+                        < Self::removal_votes_needed(attempt)
                     || attempt.effective_coordinator() != Some(attempt.local_participant)
                 {
                     return false;
@@ -3713,18 +3777,37 @@ impl<T: Config> P2PSession<T> {
                         &attempt.reports,
                     )
                 };
-                attempt.reports.len() == attempt.participants.len() || missing_ok
+                let late = Self::removal_waited(Some(attempt.started_at), now);
+                attempt.reports.len() == attempt.participants.len()
+                    || missing_ok
+                    || attempt.participants.iter().all(|participant| {
+                        attempt.reports.contains_key(participant)
+                            || self.removal_may_leave_out(*participant, late, now)
+                    })
             });
         if choose_cut {
             let cut = self.coordinated_drop.active.as_ref().and_then(|attempt| {
-                attempt.reports.values().fold(None, |maximum, report| {
-                    let report_high = report
-                        .receipts
-                        .iter()
-                        .map(|receipt| receipt.contiguous_through)
-                        .fold(report.exposed_confirmed, std::cmp::max);
-                    Some(maximum.map_or(report_high, |current| std::cmp::max(current, report_high)))
-                })
+                let agreed = Self::removal_agreed_cut(attempt);
+                if agreed.is_some() {
+                    return agreed;
+                }
+                let reports = attempt.reports.values();
+                let trusted = reports
+                    .filter(|report| !attempt.trust.distrusted.contains(&report.participant));
+                trusted
+                    .fold(None, |maximum, report| {
+                        let report_high = report
+                            .receipts
+                            .iter()
+                            .map(|receipt| receipt.contiguous_through)
+                            .fold(report.exposed_confirmed, std::cmp::max);
+                        Some(
+                            maximum
+                                .map_or(report_high, |current| std::cmp::max(current, report_high)),
+                        )
+                    })
+                    // Another survivor may have committed there already.
+                    .map(|cut| std::cmp::max(cut, Self::removal_proved_cut(attempt)))
             });
             if let (Some(active), Some(cut)) = (self.coordinated_drop.active.as_mut(), cut) {
                 active.cut = Some(cut);
@@ -3787,6 +3870,17 @@ impl<T: Config> P2PSession<T> {
                 return;
             }
         }
+        self.removal_vouch();
+        if let Err(reason) = self.coordinated_drop_install_backfill() {
+            self.coordinated_drop_fail_closed(reason, true);
+            return;
+        }
+        // Somebody still lacks the inputs although a donor was chosen, so that donor may lie.
+        let donor = if self.removal_must_help(&targets, required_start, cut) {
+            Some(local_participant)
+        } else {
+            donor
+        };
         if let (Some(_), None) = (required_start, donor) {
             // A peer can still receive the missing inputs and announce itself, so wait for
             // the deadline.
@@ -3800,28 +3894,9 @@ impl<T: Config> P2PSession<T> {
             // First, so that receivers can attribute the chunks. A donor from the inventory
             // reports needs no announcement.
             if donor == local_participant {
-                if inventory_donor.is_none() {
-                    let cut_digest = match self.coordinated_drop_cut_digest(&targets, cut) {
-                        Ok(digest) => digest,
-                        Err(reason) => {
-                            self.coordinated_drop_fail_closed(reason, true);
-                            return;
-                        },
-                    };
-                    self.coordinated_drop_broadcast(
-                        DropControlMessage::Report(DropReport {
-                            operation,
-                            participant: local_participant,
-                            stage: DropReportStage::Donor,
-                            exposed_confirmed: Frame::NULL,
-                            cut: start,
-                            cut_digest,
-                            receipts: Vec::new(),
-                        }),
-                        &targets,
-                    );
-                }
-                if let Err(reason) = self.coordinated_drop_send_backfill(start, cut) {
+                let announce = inventory_donor != Some(local_participant);
+                if let Err(reason) = self.removal_donate(operation, &targets, start, cut, announce)
+                {
                     self.coordinated_drop_fail_closed(reason, true);
                     return;
                 }
@@ -3831,7 +3906,7 @@ impl<T: Config> P2PSession<T> {
             active.phase == CoordinatedDropPhase::Backfill
                 && self.coordinated_drop_local_history_complete(&targets, cut)
         });
-        if should_ready {
+        if should_ready && !self.removal_vote_must_wait() {
             if let Err(reason) = self.coordinated_drop_mark_ready() {
                 let relay = !self.coordinated_drop_local_hold_violation();
                 self.coordinated_drop_fail_closed(reason, relay);
@@ -3840,7 +3915,7 @@ impl<T: Config> P2PSession<T> {
         }
 
         let commit_ready = self.coordinated_drop.active.as_ref().is_some_and(|active| {
-            active.phase == CoordinatedDropPhase::Ready && active.ready.count() >= active.quorum
+            active.phase == CoordinatedDropPhase::Ready && self.removal_votes_suffice()
         });
         let commit = if commit_ready {
             self.coordinated_drop.active.as_ref().and_then(|active| {
@@ -3861,6 +3936,12 @@ impl<T: Config> P2PSession<T> {
                         active.ready.counted(),
                     )
                 };
+                let late = Self::removal_waited(active.trust.voted_at, now);
+                let may_commit = may_commit
+                    || active.participants.iter().all(|participant| {
+                        active.ready.is_counted(*participant)
+                            || self.removal_may_leave_out(*participant, late, now)
+                    });
                 if !is_coordinator || !may_commit {
                     return None;
                 }

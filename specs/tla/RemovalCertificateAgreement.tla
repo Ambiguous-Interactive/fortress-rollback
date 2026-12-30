@@ -28,20 +28,31 @@
 (* QUORUM is `removal_certificate_quorum`: 3 for four participants (an     *)
 (* epoch of five). 2 is the control.                                       *)
 (* EQUIVOCATION: whether the removed player may have sent different inputs.*)
+(* LIARS: participants that say anything (#1305). Every vote, announcement *)
+(* and certificate that they could send is there from the start, and each  *)
+(* honest participant may act on any of them, or on none. So a liar can    *)
+(* tell each one something else. Nobody can speak for somebody else:       *)
+(* production ignores a relayed word while its author is heard. While it   *)
+(* is not heard, a liar can, and the model leaves that out. It also leaves *)
+(* out the certificate of a liar that does not lead. The                   *)
+(* invariants are about the honest participants.                           *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS PARTICIPANTS, QUORUM, RULE, EQUIVOCATION
+CONSTANTS PARTICIPANTS, QUORUM, RULE, EQUIVOCATION, LIARS
 
 ASSUME {0, 1} \subseteq PARTICIPANTS
 ASSUME RULE \in {"Shipped", "CountByCut", "VoteAgain"}
 ASSUME EQUIVOCATION \in BOOLEAN
+ASSUME LIARS \subseteq PARTICIPANTS
 
 Authorities == {0, 1}
 Attempts == {1, 2}
 Cuts == {1, 2}
 Values == {0, 1}
 NONE == 9
+Honest == PARTICIPANTS \ LIARS
+LyingAuthorities == LIARS \cap Authorities
 
 VARIABLES
     below,      \* below[p]: the removed player's input before the cut, at p.
@@ -61,14 +72,17 @@ NoCert == [attempt |-> NONE, cut |-> NONE, digest |-> NONE]
 Init ==
     /\ below \in [PARTICIPANTS -> Values]
     /\ at \in [PARTICIPANTS -> Values]
-    /\ (EQUIVOCATION \/ \A p, q \in PARTICIPANTS:
+    /\ \A p \in LIARS: below[p] = 0 /\ at[p] = 0
+    /\ (EQUIVOCATION \/ \A p, q \in Honest:
                             below[p] = below[q] /\ at[p] = at[q])
     /\ attempt = [p \in PARTICIPANTS |-> 1]
     /\ cut = [p \in PARTICIPANTS |-> NONE]
     /\ lock = [p \in PARTICIPANTS |-> NONE]
-    /\ announced = {}
-    /\ votes = {}
-    /\ certs = {}
+    /\ announced = IF LyingAuthorities = {} THEN {}
+                   ELSE [attempt: Attempts, cut: Cuts]
+    /\ votes = [voter: LIARS, attempt: Attempts, cut: Cuts, digest: Values]
+    /\ certs = IF LyingAuthorities = {} THEN {}
+               ELSE [attempt: Attempts, cut: Cuts, digest: Values]
     /\ committed = [p \in PARTICIPANTS |-> NoCert]
 
 Open(p) == committed[p] = NoCert
@@ -141,7 +155,7 @@ Retry(p) ==
     /\ lock' = [lock EXCEPT ![p] = NONE]
     /\ UNCHANGED <<below, at, announced, votes, certs, committed>>
 
-Next == \E p \in PARTICIPANTS:
+Next == \E p \in Honest:
     \/ \E c \in Cuts: PickCut(p, c)
     \/ AdoptCut(p)
     \/ AdoptDigest(p)
@@ -151,7 +165,7 @@ Next == \E p \in PARTICIPANTS:
 
 Spec == Init /\ [][Next]_vars
 
-Pairs == {<<p, q>> \in PARTICIPANTS \X PARTICIPANTS: ~Open(p) /\ ~Open(q)}
+Pairs == {<<p, q>> \in Honest \X Honest: ~Open(p) /\ ~Open(q)}
 
 (* No two participants apply different certificates for the removal.       *)
 OneCertificate ==
@@ -165,7 +179,7 @@ OneDigestPerCut ==
 
 (* The committed value is the applier's own.                               *)
 CommittedValueIsLocal ==
-    \A p \in PARTICIPANTS: Open(p) \/ committed[p].digest = at[p]
+    \A p \in Honest: Open(p) \/ committed[p].digest = at[p]
 
 (* Holds only without equivocation: the digest covers the cut frame alone. *)
 FullHistoriesAgree ==

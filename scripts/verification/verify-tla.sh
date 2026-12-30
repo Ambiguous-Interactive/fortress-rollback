@@ -108,6 +108,8 @@ EXPECTED_FAILURE_CHECKS=(
     "RemovalCertificateAgreementVoteAgain"
     "RemovalCertificateAgreementBelowCut"
     "RemovalCertificateAgreementWitness"
+    "RemovalCertificateAgreementTwoSurvivorsOneVote"
+    "RemovalCertificateAgreementThreeSurvivorsTwoVotesLiar"
     "RelayDisengageWitness"
     "RelayDisengageWitnessReengage"
     "RelayDisengageUncertifiedFreeze"
@@ -121,6 +123,10 @@ ADDITIONAL_CHECKS=(
     "CoordinatedPeerDropFair"
     "CoordinatedPeerDropFaults"
     "RemovalCertificateAgreementHonest"
+    "RemovalCertificateAgreementLiar"
+    "RemovalCertificateAgreementLyingCoordinator"
+    "RemovalCertificateAgreementTwoSurvivors"
+    "RemovalCertificateAgreementThreeSurvivorsTwoVotes"
     "RelayDisengageOff"
     "RelayDisengageMeshAgreedOnly"
 )
@@ -986,6 +992,44 @@ main() {
         if ! verify_expected_violation "RemovalCertificateAgreementWitness" \
             "RemovalCertificateAgreement" "RemovalCertificateAgreement_Witness.cfg" \
             "NobodyFinishes" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RemovalCertificateAgreementLiar" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_Liar.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RemovalCertificateAgreementLyingCoordinator" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_LyingCoordinator.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RemovalCertificateAgreementTwoSurvivors" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_TwoSurvivors.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RemovalCertificateAgreementThreeSurvivorsTwoVotes" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_ThreeSurvivorsTwoVotes.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementTwoSurvivorsOneVote" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_TwoSurvivorsOneVote.cfg" \
+            "OneCertificate" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementThreeSurvivorsTwoVotesLiar" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_ThreeSurvivorsTwoVotesLiar.cfg" \
+            "OneCertificate" "$verbose"; then
             any_failed=true
         fi
         echo ""

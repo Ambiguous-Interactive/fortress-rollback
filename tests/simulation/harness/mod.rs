@@ -17,6 +17,7 @@
 pub mod artifact;
 pub mod components;
 pub mod oracle;
+pub mod removal_lie;
 pub mod schedule;
 pub mod shrink;
 mod withhold;
@@ -46,6 +47,7 @@ use oracle::{
     validate_violation_allowlist, HealLiveness, InputFingerprint, Oracle, OracleFailure, Verdict,
     ViolationSignature, ViolationSource, DEFAULT_VIOLATION_ALLOWLIST, POST_HEAL_MIN_ADVANCE,
 };
+use removal_lie::RemovalLieSocket;
 #[cfg(feature = "hot-join")]
 use schedule::hot_join_host_for_slot;
 use schedule::{
@@ -259,6 +261,18 @@ pub struct InputLieOptions {
     pub victim: usize,
     /// The frame whose input differs. `None` sends the true inputs, each with a false fingerprint.
     pub frame: Option<i32>,
+}
+
+/// One player lies about a removal (#1305).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemovalLieOptions {
+    pub liar: usize,
+    pub victims: Vec<usize>,
+    /// A name from `removal_lies`, or a message kind such as `DropCommit` to send none of them.
+    pub lie: String,
+    /// Whether the truth follows the lie.
+    pub truth_too: bool,
 }
 
 /// One player keeps something from some of the others, on links that stay alive (#1256).
@@ -514,10 +528,13 @@ pub struct RunOptions {
     /// Let one player withhold its inputs from others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withhold: Option<WithholdOptions>,
+    /// Let one player lie about a removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_lie: Option<RemovalLieOptions>,
     /// Leave this peer's history out of the comparison. A peer that is cut off may confirm last
     /// inputs of its own that nobody else received.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ignored_history: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_history: Vec<usize>,
 }
 
 /// The frame opportunities that brought a running peer no new frame. A match starts before every
@@ -4125,6 +4142,10 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                             first_step: Arc::clone(&input_lie_step),
                         })
                         .expect("session starts")
+                } else if let Some(lie) = options.removal_lie.clone().filter(|it| it.liar == i) {
+                    builder
+                        .start_p2p_session(RemovalLieSocket::new(socket, lie, &addrs))
+                        .expect("session starts")
                 } else if let Some(withhold) = options.withhold.clone().filter(|it| {
                     it.liar == i || it.bad_helper.is_some_and(|(helper, _)| helper == i)
                 }) {
@@ -4287,7 +4308,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let mut hot_join_activation_values: Vec<Option<Vec<InputFingerprint>>> = vec![None; n];
     let mut hot_join_activation_done = vec![false; n];
     let mut oracle = Oracle::new(n);
-    if let Some(peer) = options.ignored_history {
+    for &peer in &options.ignored_history {
         oracle.cap_retired_confirmed_inputs(peer, -1);
         oracle.cap_retired_state_comparison(peer, -1);
     }

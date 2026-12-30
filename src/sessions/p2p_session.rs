@@ -943,6 +943,7 @@ mod coordinated_drop;
 mod coordinated_drop_transfer;
 mod input_relay;
 mod removal_reports;
+mod removal_trust;
 mod start;
 
 #[cfg(feature = "hot-join")]

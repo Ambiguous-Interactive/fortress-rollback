@@ -38,6 +38,7 @@ mod simulation {
     pub mod pacing;
     pub mod pacing_cliff;
     pub mod partition_sweep;
+    pub mod removal_lie;
     pub mod sometimes_state;
     #[cfg(feature = "trace-validation")]
     pub mod trace_validation;

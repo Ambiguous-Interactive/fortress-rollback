@@ -8003,7 +8003,7 @@ fn run_two_two_partition(schedule: &TwoTwoSchedule) -> Result<[TwoTwoOutcome; 4]
             [schedule.disconnect_timeout; 4],
             8,
         )?;
-    let mut sessions = [a, b, c, d];
+    let mut sessions = vec![a, b, c, d];
     let addrs = [a_addr, b_addr, c_addr, d_addr];
     let mut stubs: [GameStub; 4] = std::array::from_fn(|_| GameStub::new());
     let mut sinks: [BTreeMap<i32, StateStub>; 4] = std::array::from_fn(|_| BTreeMap::new());
@@ -8227,7 +8227,7 @@ fn run_single_failed_link(a: usize, b: usize) -> Result<[SingleLinkOutcome; 4], 
             [Duration::from_secs(2); 4],
             8,
         )?;
-    let mut sessions = [s0, s1, s2, s3];
+    let mut sessions = vec![s0, s1, s2, s3];
     let addrs = [a0, a1, a2, a3];
     let mut stubs: [GameStub; 4] = std::array::from_fn(|_| GameStub::new());
     let mut sinks: [BTreeMap<i32, StateStub>; 4] = std::array::from_fn(|_| BTreeMap::new());

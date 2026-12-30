@@ -233,6 +233,12 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
             lie.victim = remap_index(lie.victim, removed)?;
             Some(lie)
         }),
+        removal_lie: options.removal_lie.clone().and_then(|mut lie| {
+            lie.liar = remap_index(lie.liar, removed)?;
+            let victims = lie.victims.iter();
+            lie.victims = victims.filter_map(|&it| remap_index(it, removed)).collect();
+            Some(lie)
+        }),
         withhold: options.withhold.clone().and_then(|mut withhold| {
             withhold.liar = remap_index(withhold.liar, removed)?;
             withhold.bad_helper = withhold
@@ -252,7 +258,9 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
         }),
         ignored_history: options
             .ignored_history
-            .and_then(|peer| remap_index(peer, removed)),
+            .iter()
+            .filter_map(|&peer| remap_index(peer, removed))
+            .collect(),
     }
 }
 
@@ -1335,6 +1343,7 @@ mod tests {
                 min_steps: 2,
                 max_steps: 5,
             }),
+            removal_lie: None,
             withhold: Some(super::super::WithholdOptions {
                 liar: 3,
                 victims: vec![1, 2],
@@ -1343,7 +1352,7 @@ mod tests {
                 what: super::super::Withheld::Inputs,
                 bad_helper: Some((0, super::super::BadHelper::Refuses)),
             }),
-            ignored_history: Some(3),
+            ignored_history: vec![3],
         };
         let (candidate, mapped) = remove_peer(&schedule, &options, 1).expect("can remove peer");
 
@@ -1359,7 +1368,7 @@ mod tests {
         assert!(mapped.live_graceful_target);
         assert!(mapped.drop_journal_poll_probe);
         assert_eq!(mapped.input_hold, options.input_hold);
-        assert_eq!(mapped.ignored_history, Some(2));
+        assert_eq!(mapped.ignored_history, vec![2]);
         assert_eq!(
             mapped.input_lie,
             Some(super::super::InputLieOptions {

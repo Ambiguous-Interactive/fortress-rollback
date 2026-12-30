@@ -18,18 +18,23 @@ impl<T: Config> P2PSession<T> {
         start: Frame,
         cut: Frame,
     ) -> Option<u16> {
-        active.participants.iter().copied().find(|participant| {
-            active.reports.get(participant).is_some_and(|report| {
-                active.targets.iter().all(|target| {
-                    report
-                        .receipts
-                        .iter()
-                        .find(|receipt| receipt.target == target.handle)
-                        .is_some_and(|receipt| {
-                            receipt.available_from <= start && receipt.contiguous_through >= cut
-                        })
+        let trust = &active.trust;
+        let mut trusted = active.participants.iter().copied();
+        trusted.find(|participant| {
+            !trust.distrusted.contains(participant)
+                && !trust.disputed.contains(participant)
+                && !trust.skipped.contains(participant)
+                && active.reports.get(participant).is_some_and(|report| {
+                    active.targets.iter().all(|target| {
+                        report
+                            .receipts
+                            .iter()
+                            .find(|receipt| receipt.target == target.handle)
+                            .is_some_and(|receipt| {
+                                receipt.available_from <= start && receipt.contiguous_through >= cut
+                            })
+                    })
                 })
-            })
         })
     }
 
@@ -282,8 +287,17 @@ impl<T: Config> P2PSession<T> {
         active: &CoordinatedDropAttempt<T::Address>,
         cut: Frame,
     ) -> Result<Option<Frame>, DropAbortReason> {
+        Self::coordinated_drop_start_for(active, active.reports.values(), cut)
+    }
+
+    /// The first frame that one of the authors of `reports` lacks.
+    pub(super) fn coordinated_drop_start_for<'a>(
+        active: &CoordinatedDropAttempt<T::Address>,
+        reports: impl Iterator<Item = &'a DropReport>,
+        cut: Frame,
+    ) -> Result<Option<Frame>, DropAbortReason> {
         let mut start = None;
-        for report in active.reports.values() {
+        for report in reports {
             for target in &active.targets {
                 let receipt = report
                     .receipts
@@ -341,9 +355,11 @@ impl<T: Config> P2PSession<T> {
     /// Ready.
     pub(super) fn coordinated_drop_accept_backfill(
         &mut self,
-        _source_participant: u16,
+        source_participant: u16,
         backfill: DropBackfill,
     ) -> Result<(), DropAbortReason> {
+        let now = self.coordinated_drop_now();
+        self.removal_note_proof(source_participant, &backfill);
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return Ok(());
         };
@@ -356,7 +372,13 @@ impl<T: Config> P2PSession<T> {
         let Some(cut) = active.cut else {
             return Ok(());
         };
-        let required_start = Self::coordinated_drop_required_start(active, cut)?;
+        // What this session lacks does not depend on the word of others.
+        let own = active.reports.get(&active.local_participant).into_iter();
+        let own_start = Self::coordinated_drop_start_for(active, own, cut)?;
+        let required_start = match own_start {
+            None => Self::coordinated_drop_required_start(active, cut)?,
+            own_start => own_start,
+        };
         let Some(start) = required_start else {
             return Ok(());
         };
@@ -375,7 +397,11 @@ impl<T: Config> P2PSession<T> {
             // there. Never abort the removal on the stale copy.
             return Ok(());
         }
-        let plan = Self::coordinated_drop_backfill_plan(active.targets.len(), range_start, cut)?;
+        // The cut may be a false one that is too far away.
+        let plan = Self::coordinated_drop_backfill_plan(active.targets.len(), range_start, cut);
+        let Ok(plan) = plan else {
+            return Ok(());
+        };
         let chunk_offset = usize::from(backfill.chunk_index)
             .checked_mul(plan.frames_per_chunk)
             .ok_or(DropAbortReason::ResourceLimit)?;
@@ -393,7 +419,13 @@ impl<T: Config> P2PSession<T> {
             // stale or from another layout; the donor retries the canonical one.
             return Ok(());
         }
-        if !active.participants.contains(&backfill.donor) {
+        if !active.participants.contains(&backfill.donor)
+            || active.trust.distrusted.contains(&backfill.donor)
+            || active.trust.disputed.contains(&backfill.donor)
+            || (source_participant != backfill.donor
+                && !Self::removal_waited(active.trust.cut_at, now)
+                && Self::removal_hears(&self.player_reg, backfill.donor, now))
+        {
             // Only an operation participant can donate its history.
             return Ok(());
         }
@@ -606,6 +638,7 @@ impl<T: Config> P2PSession<T> {
             },
         };
         let relay_targets = active.targets.clone();
+        active.trust.grid_from.insert(source_participant);
         active
             .backfill_chunks
             .insert(backfill.chunk_index, backfill);
@@ -615,7 +648,14 @@ impl<T: Config> P2PSession<T> {
                 &relay_targets,
             );
         }
+        self.coordinated_drop_install_backfill()
+    }
 
+    /// Installs the chunks once all are here and somebody else vouches for them.
+    pub(super) fn coordinated_drop_install_backfill(&mut self) -> Result<(), DropAbortReason> {
+        if !self.removal_inputs_are_vouched()? {
+            return Ok(());
+        }
         loop {
             let (chunk, targets, announced_grid) = {
                 let Some(active) = self.coordinated_drop.active.as_mut() else {
@@ -695,16 +735,18 @@ impl<T: Config> P2PSession<T> {
                     inputs.push(PlayerInput::new(frame, input));
                 }
                 let handle = PlayerHandle::new(usize::from(target.handle));
-                self.sync_layer
-                    .install_missing_backfill(handle, &inputs)
-                    .map_err(|error| match error {
-                        crate::sync_layer::TransactionalHistoryError::Queue {
-                            source:
-                                crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
-                            ..
-                        } => DropAbortReason::ConflictingHistory,
-                        _ => DropAbortReason::MissingHistory,
-                    })?;
+                match self.sync_layer.install_missing_backfill(handle, &inputs) {
+                    Ok(_) => {},
+                    // This session has other inputs from the player itself. Another donor may agree.
+                    Err(crate::sync_layer::TransactionalHistoryError::Queue {
+                        source: crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
+                        ..
+                    }) => {
+                        self.removal_reject_donor(chunk.donor);
+                        return Ok(());
+                    },
+                    Err(_) => return Err(DropAbortReason::MissingHistory),
+                }
             }
             self.coordinated_drop_backfill_chunks =
                 self.coordinated_drop_backfill_chunks.saturating_add(1);
@@ -999,8 +1041,13 @@ impl<T: Config> P2PSession<T> {
             .values()
             .any(|fence| fence.operation == commit.operation && fence.cut != commit.cut)
         {
-            // Two different cuts for one operation can never both be applied.
-            return Err(DropAbortReason::ConflictingHistory);
+            // Two different cuts for one operation can never both be applied. One member alone may
+            // lie about it (#1305).
+            return if self.coordinated_drop_unseen_commit_corroborated(commit, source) {
+                Err(DropAbortReason::ConflictingHistory)
+            } else {
+                Ok(())
+            };
         }
         // An unknown certificate carries no participant or target set to
         // verify, so the operation's embedded coordinator and that handle's
@@ -1061,6 +1108,9 @@ impl<T: Config> P2PSession<T> {
             ),
             (Some(active), false) if active != commit.operation
         ) {
+            if self.removal_adopt_certificate(commit) {
+                return Ok(());
+            }
             self.coordinated_drop_halt_on_unknown_commit(commit);
             return Ok(());
         }
@@ -1070,6 +1120,15 @@ impl<T: Config> P2PSession<T> {
             .as_ref()
             .map(|active| active.operation)
         else {
+            // An unknown one has the word of two members already. One alone must not halt this
+            // session, or make it join (#1305).
+            if known_operation && !self.coordinated_drop_unseen_commit_corroborated(commit, source)
+            {
+                return Ok(());
+            }
+            if self.removal_join_certificate(commit) {
+                return Ok(());
+            }
             // The commit is for an operation this session never observed. It is
             // either a stale retransmission (already closed) or this session was
             // omitted from the certificate (including being the drop target).
@@ -1088,6 +1147,17 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         };
         if active_operation != commit.operation {
+            let same_removal = Self::coordinated_drop_operation_identity(commit.operation)
+                == Self::coordinated_drop_operation_identity(active_operation);
+            if same_removal {
+                if self.coordinated_drop_unseen_commit_corroborated(commit, source)
+                    && !self.removal_adopt_certificate(commit)
+                {
+                    self.cap_at_unapplied_cut(&commit);
+                    return Err(DropAbortReason::ParticipantLost);
+                }
+                return Ok(());
+            }
             if Self::coordinated_drop_operation_cmp(commit.operation, active_operation)
                 == std::cmp::Ordering::Less
             {
@@ -1119,27 +1189,39 @@ impl<T: Config> P2PSession<T> {
             // window before borrowing the attempt mutably.
             self.coordinated_drop_record_coordinator_heard(commit.operation);
         }
+        // A lone participant that is not the authority could halt the others with a false
+        // certificate while the authority is still there to send the true one (#1305).
+        let corroborated = self.coordinated_drop_unseen_commit_corroborated(commit, source);
+        let trusted = corroborated || self.removal_source_may_decide(source);
+        let Some(active) = self.coordinated_drop.active.as_mut().filter(|_| trusted) else {
+            return Ok(());
+        };
+        // This session confirmed more, so it cannot apply the cut. Two members that hold the
+        // certificate play on without it, though, and then it must halt.
+        if commit.cut < active.held_at {
+            if corroborated {
+                self.cap_at_unapplied_cut(&commit);
+                return Err(DropAbortReason::ConflictingHistory);
+            }
+            return Ok(());
+        }
+        if corroborated {
+            active.trust.certified = Some((commit.cut, commit.cut_digest));
+        }
         // The transport source may be a relay rather than the committer, so it
         // is not counted as a ready witness here. Ready/Committed *reports*
         // carry their participant identity and supply the quorum evidence.
-        let effective_authority = self
-            .coordinated_drop
-            .active
-            .as_ref()
-            .filter(|active| active.operation == commit.operation)
-            .and_then(CoordinatedDropAttempt::effective_coordinator);
-        let conflicting_authority =
-            Self::source_has_authority(source, commit.operation.coordinator, effective_authority);
-        let Some(active) = self.coordinated_drop.active.as_mut() else {
+        if Self::coordinated_drop_stage_commit_locked(active, commit, None).is_ok() {
             return Ok(());
-        };
-        match Self::coordinated_drop_stage_commit_locked(active, commit, None) {
-            Ok(_relay) => Ok(()),
-            Err(reason) if conflicting_authority => Err(reason),
-            Err(reason) => {
-                Self::coordinated_drop_discard_artifact("commit", reason);
-                Ok(())
-            },
         }
+        // The latest word of an authority counts until this session has voted. A certificate that
+        // two members hold is final, whatever this session voted for.
+        if corroborated {
+            Self::removal_reset_cut(active);
+        } else if !Self::removal_forget_cut(active) {
+            Self::coordinated_drop_discard_artifact("commit", DropAbortReason::ConflictingHistory);
+            return Ok(());
+        }
+        Self::coordinated_drop_stage_commit_locked(active, commit, None).map(|_relay| ())
     }
 }
