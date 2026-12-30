@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Install the Rust version that rust-toolchain.toml names (#1303).
+# Install the Rust version and the components that rust-toolchain.toml names (#1303). Without a
+# component, rustup installs it at the first use of cargo. Several processes then get in each
+# other's way.
 
 set -euo pipefail
 
@@ -10,7 +12,9 @@ if [[ ! "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-for item in "${REQUESTED_COMPONENTS:-}" "${REQUESTED_TARGETS:-}"; do
+pinned_components="$(sed -n 's/^components = \[\(.*\)\][[:space:]]*$/\1/p' "$pin_file" | tr -d '"')"
+
+for item in "$pinned_components" "${REQUESTED_COMPONENTS:-}" "${REQUESTED_TARGETS:-}"; do
   if [[ ! "$item" =~ ^[A-Za-z0-9._,\ -]*$ ]]; then
     echo "::error::Invalid component or target list '$item'."
     exit 1
@@ -19,7 +23,7 @@ done
 
 # macOS ships Bash 3.2, where an empty array fails under `set -u`. This one is never empty.
 install_args=(--profile minimal --no-self-update)
-components="${REQUESTED_COMPONENTS:-}"
+components="$pinned_components ${REQUESTED_COMPONENTS:-}"
 targets="${REQUESTED_TARGETS:-}"
 for component in ${components//,/ }; do
   install_args+=(--component "$component")

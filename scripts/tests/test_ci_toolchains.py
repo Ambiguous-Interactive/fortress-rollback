@@ -1048,7 +1048,10 @@ def test_dependabot_proposes_new_rust_versions() -> None:
 def test_install_rust_reads_the_pin_and_retries(
     tmp_path: Path, pin: str, attempts: int, installed: bool
 ) -> None:
-    (tmp_path / "rust-toolchain.toml").write_text(f"[toolchain]\n{pin}")
+    components = 'components = ["clippy", "rustfmt"]\n'
+    text = f"[toolchain]\n{pin}{components}"
+    (tmp_path / "rust-toolchain.toml").write_text(text)
+    assert components in (REPO_ROOT / "rust-toolchain.toml").read_text("utf-8")
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     log = tmp_path / "log"
@@ -1071,7 +1074,7 @@ def test_install_rust_reads_the_pin_and_retries(
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "GITHUB_WORKSPACE": str(tmp_path),
             "GITHUB_OUTPUT": str(output),
-            "REQUESTED_COMPONENTS": "clippy, rustfmt",
+            "REQUESTED_COMPONENTS": "llvm-tools, rust-src",
             "REQUESTED_TARGETS": "wasm32-unknown-unknown",
         },
         check=False,
@@ -1083,7 +1086,8 @@ def test_install_rust_reads_the_pin_and_retries(
         assert output.read_text() == "toolchain=1.101.0\n"
         assert log.read_text().splitlines()[-3:] == [
             "toolchain install 1.101.0 --profile minimal --no-self-update "
-            "--component clippy --component rustfmt --target wasm32-unknown-unknown",
+            "--component clippy --component rustfmt --component llvm-tools "
+            "--component rust-src --target wasm32-unknown-unknown",
             "default 1.101.0",
             "run 1.101.0 rustc --version --verbose",
         ]

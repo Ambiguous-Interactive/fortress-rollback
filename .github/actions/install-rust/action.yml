@@ -1,9 +1,9 @@
 name: "Install the pinned Rust version"
-description: "Installs the exact version that rust-toolchain.toml names, with bounded retries"
+description: "Installs the exact version and components that rust-toolchain.toml names, with bounded retries"
 
 inputs:
   components:
-    description: "Comma-separated rustup components to install"
+    description: "Comma-separated rustup components to install as well"
     required: false
     default: ""
   targets:
