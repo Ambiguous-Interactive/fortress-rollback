@@ -369,15 +369,16 @@ a word that does not fit is ignored:
    one before it. So everyone that has the inputs also sends each player that lacks some a digest of all
    that it lacks. A player installs inputs only if a second participant vouches for them, or if nobody else
    claims to have them, or if such a claim brings no digest within 0.5 s. It waits for a claimant that it
-   does not hear, until that one counts as lost. Who passes inputs on is no witness for them. If one word
-   stands against another, both must show their inputs, and who cannot is not believed.
+   does not hear, until that one was silent for three quarters of the disconnect timeout (1.5 s). Who
+   passes inputs on is no witness for them. If one word stands against another, both must show their
+   inputs, and who cannot is not believed.
 
 What one liar can still do depends on the number of players in the match, counted before the removal:
 
 | Players | Votes needed | One liar |
 | ---: | ---: | --- |
 | 3 | both survivors | can always stop the match, but not split it |
-| 4 | 3, or 2 (see below) | can stop it in two cases: it leads, and names two possible cuts; or one player lacks inputs, and it hands over false ones and vouches for them |
+| 4 | 3, or 2 (see below) | can stop it in two cases: it leads, and names two possible cuts; or one player lacks inputs, and it hands over false ones and vouches for them. In the second case it can split the match if the two others do not hear each other for 1.5 s |
 | 5 or more | a strict majority | can stop it only if a player also cannot hear another one for about a second |
 
 **Why nothing helps with 3 players.** Two survivors are left. If both must vote, one can refuse. If one
@@ -395,8 +396,14 @@ do. With 5 players, 3 of 4 votes are safe whoever lies (`_Liar.cfg`, `_LyingCoor
 
 The simulations change every field of every removal message, one at a time, while a player crashes. They
 also invent messages in the name of others, and of everybody at once. In every second match one player
-misses the last inputs, so the others must hand them over. No two honest players ever got different
-matches. Honest removals take as long as before.
+misses the last inputs, so the others must hand them over. No two honest players got different matches
+there. Honest removals take as long as before.
+
+**Why a wait of 1.5 s, and not longer.** Take 4 players: one crashed, one lacks inputs, and it hears only
+one of the two that have them. It cannot tell whether that one lies. If it waits until the other one times
+out, both have given each other up, no vote succeeds, and an honest match ends. So it believes what it
+has after 1.5 s of silence. A liar can use that, but it needs an outage at the right moment. Only signed
+inputs would remove this choice (#1261).
 
 **What is not covered.** False inputs that nobody else has cannot be told from true ones. So a survivor
 that alone got the last inputs can make them up. If it gives different ones to different players, their

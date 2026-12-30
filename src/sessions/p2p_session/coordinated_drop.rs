@@ -1717,7 +1717,7 @@ impl<T: Config> P2PSession<T> {
         reports.insert(local_participant, report.clone());
         let coordinator_heard_at = self.coordinated_drop_last_coordinator_heard(prepare.operation);
         self.coordinated_drop.fallback_prepare = None;
-        let first_try_at = self.removal_first_try(prepare.operation, now);
+        let first_try_at = Some(self.removal_first_try(prepare.operation, now));
         self.coordinated_drop.active = Some(CoordinatedDropAttempt {
             operation,
             target_addr,
@@ -2343,7 +2343,7 @@ impl<T: Config> P2PSession<T> {
         let mut reports = BTreeMap::new();
         reports.insert(local_participant, report.clone());
         let coordinator_heard_at = self.coordinated_drop_last_coordinator_heard(prepare.operation);
-        let first_try_at = self.removal_first_try(prepare.operation, now);
+        let first_try_at = Some(self.removal_first_try(prepare.operation, now));
         self.coordinated_drop.active = Some(CoordinatedDropAttempt {
             operation: prepare.operation,
             target_addr,
@@ -2777,7 +2777,11 @@ impl<T: Config> P2PSession<T> {
             active.operation == report.operation
                 && active.participants.contains(&report.participant)
         });
-        if !member || self.removal_ignores_relay(report.participant, report.stage, source) {
+        if !member {
+            return Ok(());
+        }
+        if self.removal_ignores_relay(report.participant, report.stage, source) {
+            self.removal_note_relayed_end(&report);
             return Ok(());
         }
         let commit = DropCommit {
@@ -2790,14 +2794,12 @@ impl<T: Config> P2PSession<T> {
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return Ok(());
         };
-        let mut relay = false;
-        if active.cut == Some(report.cut) {
-            // A vote for another history does not count.
-            relay = active
+        // A vote for another history does not count.
+        let mut relay = active.cut == Some(report.cut)
+            && active
                 .ready
                 .admit(report.participant, report.cut, report.cut_digest, false)
                 .unwrap_or(false);
-        }
         relay |= active.committed_acks.insert(report.participant);
         if relay {
             let targets = active.targets.clone();

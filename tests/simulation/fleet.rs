@@ -729,7 +729,7 @@ fn swarm_materialized_schedule_replays_bit_identically_under_full_oracle() {
 /// (#460); each row must keep one survivor history and recover after the heal.
 ///
 /// `donor_announcements` counts accepted current-history announcements, not
-/// completed backfills. Seed 143 installs both an announced chunk and an
+/// completed backfills. Seed 388 installs both an announced chunk and an
 /// inventory-donor chunk end to end, so the assertion below pins that the
 /// announced grid actually attributes and commits rather than merely being
 /// accepted. The announced path depends on which endpoints are down when the
@@ -742,7 +742,7 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut inventory_install_rows = 0_usize;
     let mut backfill_rows = 0_usize;
     for (seed, n_players, noise) in [
-        (143_u64, 3_usize, BackgroundNoise::Swarm),
+        (388_u64, 3_usize, BackgroundNoise::Swarm),
         (43, 3, BackgroundNoise::Swarm),
         (623, 3, BackgroundNoise::Mild),
         (133_u64, 2_usize, BackgroundNoise::Rough),
@@ -790,7 +790,7 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
             "seed {seed}: installed announced chunks require an accepted announcement"
         );
         report.expect_pass(&schedule);
-        if seed == 143 {
+        if seed == 388 {
             assert!(
                 report
                     .announced_backfill_chunks

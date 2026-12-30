@@ -33,28 +33,28 @@ impl RemovalLieSocket {
 }
 
 impl NonBlockingSocket<SocketAddr> for RemovalLieSocket {
-    fn send_to(&mut self, message: &Message, addr: &SocketAddr) {
+    fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
         if !self.victims.contains(addr) {
-            return self.inner.send_to(message, addr);
+            return self.inner.send_to(msg, addr);
         }
         if self.options.lie == TWO_CUTS {
             let liar = u16::try_from(self.options.liar).expect("small");
-            for told in self.two_cuts.say(message, liar) {
+            for told in self.two_cuts.say(msg, liar) {
                 self.inner.send_to(&told, addr);
             }
             return;
         }
-        if format!("{:?}", message_metadata(message).1) == self.options.lie {
+        if format!("{:?}", message_metadata(msg).1) == self.options.lie {
             return;
         }
-        let lies = removal_lies(message);
+        let lies = removal_lies(msg);
         let mut told = false;
         for (_, lie) in lies.iter().filter(|(name, _)| *name == self.options.lie) {
             self.inner.send_to(lie, addr);
             told = true;
         }
         if self.options.truth_too || !told {
-            self.inner.send_to(message, addr);
+            self.inner.send_to(msg, addr);
         }
     }
 

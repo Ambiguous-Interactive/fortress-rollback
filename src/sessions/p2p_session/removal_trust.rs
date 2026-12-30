@@ -54,6 +54,32 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
+    /// After its own commit, this session waits until the others committed too, and the next removal
+    /// waits for that. A relayed copy cannot change the cut any more, so it counts for one that is
+    /// not heard.
+    pub(super) fn removal_note_relayed_end(&mut self, report: &DropReport) {
+        let now = self.coordinated_drop_now();
+        if Self::removal_hears(&self.player_reg, report.participant, now) {
+            return;
+        }
+        if let Some(active) = self.coordinated_drop.active.as_mut() {
+            if active.phase == CoordinatedDropPhase::Committed && active.cut == Some(report.cut) {
+                active.committed_acks.insert(report.participant);
+            }
+        }
+    }
+
+    /// Whether `participant` is silent for so long that waiting for its word would end the removal:
+    /// its vote still has to get here before both sides give each other up.
+    fn removal_almost_lost(player_reg: &PlayerRegistry<T>, participant: u16, now: Instant) -> bool {
+        Self::coordinated_drop_participant_unresponsive(player_reg, participant)
+            || Self::removal_endpoint(player_reg, participant).is_some_and(|it| {
+                let silent = now.saturating_duration_since(it.last_heard());
+                let timeout = it.disconnect_timeout();
+                silent >= timeout.saturating_sub(timeout / 4)
+            })
+    }
+
     /// Whether to ignore what `source` reports in the name of `author`: the author's own copies
     /// arrive, so a relay adds nothing but a chance to lie. If its inventory does not come although
     /// the author is heard, it may keep that from this session only, and the relay helps. A vote is
@@ -125,14 +151,14 @@ impl<T: Config> P2PSession<T> {
         &mut self,
         operation: DropOperationId,
         now: Instant,
-    ) -> Option<Instant> {
+    ) -> Instant {
         let removal = Self::coordinated_drop_operation_identity(operation);
         let earlier = self.coordinated_drop.first_try.filter(|(earlier, since)| {
             *earlier == removal && now.saturating_duration_since(*since) < FORGET_TRY_AFTER
         });
         let first = earlier.unwrap_or((removal, now));
         self.coordinated_drop.first_try = Some(first);
-        Some(first.1)
+        first.1
     }
 
     /// Whether the coordinator can no longer replace this attempt by another one.
@@ -555,7 +581,7 @@ impl<T: Config> P2PSession<T> {
             active.reports.get(*it).is_none_or(|report| {
                 let mut receipts = report.receipts.iter();
                 receipts.all(|receipt| receipt.contiguous_through >= cut)
-            }) && !Self::coordinated_drop_participant_unresponsive(&self.player_reg, **it)
+            }) && !Self::removal_almost_lost(&self.player_reg, **it, now)
         };
         let mut witnesses = others().filter(has_them).peekable();
         if witnesses.peek().is_none() {
@@ -651,7 +677,7 @@ impl<T: Config> P2PSession<T> {
         });
         // They are here, and wait for the word of somebody else.
         let donor = donor.filter(|_| active.trust.grid_at.is_none());
-        let patience = donor.map_or(PATIENCE, |it| self.removal_patience([it].iter()));
+        let patience = donor.map_or(PATIENCE, |it| self.removal_patience(std::iter::once(&it)));
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return;
         };

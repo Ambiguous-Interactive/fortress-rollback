@@ -11045,6 +11045,31 @@ fn two_equal_votes_prove_that_the_claimed_inputs_exist() {
     }
 }
 
+/// The next removal waits until this one ends. With a cut link the end arrives only through others.
+#[test]
+fn the_end_of_a_removal_counts_from_a_relay_if_its_author_is_not_heard() {
+    for (heard, cut, counts) in [(false, 5, true), (true, 5, false), (false, 4, false)] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let (operation, _cut) = staged_post_inventory_backfill_attempt(&mut session);
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.phase = CoordinatedDropPhase::Committed;
+        hear_everybody(&mut session);
+        if !heard {
+            let long_ago = session.coordinated_drop_now() - Duration::from_secs(1);
+            for endpoint in session.player_reg.remotes.values_mut() {
+                endpoint.set_last_recv_time_for_tests(long_ago);
+            }
+        }
+        let mut report = donor_report(operation, 2, Frame::new(cut));
+        report.stage = DropReportStage::Committed;
+        session
+            .coordinated_drop_accept_report_from(report, Some(1))
+            .expect("nothing halts");
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.committed_acks.contains(&2), counts, "{heard} {cut}");
+    }
+}
+
 /// A liar that leads may name any cut, and others still send inputs for it.
 #[test]
 fn inputs_for_a_cut_that_is_too_far_away_halt_nobody() {
