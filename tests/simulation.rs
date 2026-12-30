@@ -35,6 +35,7 @@ mod simulation {
     pub mod fleet;
     pub mod harness;
     pub mod input_lie;
+    pub mod long_links;
     pub mod pacing;
     pub mod pacing_cliff;
     pub mod partition_sweep;

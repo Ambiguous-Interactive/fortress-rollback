@@ -156,7 +156,7 @@ fn create_protocol_with_config(
         test_addr(),
         num_players,
         local_players,
-        max_prediction,
+        PredictionWindow::new(max_prediction),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -1188,7 +1188,7 @@ fn endpoint_locked_to_a_joiner(
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         disconnect_timeout,
         disconnect_timeout / 2,
@@ -1629,7 +1629,7 @@ fn endpoint_rejects_nonrepresentable_handshake_config() {
             test_addr(),
             num_players,
             1,
-            8,
+            PredictionWindow::new(8),
             queue_length,
             Duration::from_secs(5),
             Duration::from_secs(3),
@@ -2602,7 +2602,7 @@ fn rearm_keeps_the_advertised_queue_length() {
             test_addr(),
             2,
             1,
-            8,
+            PredictionWindow::new(8),
             queue_length,
             Duration::from_secs(5),
             Duration::from_secs(3),
@@ -4357,7 +4357,7 @@ fn checksum_report_limits_history_size() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -4417,7 +4417,7 @@ fn checksum_history_retention_drops_everything_below_the_window() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -4484,7 +4484,7 @@ fn far_future_checksum_report_does_not_evict_comparable_reports() {
             test_addr(),
             2,
             1,
-            8,
+            PredictionWindow::new(8),
             crate::input_queue::INPUT_QUEUE_LENGTH,
             Duration::from_secs(5),
             Duration::from_secs(3),
@@ -4567,7 +4567,7 @@ fn checksum_history_stays_bounded_for_descending_frame_reports() {
                 test_addr(),
                 2,
                 1,
-                8,
+                PredictionWindow::new(8),
                 crate::input_queue::INPUT_QUEUE_LENGTH,
                 Duration::from_secs(5),
                 Duration::from_secs(3),
@@ -5351,7 +5351,7 @@ fn sync_timeout_event_emitted_only_once() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -5402,31 +5402,46 @@ fn sync_timeout_event_emitted_only_once() {
     );
 }
 
-#[test]
-fn prune_recv_inputs_retains_the_inclusive_floor() {
-    let mut protocol: UdpProtocol<TestConfig> =
-        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
-    protocol.protocol_config.input_history_multiplier = 2;
+/// The received inputs that stay of frames 0, 4, 10 and 20, with a window of 1.
+fn kept_after_prune(
+    mut protocol: UdpProtocol<TestConfig>,
+    multiplier: usize,
+    reference: i32,
+    limit: usize,
+) -> Vec<i32> {
+    protocol.max_prediction = PredictionWindow::new(1);
+    protocol.protocol_config.input_history_multiplier = multiplier;
+    protocol.protocol_config.pending_output_limit = limit;
+    protocol.recv_reference = Frame::new(reference);
     protocol.recv_inputs.clear();
-    for frame in [0, 4, 10, 20] {
-        let frame = Frame::new(frame);
-        protocol.recv_inputs.insert(
-            frame,
-            InputBytes {
-                frame,
-                bytes: Vec::new(),
-            },
-        );
+    for frame in [0, 4, 10, 20].map(Frame::new) {
+        let bytes = Vec::new();
+        protocol
+            .recv_inputs
+            .insert(frame, InputBytes { frame, bytes });
     }
-
     protocol.prune_recv_inputs();
+    protocol.recv_inputs.keys().map(|it| it.as_i32()).collect()
+}
 
-    let frames = protocol.recv_inputs.keys().copied().collect::<Vec<_>>();
+#[test]
+fn received_inputs_stay_while_the_peer_can_refer_to_them() {
+    let player_link = || create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    let kept = |multiplier, reference, limit| {
+        kept_after_prune(player_link(), multiplier, reference, limit)
+    };
+    assert_eq!(kept(2, 0, 128), [0, 4, 10, 20], "the reference stays");
+    assert_eq!(kept(2, 4, 128), [4, 10, 20]);
+    assert_eq!(kept(2, 5, 128), [10, 20]);
+    assert_eq!(kept(2, 0, 10), [10, 20], "the peer holds no more than this");
     assert_eq!(
-        frames,
-        vec![Frame::new(4), Frame::new(10), Frame::new(20)],
-        "frames below the floor are pruned; the inclusive floor is retained"
+        kept(16, 20, 128),
+        [4, 10, 20],
+        "the configured history stays"
     );
+    // The next resend starts below the newest reference, because one send holds several batches.
+    let kept = kept_after_prune(running_spectator_link(), 2, 20, 16);
+    assert_eq!(kept, [4, 10, 20]);
 }
 
 #[test]
@@ -6561,7 +6576,7 @@ fn protocol_equality_is_by_peer_address() {
         "127.0.0.1:8000".parse().unwrap(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -6688,6 +6703,73 @@ fn on_input_accepts_consecutive_frame() {
         protocol.recv_inputs.contains_key(&Frame::new(1)),
         "Frame 1 should be added when gap is acceptable"
     );
+}
+
+#[test]
+fn an_input_packet_moves_the_oldest_kept_input_up_to_its_reference() {
+    let mut protocol = running_protocol_with_frame_zero();
+    protocol.max_prediction = PredictionWindow::new(1);
+    protocol.protocol_config.input_history_multiplier = 1;
+    let mut receive = |start: i32, end: i32| {
+        // Every input is the same, so any of them is a valid reference.
+        let reference = protocol.recv_inputs[&protocol.last_recv_frame()]
+            .bytes
+            .clone();
+        let frames = (start..=end).map(|_| &reference);
+        protocol.on_input(&Input {
+            start_frame: Frame::new(start),
+            ack_frame: Frame::NULL,
+            bytes: crate::network::compression::encode(&reference, frames),
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+            ..Input::default()
+        });
+        let oldest = protocol.recv_inputs.keys().next();
+        (
+            oldest.map(|it| it.as_i32()),
+            protocol.last_recv_frame().as_i32(),
+        )
+    };
+    assert_eq!(receive(1, 30), (Some(0), 30), "the sender has no ack yet");
+    assert_eq!(receive(11, 40), (Some(10), 40));
+    assert_eq!(receive(12, 41), (Some(11), 41));
+}
+
+#[test]
+fn a_late_input_packet_does_not_lower_the_oldest_kept_input() {
+    let mut protocol = running_protocol_with_frame_zero();
+    protocol.max_prediction = PredictionWindow::new(1);
+    // Keeps everything, so that the late packet can still be read.
+    protocol.protocol_config.input_history_multiplier = 100;
+    for (start, end) in [(1, 30), (11, 40), (5, 42)] {
+        let reference = protocol.recv_inputs[&protocol.last_recv_frame()]
+            .bytes
+            .clone();
+        let frames = (start..=end).map(|_| &reference);
+        protocol.on_input(&Input {
+            start_frame: Frame::new(start),
+            ack_frame: Frame::NULL,
+            bytes: crate::network::compression::encode(&reference, frames),
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+            ..Input::default()
+        });
+        assert_eq!(protocol.last_recv_frame(), Frame::new(end));
+    }
+    protocol.protocol_config.input_history_multiplier = 1;
+    protocol.prune_recv_inputs();
+    let oldest = protocol.recv_inputs.keys().next();
+    assert_eq!(oldest, Some(&Frame::new(10)));
+}
+
+/// Without a packet of the peer, only the limit bounds what is kept.
+#[test]
+fn copies_from_others_do_not_pile_up() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(1)], 3, 1, 8);
+    let copy = vec![0; protocol.input_frame_width()];
+    let limit = protocol.protocol_config.pending_output_limit;
+    for frame in (0..).take(limit * 3) {
+        assert!(protocol.accept_relayed_input(Frame::new(frame), &copy));
+    }
+    assert_eq!(protocol.recv_inputs.len(), limit + 1);
 }
 
 /// Test that first input (when no previous non-NULL input exists) is accepted
@@ -6992,7 +7074,7 @@ fn on_input_rejects_malformed_per_player_decode_atomically() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -7983,7 +8065,7 @@ fn protocol_new_rejects_zero_byte_input_type() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -8034,7 +8116,7 @@ fn protocol_new_rejects_local_input_frame_larger_than_decode_cap() {
         test_addr(),
         local_players,
         local_players,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -8186,7 +8268,7 @@ fn enqueue_replicated_input_reports_input_serialization_failure() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -8647,7 +8729,7 @@ fn send_input_rejects_variable_width_serialized_input_without_queueing() {
         test_addr(),
         2,
         1,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -8693,7 +8775,7 @@ fn send_input_rejects_per_player_width_mismatch_even_when_aggregate_matches() {
         test_addr(),
         2,
         2,
-        8,
+        PredictionWindow::new(8),
         crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
@@ -9909,7 +9991,7 @@ fn a_spectator_link_acknowledges_every_batch_at_once() {
             test_addr(),
             2,
             1,
-            8,
+            PredictionWindow::new(8),
             queue_length,
             Duration::from_secs(5),
             Duration::from_secs(3),
@@ -10004,7 +10086,7 @@ fn running_spectator_link() -> UdpProtocol<TestConfig> {
         test_addr(),
         2,
         2,
-        8,
+        PredictionWindow::new(8),
         0,
         Duration::from_secs(5),
         Duration::from_secs(3),

@@ -293,7 +293,7 @@ impl<T: Config> P2PSession<T> {
             }
             // Outside the rollback window.
             let behind = self.sync_layer.current_frame() - activation_frame;
-            if behind < 0 || behind > self.rollback_window as i32 {
+            if behind < 0 || behind > self.rollback_window.as_i32() {
                 report_violation!(
                     ViolationSeverity::Warning,
                     ViolationKind::FrameSync,

@@ -387,6 +387,11 @@ pub struct ProtocolConfig {
     /// smaller one it cannot decode a backlog that the host may send, and the host drops it at the
     /// host's limit.
     ///
+    /// Received inputs that the sender can still refer to are kept up to this limit too. A
+    /// spectator's link to its host always keeps that many. A link between players keeps about one
+    /// round trip of them, but at least the history that
+    /// [`input_history_multiplier`](Self::input_history_multiplier) sets.
+    ///
     /// Default: 256, also in every preset, so that peers on different presets can play together
     /// (#1173).
     pub pending_output_limit: usize,
@@ -403,9 +408,10 @@ pub struct ProtocolConfig {
     /// Default: 3000
     pub sync_duration_warning_ms: u128,
 
-    /// Received inputs are kept for `input_history_multiplier * max_prediction` frames behind the
-    /// newest one, to decode packets that arrive late. More tolerates heavier reordering but uses
-    /// more memory.
+    /// Received inputs are kept for at least `input_history_multiplier * max_prediction` frames
+    /// behind the newest one. Inputs that the sender can still refer to are kept too, up to
+    /// [`pending_output_limit`](Self::pending_output_limit). So a larger value rarely helps, also on
+    /// a long link.
     ///
     /// Default: 2
     pub input_history_multiplier: usize,

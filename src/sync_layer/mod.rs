@@ -26,6 +26,7 @@ use crate::input_queue::{
 use crate::network::messages::ConnectionStatus;
 use crate::proof_vec::ProofVec;
 use crate::sessions::config::SaveMode;
+use crate::sessions::window::RollbackWindow;
 use crate::telemetry::{InvariantChecker, InvariantViolation, ViolationKind, ViolationSeverity};
 use crate::{report_violation, safe_frame_add};
 use smallvec::SmallVec;
@@ -96,7 +97,7 @@ where
     num_players: usize,
     /// The deepest rollback (INV-2). A P2P session passes its rollback window, which can be
     /// twice the configured `max_prediction` (#1244).
-    max_prediction: usize,
+    rollback_window: RollbackWindow,
     saved_states: SavedStates<T::State>,
     /// The last frame for which every player's input is confirmed (INV-7).
     last_confirmed_frame: Frame,
@@ -181,10 +182,10 @@ mod snapshot;
 impl<T: Config> SyncLayer<T> {
     /// A layer with queues of the default length, for tests.
     #[must_use]
-    pub fn new(num_players: usize, max_prediction: usize) -> Self {
+    pub fn new(num_players: usize, rollback_window: usize) -> Self {
         Self::with_queue_length(
             num_players,
-            max_prediction,
+            rollback_window,
             crate::input_queue::INPUT_QUEUE_LENGTH,
         )
     }
@@ -197,10 +198,14 @@ impl<T: Config> SyncLayer<T> {
     #[must_use]
     pub fn with_queue_length(
         num_players: usize,
-        max_prediction: usize,
+        rollback_window: usize,
         queue_length: usize,
     ) -> Self {
-        match Self::try_with_queue_length(num_players, max_prediction, queue_length) {
+        match Self::try_with_queue_length(
+            num_players,
+            RollbackWindow::exactly(rollback_window),
+            queue_length,
+        ) {
             Ok(sync_layer) => sync_layer,
             Err(error) => {
                 report_violation!(
@@ -211,7 +216,7 @@ impl<T: Config> SyncLayer<T> {
                 );
                 Self {
                     num_players: 0,
-                    max_prediction: 0,
+                    rollback_window: RollbackWindow::exactly(0),
                     last_confirmed_frame: Frame::NULL,
                     last_saved_frame: Frame::NULL,
                     current_frame: Frame::new(0),
@@ -228,15 +233,15 @@ impl<T: Config> SyncLayer<T> {
 
     pub(crate) fn try_with_queue_length(
         num_players: usize,
-        max_prediction: usize,
+        rollback_window: RollbackWindow,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
-        Self::try_with_ring_capacity(num_players, max_prediction, queue_length, queue_length)
+        Self::try_with_ring_capacity(num_players, rollback_window, queue_length, queue_length)
     }
 
     fn try_with_ring_capacity(
         num_players: usize,
-        max_prediction: usize,
+        rollback_window: RollbackWindow,
         queue_length: usize,
         ring_capacity: usize,
     ) -> Result<Self, FortressError> {
@@ -250,11 +255,11 @@ impl<T: Config> SyncLayer<T> {
             )?);
         }
 
-        let saved_states = SavedStates::try_new(max_prediction)?;
+        let saved_states = SavedStates::try_new(rollback_window.frames())?;
 
         Ok(Self {
             num_players,
-            max_prediction,
+            rollback_window,
             last_confirmed_frame: Frame::NULL,
             last_saved_frame: Frame::NULL,
             current_frame: Frame::new(0),
@@ -283,13 +288,13 @@ impl<T: Config> SyncLayer<T> {
     /// `2 * queue_length` slots. Peers with different `queue_length` are not covered (#912).
     pub(crate) fn try_for_p2p(
         num_players: usize,
-        max_prediction: usize,
+        rollback_window: RollbackWindow,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
         // A length that overflows saturates, and then fails as an allocation.
         Self::try_with_ring_capacity(
             num_players,
-            max_prediction,
+            rollback_window,
             queue_length,
             queue_length.saturating_mul(2),
         )
@@ -310,7 +315,7 @@ impl<T: Config> SyncLayer<T> {
     /// The oldest frame that a rollback may still ask for. A full ring may drop anything before
     /// it.
     fn rollback_window_floor(&self) -> Frame {
-        let prediction = i32::try_from(self.max_prediction).unwrap_or(i32::MAX);
+        let prediction = self.rollback_window.as_i32();
         Frame::new(
             self.current_frame
                 .as_i32()
@@ -739,13 +744,13 @@ impl<T: Config> SyncLayer<T> {
             });
         }
 
-        let prediction = i32::try_from(self.max_prediction).unwrap_or(i32::MAX);
+        let prediction = self.rollback_window.as_i32();
         if frame_to_load.as_i32() < self.current_frame.as_i32().saturating_sub(prediction) {
             return Err(FortressError::InvalidFrameStructured {
                 frame: frame_to_load,
                 reason: InvalidFrameReason::OutsidePredictionWindow {
                     current_frame: self.current_frame,
-                    max_prediction: self.max_prediction,
+                    max_prediction: self.rollback_window.frames(),
                 },
             });
         }
@@ -866,7 +871,7 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        if self.max_prediction == 0 {
+        if self.rollback_window.frames() == 0 {
             return Err(InvariantViolation::new(
                 "SyncLayer",
                 "max_prediction must be greater than 0",
@@ -919,7 +924,7 @@ impl<T: Config> InvariantChecker for SyncLayer<T> {
             ));
         }
 
-        let expected_states = self.max_prediction.saturating_add(1);
+        let expected_states = self.rollback_window.saturating_add(1);
         if self.saved_states.states.len() != expected_states {
             return Err(
                 InvariantViolation::new("SyncLayer", "saved_states count is incorrect")

@@ -247,6 +247,7 @@ pub(crate) mod sessions {
     /// Authority-scoped terminal-attempt epoch table for coordinated drops
     /// (extracted for Kani).
     pub(crate) mod terminal_epoch;
+    pub(crate) mod window;
 }
 pub(crate) mod network {
     pub(crate) const MAX_RECEIVE_MESSAGES_PER_POLL: usize = 256;

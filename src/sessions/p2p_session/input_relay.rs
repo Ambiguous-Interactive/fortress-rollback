@@ -351,7 +351,7 @@ impl<T: Config> P2PSession<T> {
             reports: again(missing.reports_needed_at, last_report),
         };
         // A paused game keeps its last reports for good. So it must also be about to freeze.
-        let window = i32::try_from(self.rollback_window / 2).unwrap_or(i32::MAX);
+        let window = self.rollback_window.as_i32() / 2;
         let current = self.sync_layer.current_frame().as_i32();
         let is_far = |frame: Frame| current.saturating_sub(frame.as_i32()) >= window;
         let needed = Trust {
@@ -462,7 +462,10 @@ impl<T: Config> P2PSession<T> {
         // An honest author stops at its window without this session's inputs, and then so does this
         // session. So it never misses more than two windows.
         let unsure = if one_is_enough.reports {
-            self.rollback_window.saturating_mul(2).saturating_add(32)
+            self.rollback_window
+                .frames()
+                .saturating_mul(2)
+                .saturating_add(32)
         } else {
             0
         };

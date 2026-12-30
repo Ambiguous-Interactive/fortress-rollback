@@ -773,7 +773,7 @@ impl<T: Config> P2PSession<T> {
         let current_frame = self.sync_layer.current_frame();
         let window_floor = safe_frame_sub!(
             current_frame,
-            self.rollback_window as i32,
+            self.rollback_window.as_i32(),
             "nearest_rollback_start"
         )
         .max(Frame::new(0));
@@ -883,7 +883,7 @@ impl<T: Config> P2PSession<T> {
             self.metrics.record_rollback(depth);
             // The first limit. With three or more machines, only sparse saving corrects as many
             // frames as the second one allows.
-            if completed_rollback_at_prediction_limit(depth, self.max_prediction) {
+            if completed_rollback_at_prediction_limit(depth, self.max_prediction.frames()) {
                 self.record_sometimes_state(SOMETIMES_ROLLBACK_AT_PREDICTION_LIMIT);
             }
         }
@@ -1605,7 +1605,7 @@ impl<T: Config> P2PSession<T> {
             .current_frame()
             .as_i32()
             .saturating_sub(confirmed.as_i32());
-        let window = i32::try_from(self.rollback_window).unwrap_or(i32::MAX);
+        let window = self.rollback_window.as_i32();
         if gap < window {
             return false;
         }
@@ -2216,7 +2216,7 @@ impl<T: Config> P2PSession<T> {
         requests: &mut RequestVec<T>,
     ) -> Result<(), FortressError> {
         // in sparse saving mode, we need to make sure not to lose the last saved frame
-        if self.sync_layer.current_frame() - last_saved >= self.rollback_window as i32 {
+        if self.sync_layer.current_frame() - last_saved >= self.rollback_window.as_i32() {
             if confirmed_frame >= self.sync_layer.current_frame() {
                 requests.push(self.sync_layer.save_current_state());
             } else {

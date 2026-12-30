@@ -39,6 +39,7 @@ use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::sessions::session_trait::Session;
 use crate::sessions::sync_health::SyncHealth;
 use crate::sessions::terminal_epoch::{epoch_admission, EpochAdmission, TerminalEpochRecord};
+use crate::sessions::window::{PredictionWindow, RollbackWindow};
 use crate::sync_layer::{SavedStates, SyncLayer};
 use crate::telemetry::{
     InvariantChecker, InvariantViolation, SessionTelemetry, ViolationKind, ViolationObserver,
@@ -101,21 +102,7 @@ fn checksum_cell_slot(frame: Frame, interval_frames: i32) -> Option<Frame> {
     frame.as_i32().checked_div(interval_frames).map(Frame::new)
 }
 
-/// How many frames the game may run past the confirmed frame, and so the deepest correction.
-///
-/// With one other machine, a frame is confirmed as soon as its inputs arrive, and this is
-/// `max_prediction`. With more, confirmation also waits for every machine's report, which takes one
-/// more trip. Twice the window keeps that wait from stopping the game (#1244), while
-/// `max_prediction` still limits how far it runs past the inputs it received.
-pub(crate) const fn rollback_window(max_prediction: usize, remote_machines: usize) -> usize {
-    if remote_machines > 1 {
-        max_prediction.saturating_mul(2)
-    } else {
-        max_prediction
-    }
-}
-
-/// The `field` of the error for a [`rollback_window`] and input delay that do not fit the queue.
+/// The `field` of the error for a [`RollbackWindow`] and input delay that do not fit the queue.
 pub(crate) const fn rollback_window_field(remote_machines: usize) -> &'static str {
     if remote_machines > 1 {
         "2 * max_prediction + input_delay"
@@ -130,12 +117,14 @@ pub(crate) const fn rollback_window_field(remote_machines: usize) -> &'static st
 fn checksum_skip_resume_frame(
     missed: Frame,
     current: Frame,
-    rollback_window: usize,
+    rollback_window: RollbackWindow,
     interval_frames: i32,
 ) -> Frame {
     let interval_frames = interval_frames.max(1);
-    let rollback_window = i32::try_from(rollback_window).unwrap_or(i32::MAX);
-    let oldest_retained = current.as_i32().saturating_sub(rollback_window).max(0);
+    let oldest_retained = current
+        .as_i32()
+        .saturating_sub(rollback_window.as_i32())
+        .max(0);
     let after_missed = missed.as_i32().max(0).saturating_add(interval_frames);
     let floor = oldest_retained.max(after_missed);
     let next_boundary = floor
@@ -282,9 +271,9 @@ where
 {
     num_players: usize,
     /// How many frames the game may run past the inputs it has received.
-    max_prediction: usize,
-    /// How many frames it may run past the confirmed frame; see [`rollback_window`].
-    rollback_window: usize,
+    max_prediction: PredictionWindow,
+    /// How many frames it may run past the confirmed frame; see [`RollbackWindow`].
+    rollback_window: RollbackWindow,
     /// The input delay of every local player. One packet carries all their inputs under one frame
     /// number, so different delays would put inputs on the wrong frame (#1200).
     input_delay: usize,
@@ -977,7 +966,7 @@ impl<T: Config> P2PSession<T> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         num_players: usize,
-        max_prediction: usize,
+        max_prediction: PredictionWindow,
         socket: Box<dyn NonBlockingSocket<T::Address>>,
         players: PlayerRegistry<T>,
         save_mode: SaveMode,
@@ -1019,7 +1008,7 @@ impl<T: Config> P2PSession<T> {
             .try_reserve_exact(num_players)
             .map_err(|_err| allocation_failed("p2p.spectator_frame_status", num_players))?;
 
-        let rollback_window = rollback_window(max_prediction, players.remotes.len());
+        let rollback_window = RollbackWindow::new(max_prediction, players.remotes.len());
         let mut sync_layer = SyncLayer::try_for_p2p(num_players, rollback_window, queue_length)?;
         for (player_handle, player_type) in players.handles.iter() {
             if matches!(player_type, PlayerType::Local) {
@@ -1092,7 +1081,7 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        let save_mode = if max_prediction == 0 && save_mode == SaveMode::Sparse {
+        let save_mode = if max_prediction.is_lockstep() && save_mode == SaveMode::Sparse {
             // Lockstep never saves for rollback, and Sparse uses the last saved frame to mark
             // frames confirmed, so it would never confirm or advance.
             report_violation!(
@@ -1110,13 +1099,14 @@ impl<T: Config> P2PSession<T> {
         // read that many scheduled frames.
         let checksum_cells = match (save_mode, desync_detection) {
             (save_mode, DesyncDetection::On { interval })
-                if save_mode == SaveMode::Sparse || max_prediction == 0 =>
+                if save_mode == SaveMode::Sparse || max_prediction.is_lockstep() =>
             {
                 let interval_frames =
                     usize::try_from(checksum_interval_frame_delta(interval).max(1)).unwrap_or(1);
                 let slots_minus_one = rollback_window
+                    .frames()
                     .checked_div(interval_frames)
-                    .unwrap_or(rollback_window)
+                    .unwrap_or(rollback_window.frames())
                     .saturating_add(1);
                 Some(SavedStates::try_new(slots_minus_one)?)
             },
@@ -1624,8 +1614,8 @@ impl<T: Config> P2PSession<T> {
                 self.sync_layer.last_confirmed_frame() == self.sync_layer.current_frame()
             } else {
                 let confirmed = self.sync_layer.last_confirmed_frame();
-                self.has_room(self.received_frame(confirmed), self.max_prediction)
-                    && self.has_room(confirmed, self.rollback_window)
+                self.has_room(self.received_frame(confirmed), self.max_prediction.frames())
+                    && self.has_room(confirmed, self.rollback_window.frames())
             };
         if can_advance {
             let inputs = match self
@@ -2632,14 +2622,14 @@ impl<T: Config> P2PSession<T> {
     /// Returns the maximum prediction window, in frames.
     #[must_use]
     pub fn max_prediction(&self) -> usize {
-        self.max_prediction
+        self.max_prediction.frames()
     }
 
     /// Returns `true` in lockstep mode, where the session advances only once every player's input
     /// for the current frame is confirmed.
     #[must_use]
     pub fn in_lockstep_mode(&mut self) -> bool {
-        self.max_prediction == 0
+        self.max_prediction.is_lockstep()
     }
 
     /// Returns the current [`SessionState`].
@@ -2786,7 +2776,7 @@ impl<T: Config> P2PSession<T> {
             self.sync_layer
                 .current_frame()
                 .as_i32()
-                .saturating_sub(i32::try_from(self.rollback_window).unwrap_or(i32::MAX))
+                .saturating_sub(self.rollback_window.as_i32())
                 .max(0),
         )
     }
@@ -2858,7 +2848,7 @@ impl<T: Config> P2PSession<T> {
         self.replay_confirmed_bound = self.replay_confirmed_bound.max(confirmed_frame);
         // Lockstep never fills the saved-state ring, so deferring gains nothing there and narrows
         // the margin before a deferred frame's input slot is overwritten.
-        let last_frame = if self.max_prediction == 0 {
+        let last_frame = if self.max_prediction.is_lockstep() {
             confirmed_frame
         } else {
             confirmed_frame.min(self.sync_layer.current_frame().saturating_prev())
@@ -4024,7 +4014,7 @@ impl<T: Config> P2PSession<T> {
                 // Lockstep never saves into the sync layer, so `last_saved_frame` stays null. It
                 // simulates each frame once, with confirmed inputs, and requests the checksum cell
                 // before advancing, so every scheduled frame below the current one is final (#905).
-                let saved = if self.max_prediction == 0 {
+                let saved = if self.max_prediction.is_lockstep() {
                     frame_to_send < self.sync_layer.current_frame()
                 } else {
                     frame_to_send <= self.sync_layer.last_saved_frame()
@@ -4058,7 +4048,7 @@ impl<T: Config> P2PSession<T> {
                             self.rollback_window,
                             interval_frames,
                         );
-                        if self.max_prediction == 0 {
+                        if self.max_prediction.is_lockstep() {
                             // Lockstep reads each cell on the next drive, so a missing one almost
                             // always means the application ignored the checksum save (#905).
                             report_violation!(
@@ -4147,8 +4137,8 @@ impl<T: Config> fmt::Debug for P2PSession<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("P2PSession")
             .field("num_players", &self.num_players)
-            .field("max_prediction", &self.max_prediction)
-            .field("rollback_window", &self.rollback_window)
+            .field("max_prediction", &self.max_prediction.frames())
+            .field("rollback_window", &self.rollback_window.frames())
             .field("state", &self.state)
             .field("disconnect_frame", &self.disconnect_frame)
             .field("disconnect_behavior", &self.disconnect_behavior)

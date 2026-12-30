@@ -174,13 +174,13 @@ rollback work that a wider window exposes.
 | 2 / mobile | 8 | 1 | 1 | 4,956 | 4.32 | 947 |
 | 2 / mobile | 12 | 1 | 0 | 4,961 | 4.33 | 947 |
 | 2 / mobile | 16 | 1 | 0 | 4,961 | 4.33 | 947 |
-| 4 / severe | 8 | 1 | 532 | 18,868 | 14.05 | 723 |
+| 4 / severe | 8 | 1 | 475 | 19,511 | 14.26 | 739 |
 | 4 / severe | 12 | 1 | 6 | 24,121 | 16.33 | 854 |
 | 4 / severe | 16 | 1 | 1 | 26,209 | 17.20 | 854 |
 | 4 / severe | 24 | 1 | 0 | 26,849 | 17.38 | 854 |
-| 4 / severe | 8 | 3 | 159 | 15,739 | 13.72 | 818 |
+| 4 / severe | 8 | 3 | 148 | 15,964 | 13.73 | 819 |
 | 4 / lossless 200 ms RTT | 8 | 1 | 26 | 24,837 | 15.33 | 923 |
-| 4 / lossless 200 ms RTT | 4 | 1 | 1,886 | 6,236 | 7.27 | 466 |
+| 4 / lossless 200 ms RTT | 4 | 1 | 1,882 | 6,703 | 7.44 | 467 |
 | 4 / 10 ms RTT, 15% loss | 8 | 1 | 0 | 4,306 | 4.50 | 900 |
 | 4 / 10 ms RTT, 15% loss | 4 | 1 | 71 | 4,055 | 4.46 | 880 |
 | 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 3,186 | 3.62 | 978 |
@@ -188,12 +188,12 @@ rollback work that a wider window exposes.
 The dominant mechanism is confirmation headroom: the confirmed prefix trails by roughly the
 slowest one-way path (plus loss and jitter recovery), and no controller can confirm a frame whose
 inputs have not arrived. The isolation rows separate the terms. The default window covers a
-**lossless** 200 ms path. At half that window the same path cost 1,886 stalls, while 15% loss on a
+**lossless** 200 ms path. At half that window the same path cost 1,882 stalls, while 15% loss on a
 10 ms path cost 71. Latency fills the window; loss adds recovery time on top.
 
 The mobile row's confirmation tail fits the default window: it records one stall, and widening the
 window changes neither resimulation nor confirmation lag. On the severe row 12 frames remove nearly
-all stalls for 28% more resimulation, and more than 16 frames add only work. Before all
+all stalls for 24% more resimulation, and more than 16 frames add only work. Before all
 players started together (#1252), that row still stalled 138 times at 24 frames.
 
 `WaitRecommendation` does not substitute for window sizing under uniform high RTT. An application
@@ -204,7 +204,7 @@ while confirmation is a one-way trip behind. Continue polling and draining while
 size the prediction window from the measured path.
 
 Raising input delay is a separate lever. At a fixed eight-frame window, delay 3 cut severe stalls
-by 70% and resimulation by 17% while adding 33 ms of local input latency; it does not remove the
+by 69% and resimulation by 18% while adding 33 ms of local input latency; it does not remove the
 window boundary. This ablation retains no session-controller change: transport headroom explains
 the measured effects, and the input-latency and simulation-cost tradeoffs stay with the
 application.

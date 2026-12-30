@@ -397,9 +397,10 @@ fn test_with_queue_length_invalid_returns_empty_internal_fallback() {
     let sync_layer = SyncLayer::<TestConfig>::with_queue_length(3, 8, 1);
     assert_eq!(sync_layer.input_queues.len(), 0);
     assert_eq!(sync_layer.num_players, 0);
-    assert_eq!(sync_layer.max_prediction, 0);
+    assert_eq!(sync_layer.rollback_window.frames(), 0);
 
-    let err = match SyncLayer::<TestConfig>::try_with_queue_length(3, 8, 1) {
+    let err = match SyncLayer::<TestConfig>::try_with_queue_length(3, RollbackWindow::exactly(8), 1)
+    {
         Ok(_) => panic!("queue_length < 2 should fail"),
         Err(err) => err,
     };
@@ -432,7 +433,7 @@ fn test_sync_layer_new_initializes_correctly() {
     assert_eq!(sync_layer.last_confirmed_frame(), Frame::NULL);
     assert_eq!(sync_layer.last_saved_frame(), Frame::NULL);
     assert_eq!(sync_layer.num_players, 4);
-    assert_eq!(sync_layer.max_prediction, 7);
+    assert_eq!(sync_layer.rollback_window.frames(), 7);
     assert_eq!(sync_layer.input_queues.len(), 4);
 }
 
