@@ -76,6 +76,6 @@ runs:
       continue-on-error: true
       with:
         path: ${{ inputs.cache-paths }}
-        key: ${{ inputs.cache-key }}-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+        key: ${{ inputs.cache-key }}-${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
         restore-keys: |
-          ${{ inputs.cache-key }}-${{ runner.os }}-cargo-
+          ${{ inputs.cache-key }}-${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-

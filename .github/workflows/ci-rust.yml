@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/actions/install-rust/**'
       - '**.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
@@ -27,6 +28,11 @@ on:
       - '.github/actions/setup-rust-cache/**'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-wasm-runtime.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
   schedule:
     - cron: '0 5 * * 0'
@@ -86,10 +92,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
@@ -182,7 +187,7 @@ jobs:
           SCCACHE_IDLE_TIMEOUT: "0"
 
       - name: Run cross-platform replay fixture (native)
-        run: cargo nextest run -p fortress-replay-fixture --profile ci --no-capture
+        run: cargo nextest run -p fortress-replay-fixture --profile ci
         env:
           RUSTC_WRAPPER: ${{ steps.sccache-check.outputs.working == 'true' && 'sccache' || '' }}
           SCCACHE_GHA_ENABLED: ${{ steps.sccache-check.outputs.working == 'true' && 'true' || 'false' }}
@@ -198,10 +203,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           components: clippy
 
       - name: Install cargo-nextest
@@ -215,7 +219,7 @@ jobs:
           cache-key: hot-join
 
       - name: Run hot-join tests
-        run: cargo nextest run --profile ci --features hot-join --no-capture
+        run: cargo nextest run --profile ci --features hot-join
 
       # `--features hot-join` on the workspace nextest run selects the root
       # package's feature only, so the fixture package's own hot-join-gated
@@ -223,7 +227,7 @@ jobs:
       # feature so the hot-join digest is also pinned natively, before the WASM
       # and Emscripten probes consume the same constant.
       - name: Run cross-platform fixture hot-join pins (native)
-        run: cargo nextest run -p fortress-replay-fixture --features hot-join --profile ci --no-capture
+        run: cargo nextest run -p fortress-replay-fixture --features hot-join --profile ci
 
       - name: Run hot-join clippy
         run: cargo clippy --workspace --all-targets --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census -- -D warnings
@@ -566,10 +570,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-hack
         uses: ./.github/actions/install-cargo-tool
@@ -597,6 +599,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
       - name: Ensure crate is publishable (dry-run)
         run: cargo publish --dry-run
       # The package leaves out test, golden, and Kani proof modules (#871).
@@ -607,15 +612,10 @@ jobs:
 
   # Semver compatibility check (enforced gate)
   #
-  # cargo-semver-checks compares the public API of the working tree against the
-  # latest version published on crates.io. A breaking API change is only allowed
-  # when the crate version in Cargo.toml is bumped to permit it (for a pre-1.0
-  # crate, a breaking change requires a *minor* bump, e.g. 0.9.x -> 0.10.0).
-  #
-  # This makes the check a true gate: a *deliberate* breaking change passes
-  # because the matching version bump permits it, while an *accidental* breaking
-  # change with no version bump fails CI. Document intended breaks in CHANGELOG.md
-  # and run scripts/sync-version.sh so the Version Sync job stays green.
+  # Compares the public API with the last release on crates.io. A break is allowed if the version in
+  # Cargo.toml permits it, or if the same change adds a `**Breaking:**` entry to the changelog
+  # (#1302). Without a new entry, the change is compared with its own base too. That passes if an
+  # earlier, planned change made the break. scripts/ci/semver_plan.py has the rules.
   semver-checks:
     name: Semver Check
     runs-on: ubuntu-latest
@@ -626,6 +626,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       # Shared sccache + cargo caching. The composite action exports
       # RUSTC_WRAPPER to the job environment, so the cargo-semver-checks build
@@ -644,14 +649,32 @@ jobs:
             target
             semver-checks/target
 
-      - name: Check semver compatibility
-        id: semver
+      - name: Compare the API with the last release
+        id: release
+        continue-on-error: true
         uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2
+        with:
+          rust-toolchain: manual
+
+      - name: Look for a new breaking changelog entry
+        id: plan
+        if: steps.release.outcome == 'failure'
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: python3 scripts/ci/semver_plan.py --base "${BASE_SHA}" --github-output "${GITHUB_OUTPUT}"
+
+      - name: Compare the API with the base of this change
+        id: semver
+        if: steps.release.outcome == 'failure' && steps.plan.outputs.planned == 'false'
+        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2
+        with:
+          rust-toolchain: manual
+          baseline-rev: ${{ github.event.merge_group.base_sha || github.event.before }}
 
       # Surface an actionable explanation in the job summary when the gate trips,
       # so the fix (bump + document, or revert) is visible without reading logs.
       - name: Explain semver failure
-        if: failure() && steps.semver.outcome == 'failure'
+        if: failure() && (steps.semver.outcome == 'failure' || steps.plan.outcome == 'failure')
         # Diagnostics only: never let a hiccup here mask the real semver failure.
         continue-on-error: true
         run: |
@@ -664,14 +687,13 @@ jobs:
             echo "problem such as a crates.io network error. Use the failed step log above as"
             echo "the source of truth."
             echo ""
-            echo "**Current crate version:** \`${version}\` (compared against the latest crates.io release)."
+            echo "**Current crate version:** \`${version}\` (compared against the latest crates.io release, then against the base of this change)."
             echo ""
             echo "Resolve according to the log:"
             echo ""
-            echo "1. **Semver finding** — if the log lists public-API incompatibilities, either"
-            echo "   revert the accidental break or bump \`version\` in \`Cargo.toml\` (pre-1.0: a breaking"
-            echo "   change needs a *minor* bump, e.g. \`0.9.x\` → \`0.10.0\`), add a CHANGELOG"
-            echo "   section for it, then run \`./scripts/sync-version.sh\`."
+            echo "1. **Semver finding** — if the log lists public-API incompatibilities, revert the"
+            echo "   accidental break, or add a \`**Breaking:**\` entry under \`### Changed\` in"
+            echo "   \`[Unreleased]\` in the same pull request."
             echo "2. **Setup or network failure** — rerun after the dependency source recovers;"
             echo "   if it repeats, inspect Cargo registry/network diagnostics before changing"
             echo "   production code."
@@ -696,9 +718,8 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain with WASM target
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           targets: ${{ matrix.target }}
           components: clippy
 
@@ -944,10 +965,8 @@ jobs:
           restore-keys: |
             arm64-${{ runner.os }}-cargo-
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cross
         uses: ./.github/actions/install-cargo-tool
@@ -1051,10 +1070,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install cargo-nextest
@@ -1136,10 +1154,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           targets: s390x-unknown-linux-gnu
 
       - name: Setup Rust cache

@@ -17,9 +17,9 @@ on:
         required: false
         default: ''
       test_timeout_seconds:
-        description: 'Per-mutant test timeout in seconds (30-300)'
+        description: 'Per-mutant test timeout in seconds (1200-1800)'
         required: false
-        default: '180'
+        default: '1200'
 
   schedule:
     - cron: '0 2 1 * *'  # First day of month at 2 AM UTC
@@ -27,6 +27,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - '.cargo/mutants.toml'
       - '.github/actions/install-cargo-tool/**'
       - '.github/workflows/ci-mutation.yml'
@@ -67,10 +69,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install nextest
         uses: ./.github/actions/install-cargo-tool
@@ -83,8 +83,21 @@ jobs:
           tool: cargo-mutants
           version: 27.1.0
 
+      - name: Build the baseline tests
+        run: cargo nextest run --no-run --locked --all-targets --features tokio,json,hot-join,violation-census
+
+      # A mutant that no test catches runs every test. If that takes longer than
+      # the time limit of a mutant, the lane reports a timeout and hides the
+      # survivor. So the tests must finish in half of the smallest limit.
+      # They took from 196 s to about 330 s, depending on the runner.
       - name: Run authoritative baseline
-        run: cargo nextest run --locked --all-targets --features tokio,json,hot-join,violation-census
+        run: |
+          status=0
+          timeout 600 cargo nextest run --locked --all-targets --features tokio,json,hot-join,violation-census || status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "::error::the tests take more than 600 s; raise this limit and the time limit of a mutant, which must stay twice as long"
+          fi
+          exit "$status"
 
       - name: Plan exact mutation corpus
         id: plan
@@ -93,14 +106,14 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
           FILE_FILTER: ${{ inputs.file_filter }}
-          TEST_TIMEOUT_SECONDS: ${{ inputs.test_timeout_seconds || '180' }}
+          TEST_TIMEOUT_SECONDS: ${{ inputs.test_timeout_seconds || '1200' }}
         run: |
           set -euo pipefail
 
           if [[ ! "$TEST_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] \
-            || [ "$TEST_TIMEOUT_SECONDS" -lt 30 ] \
-            || [ "$TEST_TIMEOUT_SECONDS" -gt 300 ]; then
-            echo "test_timeout_seconds must be an integer from 30 through 300"
+            || [ "$TEST_TIMEOUT_SECONDS" -lt 1200 ] \
+            || [ "$TEST_TIMEOUT_SECONDS" -gt 1800 ]; then
+            echo "test_timeout_seconds must be an integer from 1200 through 1800"
             exit 1
           fi
 
@@ -210,10 +223,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install nextest
         uses: ./.github/actions/install-cargo-tool

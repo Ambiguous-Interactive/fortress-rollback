@@ -290,6 +290,14 @@ def test_no_panics_gate_rejects_debug_assertions_and_scan_failures() -> None:
     assert 'exit "$grep_status"' in run
 
 
+def _only_a_new_rust_version(workflow: dict, event: str) -> bool:
+    """These pull requests alone run the deep lanes before the queue (#1303)."""
+    return event == "pull_request" and _workflow_paths(workflow, event) == {
+        "rust-toolchain.toml",
+        ".github/actions/install-rust/**",
+    }
+
+
 @pytest.mark.parametrize("workflow_path", CARGO_HEAVY_WORKFLOWS_WITH_PATH_FILTERS)
 def test_cargo_heavy_workflows_trigger_on_cargo_config_changes(
     workflow_path: Path,
@@ -299,7 +307,9 @@ def test_cargo_heavy_workflows_trigger_on_cargo_config_changes(
     triggers = _triggers(workflow)
 
     checked_events = [
-        event for event in ("push", "pull_request") if event in triggers
+        event
+        for event in ("push", "pull_request")
+        if event in triggers and not _only_a_new_rust_version(workflow, event)
     ]
     assert checked_events, f"{workflow_path.name} must trigger on push or PR"
     for event in checked_events:
@@ -467,7 +477,7 @@ def test_big_endian_runtime_lane_is_narrow_and_uses_s390x_qemu() -> None:
     assert "qemu-s390x" in env["CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER"]
 
     rust_step = next(
-        step for step in job["steps"] if step.get("name") == "Install Rust toolchain"
+        step for step in job["steps"] if step.get("name") == "Install the pinned Rust"
     )
     assert rust_step["with"]["targets"] == "s390x-unknown-linux-gnu"
 
@@ -1091,3 +1101,16 @@ def test_package_dry_run_builds_the_package_with_every_feature() -> None:
     assert "--no-verify" not in command
     assert "--all-features" not in command
     assert _feature_set(command) == every_feature
+
+
+def test_ci_rust_runs_its_tests_in_parallel() -> None:
+    """`--no-capture` runs one test at a time: the hot-join job hit its limit of 20 minutes."""
+    jobs = _load_ci_rust_workflow()["jobs"]
+    serial = [
+        f"{name}/{step.get('name')}"
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "nextest run" in str(step.get("run", ""))
+        and re.search(r"--no-?capture|--test-threads[= ]1\b", step["run"])
+    ]
+    assert serial == []

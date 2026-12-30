@@ -101,7 +101,10 @@ rumdl check --config rumdl.toml .
 ## Red on Main Is Never Expected
 
 - Read **every** failed job of a red run, not only the first one. The Semver check was red on 58 of
-  70 pushes, and in 7 of them it hid a second, real failure (#1302).
+  70 pushes, and in 7 of them it hid a second, real failure (#1302). Now a planned break is green: it
+  needs a `**Breaking:**` entry in the same change.
+- Every job builds with the version in `rust-toolchain.toml`. If only `CI - Newest Rust` is red, a new
+  Rust version is the reason, and the Dependabot pull request for it will show the same.
 - A lane that everybody expects to be red is a bug in the lane. Fix what it compares with, or file it.
 - After a repair, ask why no check before the merge saw the problem, and record it in #1311.
 - Raising a time limit or splitting a job is a repair of the effect. Note what made it slower.

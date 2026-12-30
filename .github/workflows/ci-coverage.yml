@@ -4,11 +4,18 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - '**.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - '.cargo/config.toml'
       - '.github/workflows/ci-coverage.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
   workflow_dispatch:
 
@@ -27,10 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-tarpaulin
         uses: ./.github/actions/install-cargo-tool

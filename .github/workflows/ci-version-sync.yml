@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "rust-toolchain.toml"
+      - ".github/actions/install-rust/**"
       - "**.rs"
       - "**.md"
       - "**.toml"
@@ -21,6 +23,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "rust-toolchain.toml"
+      - ".github/actions/install-rust/**"
       - "**.rs"
       - "**.md"
       - "**.toml"
@@ -50,10 +54,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Check every Cargo workspace lock
         run: python3 scripts/release/workspace_locks.py check

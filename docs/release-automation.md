@@ -33,6 +33,22 @@ The decision is derived from durable state: the latest annotated `vX.Y.Z` tag, `
 `CHANGELOG.md`, crates.io, GitHub Releases, and any open `release/vX.Y.Z` PR. It never relies on
 labels or a previous workflow run's memory.
 
+## The release waits for green nightly lanes
+
+Before it prepares a release, the conductor runs `scripts/release/nightly_gate.py`. The newest finished
+run of each nightly lane (network, simulation, and fuzz) must have succeeded on a commit with the same
+`src/`, `Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`. Every run tests new seeds, so a later
+failure on the same code counts. The conductor starts the lanes that have not tested this code yet, and
+waits up to 80 minutes. If a lane is red, or has no result by then, the decision is `blocked` and the run
+is red. The next weekly run tries again. The manual `Release - Prepare PR` workflow fails instead, and its
+dry run only reports. Nothing checks the lanes again between the release PR and publishing.
+
+To try the check without a release:
+
+```bash
+python3 scripts/release/nightly_gate.py --repository OWNER/REPO --branch main
+```
+
 ## Controls and kill switches
 
 When enabled and a release is due, the conductor uses the same prepare, merge, and publish path.

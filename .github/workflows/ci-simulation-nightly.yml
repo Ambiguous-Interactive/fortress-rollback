@@ -6,6 +6,11 @@ permissions:
 on:
   schedule:
     - cron: '0 4 * * *'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   workflow_dispatch:
 
 concurrency:
@@ -27,10 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-cargo-tool
@@ -156,10 +159,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-cargo-tool

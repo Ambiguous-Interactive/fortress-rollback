@@ -36,13 +36,15 @@ jobs:
   decide:
     name: Decide weekly release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 100
     permissions:
       contents: read
       pull-requests: read
+      # Start a nightly lane that has not tested this code yet, and wait for it.
+      actions: write
     outputs:
-      action: ${{ steps.decide.outputs.action }}
-      reason: ${{ steps.decide.outputs.reason }}
+      action: ${{ steps.nightly.outputs.green == 'false' && 'blocked' || steps.decide.outputs.action }}
+      reason: ${{ steps.nightly.outputs.green == 'false' && 'the nightly lanes are not green on this code' || steps.decide.outputs.reason }}
       previous_version: ${{ steps.decide.outputs.previous_version }}
       target_version: ${{ steps.decide.outputs.target_version }}
       bump: ${{ steps.decide.outputs.bump }}
@@ -140,6 +142,21 @@ jobs:
             --automation-enabled "${AUTOMATION_ENABLED}" \
             --github-output "${GITHUB_OUTPUT}"
 
+      # v0.17.0 shipped code that no nightly run had tested (#1311).
+      - name: Check the nightly lanes
+        id: nightly
+        if: ${{ steps.decide.outputs.action == 'prepare' || steps.decide.outputs.action == 'resume' }}
+        env:
+          SOURCE_SHA: ${{ steps.decide.outputs.source_sha }}
+        run: |
+          python3 scripts/release/nightly_gate.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --branch "${DEFAULT_BRANCH}" \
+            --commit "${SOURCE_SHA}" \
+            --start-missing \
+            --wait-minutes 80 \
+            --github-output "${GITHUB_OUTPUT}"
+
   prepare:
     name: Prepare release PR
     needs: decide
@@ -151,6 +168,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     uses: ./.github/workflows/release-prepare.yml
     with:
       bump: ${{ (github.event_name == 'workflow_dispatch' && inputs.bump != 'auto' && inputs.bump) || needs.decide.outputs.bump }}

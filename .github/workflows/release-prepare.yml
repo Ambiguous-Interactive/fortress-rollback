@@ -84,6 +84,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     outputs:
       pr_number: ${{ steps.pr.outputs.number }}
       pr_url: ${{ steps.pr.outputs.url }}
@@ -173,6 +174,21 @@ jobs:
           python-version: "3.13.5"
           cache: pip
           cache-dependency-path: scripts/release/requirements.txt
+
+      # The weekly conductor checked this before it called. A dry run only reports.
+      - name: Check the nightly lanes
+        if: ${{ !inputs.automated }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          gate_args=(--repository "${GITHUB_REPOSITORY}" --branch "${DEFAULT_BRANCH}")
+          if [ "${DRY_RUN}" = "true" ]; then
+            gate_args+=(--github-output "${RUNNER_TEMP}/nightly-gate.txt")
+          fi
+          python3 scripts/release/nightly_gate.py "${gate_args[@]}"
 
       - name: Test release tooling before mutation
         run: |

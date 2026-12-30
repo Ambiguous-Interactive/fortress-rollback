@@ -598,7 +598,14 @@ def test_deep_workflows_are_merge_queue_or_scheduled_only() -> None:
             }
             assert "schedule" in triggers
             continue
-        assert "pull_request" not in triggers, f"{name} must not gate pull requests"
+        rust_lanes = {f"ci-{lane}.yml" for lane in ("rust", "safety", "coverage")}
+        assert name not in rust_lanes or "pull_request" in triggers
+        if "pull_request" in triggers:
+            # A new Rust version must pass every lane before it merges (#1303).
+            assert set(triggers["pull_request"]["paths"]) == {
+                "rust-toolchain.toml",
+                ".github/actions/install-rust/**",
+            }, f"{name} must not gate other pull requests"
         assert "merge_group" in triggers, f"{name} must validate merge queues"
 
 

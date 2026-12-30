@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - '**.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
@@ -20,6 +22,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - '**.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
@@ -118,10 +122,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-geiger
         run: cargo install cargo-geiger --locked
@@ -329,10 +331,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-outdated
         uses: ./.github/actions/install-cargo-tool

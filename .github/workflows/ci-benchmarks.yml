@@ -8,12 +8,19 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - '**.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - '.cargo/config.toml'
       - 'benches/**'
       - '.github/workflows/ci-benchmarks.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
 
 permissions:
@@ -39,10 +46,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Configure sccache
         id: sccache
@@ -96,6 +101,11 @@ jobs:
             echo "::error::Checkout $original_sha does not match tested merge $TESTED_MERGE_SHA."
             exit 1
           fi
+
+          # Both sides use the Rust version of the tested change. Else the base
+          # follows its own rust-toolchain.toml, and this compares compilers.
+          RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d' ' -f1)"
+          export RUSTUP_TOOLCHAIN
 
           results="$PWD/benchmark-paired-results"
           rm -rf "$results"
@@ -197,10 +207,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Configure sccache
         id: sccache
@@ -334,10 +342,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Configure sccache
         id: sccache

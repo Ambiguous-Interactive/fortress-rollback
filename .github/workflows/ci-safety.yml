@@ -17,6 +17,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - 'src/**'
       - 'tests/**'
       - 'Cargo.toml'
@@ -25,6 +27,11 @@ on:
       - 'clippy.toml'
       - '.github/actions/install-pinned-nightly/**'
       - '.github/workflows/ci-safety.yml'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   merge_group:
   schedule:
     # Run weekly on Sundays at 3 AM UTC for thorough analysis
@@ -125,10 +132,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Cache cargo registry and build
         uses: actions/cache@v6
@@ -203,10 +208,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           components: clippy
 
       - name: Cache cargo registry and build
@@ -388,10 +392,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Cache cargo registry and build
         uses: actions/cache@v6
@@ -454,10 +456,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           components: clippy
 
       - name: Cache Rust dependencies
