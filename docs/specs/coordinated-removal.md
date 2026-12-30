@@ -362,17 +362,23 @@ a word that does not fit is ignored:
    inputs and did not send them is not believed. The leader then chooses the cut without it, unless
    somebody else voted for this cut and so has the inputs. One whose inputs contradict those that this
    session has from the player itself is not believed either. After 0.5 s every session that has the
-   inputs sends them, also after its commit.
+   inputs sends them, also after its commit. The 0.5 s count only while the claimant is heard.
 6. **A leader that does not decide is replaced** after 1 s, also if it is heard. It gets no more time by
    starting again. Its number for the attempt does not matter: the certificate names the removal.
+7. **Inputs need a witness.** The digest of a vote covers only the last input, so it does not show a false
+   one before it. So everyone that has the inputs also sends each player that lacks some a digest of all
+   that it lacks. A player installs inputs only if a second participant vouches for them, or if nobody else
+   claims to have them, or if such a claim brings no digest within 0.5 s. It waits for a claimant that it
+   does not hear, until that one counts as lost. Who passes inputs on is no witness for them. If one word
+   stands against another, both must show their inputs, and who cannot is not believed.
 
 What one liar can still do depends on the number of players in the match, counted before the removal:
 
 | Players | Votes needed | One liar |
 | ---: | ---: | --- |
 | 3 | both survivors | can always stop the match, but not split it |
-| 4 | 3, or 2 (see below) | can stop it in one case: it leads, and names two possible cuts |
-| 5 or more | a strict majority | found no way to stop it |
+| 4 | 3, or 2 (see below) | can stop it in two cases: it leads, and names two possible cuts; or one player lacks inputs, and it hands over false ones and vouches for them |
+| 5 or more | a strict majority | can stop it only if a player also cannot hear another one for about a second |
 
 **Why nothing helps with 3 players.** Two survivors are left. If both must vote, one can refuse. If one
 vote were enough, two honest players could each decide for another cut. The model finds that match
@@ -380,10 +386,11 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. Without a liar, two votes are always safe
-(`_ThreeSurvivorsTwoVotes.cfg`). With one they are not (`_ThreeSurvivorsTwoVotesLiar.cfg`): a leader can
-give each of the other two a different cut. The third condition stops that, because each of the two then
-sees the vote of the other. The model has no time, so it does not check this condition; the simulations
+did not vote for another possible cut. A cut is possible if this session has the inputs there, and they
+fit the vote. If it lacks them, the voter has 1 s to hand them over. A new leader takes over such a cut.
+Without a liar, two votes are always safe (`_ThreeSurvivorsTwoVotes.cfg`). With one they are not
+(`_ThreeSurvivorsTwoVotesLiar.cfg`): a leader can give each of the other two a different cut. The third
+condition stops that, because each of the two then sees the vote of the other. The model has no time, so it does not check this condition; the simulations
 do. With 5 players, 3 of 4 votes are safe whoever lies (`_Liar.cfg`, `_LyingCoordinator.cfg`).
 
 The simulations change every field of every removal message, one at a time, while a player crashes. They
@@ -392,8 +399,8 @@ misses the last inputs, so the others must hand them over. No two honest players
 matches. Honest removals take as long as before.
 
 **What is not covered.** False inputs that nobody else has cannot be told from true ones. So a survivor
-that alone got the last inputs can make them up. If it gives different ones to different players, the
-digest shows that only for the cut frame. Below it, only the checksum exchange does.
+that alone got the last inputs can make them up. If it gives different ones to different players, their
+digests differ, and they ask each other.
 
 ## A halted player
 

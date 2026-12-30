@@ -315,7 +315,7 @@ pub mod __internal {
         HandshakeReplyDisposition, HandshakeRequestDisposition, HandshakeRequestIdDisposition,
         HandshakeTraceAction, HandshakeTraceConfig, HandshakeTraceEvent, HandshakeTraceOverflow,
     };
-    pub use crate::network::removal_lies::{removal_lie_names, removal_lies};
+    pub use crate::network::removal_lies::{removal_lie_names, removal_lies, TwoCuts};
     #[cfg(feature = "trace-validation")]
     pub use crate::sessions::coordinated_drop_trace::{
         CoordinatedDropTraceAction, CoordinatedDropTraceEvent, CoordinatedDropTraceOperation,

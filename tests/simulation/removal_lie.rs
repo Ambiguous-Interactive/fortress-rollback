@@ -2,6 +2,7 @@
 
 use super::census::peer_dropped_key;
 use super::harness::oracle::OracleFailure;
+use super::harness::removal_lie::TWO_CUTS;
 use super::harness::schedule::ScheduleEvent;
 use super::harness::{run, RemovalLieOptions, RunOptions};
 use super::withheld_input::schedule;
@@ -17,17 +18,12 @@ struct Outcome {
     trouble: Option<String>,
 }
 
-/// `misses` hears nothing from the crashed player in its last six steps, so that the others must hand
-/// over inputs.
-fn play(
-    n_players: usize,
-    seed: u64,
-    lie: Option<RemovalLieOptions>,
-    misses: Option<usize>,
-) -> Outcome {
+/// Those in `misses` hear nothing from the crashed player in its last six steps, so that the others
+/// must hand over inputs.
+fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>, misses: &[usize]) -> Outcome {
     let mut schedule = schedule(n_players, 60, 1.0, seed);
     let crashed = n_players - 1;
-    if let Some(to) = misses {
+    for &to in misses {
         let (from, blocked) = (crashed, true);
         let block = ScheduleEvent::Block { from, to, blocked };
         schedule.events.push((194, block));
@@ -35,10 +31,15 @@ fn play(
     let kill = ScheduleEvent::PeerKill { peer: crashed };
     schedule.events.push((200, kill));
     let liar = lie.as_ref().map(|lie| lie.liar);
+    // A liar may tell itself another history. If the only one with the last inputs of the crashed
+    // player hides them, the others play on without them.
+    let mut ignored_history: Vec<_> = liar.into_iter().collect();
+    if lie.as_ref().is_some_and(|lie| lie.lie == TWO_CUTS) {
+        ignored_history.push(crashed);
+    }
     let options = RunOptions {
         removal_lie: lie,
-        // A liar may tell itself another history.
-        ignored_history: liar,
+        ignored_history,
         ..RunOptions::default()
     };
     let report = run(&schedule, &options);
@@ -103,7 +104,7 @@ fn play_lies(n_players: usize, step: usize) -> Vec<String> {
             1 => vec![honest[0]],
             _ => vec![honest[survivors - 2]],
         };
-        let misses = (turn % 2 == 1).then(|| victims[0]);
+        let misses: Vec<_> = victims.iter().copied().take(turn % 2).collect();
         let options = RemovalLieOptions {
             liar,
             victims,
@@ -111,10 +112,10 @@ fn play_lies(n_players: usize, step: usize) -> Vec<String> {
             truth_too: turn / survivors / 3 % 2 == 0,
         };
         let seed = 1 + u64::try_from(turn % 7).expect("small");
-        let outcome = play(n_players, seed, Some(options.clone()), misses);
+        let outcome = play(n_players, seed, Some(options.clone()), &misses);
         if let Some(trouble) = outcome.trouble {
             spoiled.push(format!(
-                "{options:?}, {misses:?} misses inputs, seed {seed}: {trouble}"
+                "{options:?}, {misses:?} miss inputs, seed {seed}: {trouble}"
             ));
         }
     }
@@ -168,16 +169,38 @@ fn a_coordinator_with_two_possible_cuts_stops_four_players_but_never_splits_them
         lie: "DropReport(Ready).cut=less".to_owned(),
         truth_too: false,
     };
-    let trouble = play(4, 1, Some(lie), None).trouble.unwrap_or_default();
+    let trouble = play(4, 1, Some(lie), &[]).trouble.unwrap_or_default();
     assert!(trouble.contains("stopped"), "fixed? {trouble}");
     assert!(!trouble.contains("SPLIT"), "{trouble}");
+}
+
+/// Only the liar has the last inputs. It tells one player about them, and hides them from the other.
+#[test]
+fn one_that_hides_the_later_cut_from_one_player_splits_nobody() {
+    for n_players in [4, 5] {
+        let survivors = n_players - 1;
+        for liar in 0..survivors {
+            for misled in (0..survivors).filter(|it| *it != liar) {
+                let lie = RemovalLieOptions {
+                    liar,
+                    victims: vec![misled],
+                    lie: TWO_CUTS.to_owned(),
+                    truth_too: false,
+                };
+                let honest: Vec<_> = (0..survivors).filter(|it| *it != liar).collect();
+                let outcome = play(n_players, 1, Some(lie), &honest);
+                let trouble = outcome.trouble.unwrap_or_default();
+                assert_eq!(trouble, "", "{n_players} players, {liar} misled {misled}");
+            }
+        }
+    }
 }
 
 #[test]
 fn an_honest_removal_takes_as_long_as_before() {
     for (n_players, longest) in [(3, 131), (4, 132), (5, 133)] {
         for seed in 1..=5 {
-            let outcome = play(n_players, seed, None, None);
+            let outcome = play(n_players, seed, None, &[]);
             assert_eq!(outcome.trouble, None, "{n_players} players, seed {seed}");
             assert!(
                 outcome.longest_freeze <= longest,

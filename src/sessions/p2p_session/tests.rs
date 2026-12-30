@@ -9940,7 +9940,7 @@ fn staged_post_inventory_backfill_attempt(
     };
     let cut = Frame::new(5);
     let mut reports = BTreeMap::new();
-    for participant in [0_u16, 1, 2] {
+    for participant in [0_u16, 1, 2, 4] {
         reports.insert(
             participant,
             DropReport {
@@ -10007,6 +10007,22 @@ fn donor_report(operation: DropOperationId, participant: u16, start_frame: Frame
         cut: start_frame,
         cut_digest: staged_donor_cut_digest(),
         receipts: Vec::new(),
+    }
+}
+
+/// `participant` says that it has these inputs from frame 3 on.
+fn voucher(operation: DropOperationId, participant: u16, values: &[u8]) -> DropReport {
+    let chunk = backfill_chunk_from(operation, 1, Frame::new(3), Frame::new(3), values);
+    let targets = [DropTarget {
+        handle: 3,
+        generation: 0,
+    }];
+    let digest =
+        P2PSession::<TestConfig>::removal_digest(&targets, &chunk.bytes, values.len()).unwrap();
+    DropReport {
+        exposed_confirmed: Frame::new(5),
+        cut_digest: digest,
+        ..donor_report(operation, participant, Frame::new(3))
     }
 }
 
@@ -10840,6 +10856,205 @@ fn first_announced_donor_owns_the_grid_and_conflicting_values_are_ignored() {
         9,
         "the second donor's values never replace the locked grid"
     );
+}
+
+/// The digest of a vote covers only the last input, so a false one before it would split the match.
+#[test]
+fn inputs_that_another_survivor_contradicts_are_not_installed() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (operation, _cut) = staged_post_inventory_backfill_attempt(&mut session);
+    let kept = |session: &P2PSession<TestConfig>| {
+        session.diagnostic_player_retained_input_range(PlayerHandle::new(3))
+    };
+    let report = |session: &mut P2PSession<TestConfig>, report: DropReport| {
+        let source = Some(report.participant);
+        let result = session.coordinated_drop_accept_report_from(report, source);
+        result.expect("the report is accepted");
+    };
+    let send = |session: &mut P2PSession<TestConfig>, donor: u16, values: &[u8]| {
+        let chunk = backfill_chunk_from(operation, donor, Frame::new(3), Frame::new(3), values);
+        let result = session.coordinated_drop_accept_backfill(donor, chunk);
+        result.expect("the chunk is accepted");
+    };
+    // The liar vouches for its own false input.
+    report(&mut session, donor_report(operation, 1, Frame::new(3)));
+    report(&mut session, voucher(operation, 1, &[7, 4, 5]));
+    report(&mut session, voucher(operation, 2, &[3, 4, 5]));
+    send(&mut session, 1, &[7, 4, 5]);
+    assert_eq!(kept(&session), Some((Frame::new(0), Frame::new(2))));
+
+    // The other one shows its inputs, but nobody can tell which of the two lies.
+    report(&mut session, donor_report(operation, 2, Frame::new(3)));
+    send(&mut session, 2, &[3, 4, 5]);
+    assert_eq!(kept(&session), Some((Frame::new(0), Frame::new(2))));
+
+    // The liar's word no longer fits its inputs.
+    report(&mut session, voucher(operation, 1, &[3, 4, 5]));
+    session
+        .coordinated_drop_install_backfill()
+        .expect("nothing halts");
+    assert_eq!(kept(&session), Some((Frame::new(0), Frame::new(5))));
+    let input = session
+        .sync_layer
+        .confirmed_input(PlayerHandle::new(3), Frame::new(3));
+    assert_eq!(input.expect("installed").input, 3);
+}
+
+/// Who passes on inputs may have changed them, so it cannot be their witness.
+#[test]
+fn a_relay_does_not_vouch_for_the_inputs_that_it_passes_on() {
+    for witness in [1, 2] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let (operation, _cut) = staged_post_inventory_backfill_attempt(&mut session);
+        // Player 1 claims the inputs, but they came too late.
+        let long_ago = session
+            .coordinated_drop_now()
+            .checked_sub(Duration::from_secs(1));
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.trust.cut_at = long_ago;
+        let report = active.reports.get_mut(&1).expect("player 1 reported");
+        report.receipts[0].contiguous_through = Frame::new(5);
+        session
+            .coordinated_drop_accept_report_from(
+                voucher(operation, witness, &[7, 4, 5]),
+                Some(witness),
+            )
+            .expect("the voucher is accepted");
+        let chunk = backfill_chunk_from(operation, 1, Frame::new(3), Frame::new(3), &[7, 4, 5]);
+        session
+            .coordinated_drop_accept_backfill(2, chunk)
+            .expect("player 2 passes on the chunk of donor 1");
+        let last = if witness == 1 { 5 } else { 2 };
+        assert_eq!(
+            session.diagnostic_player_retained_input_range(PlayerHandle::new(3)),
+            Some((Frame::new(0), Frame::new(last))),
+            "{witness} vouches"
+        );
+    }
+}
+
+/// Nobody may end the help for a player by voting in its name.
+#[test]
+fn a_forged_vote_does_not_end_the_help() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
+    let mut vote = donor_report(operation, 2, cut);
+    vote.stage = DropReportStage::Ready;
+    session.removal_note_vote(&vote, Some(1));
+    let direct = |session: &P2PSession<TestConfig>| {
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        active.trust.votes.get(&2).map(|it| it.direct)
+    };
+    assert_eq!(direct(&session), Some(false));
+    session.removal_note_vote(&vote, Some(2));
+    assert_eq!(direct(&session), Some(true));
+    session.removal_note_vote(&vote, Some(1));
+    assert_eq!(direct(&session), Some(true), "the voter's own word stays");
+}
+
+/// `participant` votes for these inputs, from frame 3 on, in its own name.
+fn vote_for(session: &mut P2PSession<TestConfig>, participant: u16, values: &[u8]) -> DropBackfill {
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    let operation = active.operation;
+    let targets = active.targets.clone();
+    let start = Frame::new(3);
+    let chunk = backfill_chunk_from(operation, participant, start, start, values);
+    let digest = P2PSession::<TestConfig>::removal_digest(&targets, &chunk.bytes, 1);
+    let vote = DropReport {
+        stage: DropReportStage::Ready,
+        cut_digest: digest.expect("a digest"),
+        ..donor_report(operation, participant, Frame::new(2 + values.len() as i32))
+    };
+    session.removal_note_vote(&vote, Some(participant));
+    chunk
+}
+
+fn hear_everybody(session: &mut P2PSession<TestConfig>) {
+    let now = session.coordinated_drop_now();
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.set_last_recv_time_for_tests(now);
+    }
+}
+
+/// Somebody may have committed at that cut already, so a lower one would split the match.
+#[test]
+fn a_new_leader_keeps_a_higher_cut_only_if_its_voter_shows_the_inputs() {
+    for (shows, expected) in [(false, 2), (true, 5)] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        staged_post_inventory_backfill_attempt(&mut session);
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.cut = None;
+        active.phase = CoordinatedDropPhase::Inventory;
+        active.held_at = Frame::new(2);
+        let chunk = vote_for(&mut session, 2, &[3, 4, 5]);
+        if shows {
+            session.removal_note_proof(2, &chunk);
+        }
+        hear_everybody(&mut session);
+        session.drive_coordinated_drop();
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.cut, Some(Frame::new(expected)), "shows: {shows}");
+    }
+}
+
+/// A vote for unknown inputs delays the others for a second. After that, only proof counts.
+#[test]
+fn a_vote_for_unknown_inputs_counts_for_a_second_or_with_proof() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    staged_post_inventory_backfill_attempt(&mut session);
+    let chunk = vote_for(&mut session, 2, &[3, 4, 5, 6]);
+    let counts = |session: &P2PSession<TestConfig>| {
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        session.removal_vote_could_be_honest(active, 2)
+    };
+    assert!(counts(&session));
+    let long_ago = session.coordinated_drop_now() - Duration::from_secs(2);
+    let active = session.coordinated_drop.active.as_mut().expect("active");
+    active.trust.votes.get_mut(&2).expect("it voted").since = long_ago;
+    assert!(!counts(&session));
+    session.removal_note_proof(2, &chunk);
+    assert!(counts(&session));
+}
+
+/// One that claims inputs and votes for them may lie. Two with the same vote have them.
+#[test]
+fn two_equal_votes_prove_that_the_claimed_inputs_exist() {
+    for (second, believed) in [
+        (None, false),
+        (Some([3, 4, 9]), false),
+        (Some([3, 4, 5]), true),
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        staged_post_inventory_backfill_attempt(&mut session);
+        vote_for(&mut session, 1, &[3, 4, 5]);
+        if let Some(values) = second {
+            vote_for(&mut session, 2, &values);
+        }
+        let long_ago = session.coordinated_drop_now() - Duration::from_secs(2);
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.trust.claims_heard_at = Some(long_ago);
+        for participant in [1, 2] {
+            let report = active.reports.get_mut(&participant).expect("it reported");
+            report.receipts[0].contiguous_through = Frame::new(5);
+        }
+        hear_everybody(&mut session);
+        session.removal_drop_empty_claims();
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.trust.distrusted.is_empty(), believed, "{second:?}");
+        assert_eq!(active.cut.is_some(), believed, "{second:?}");
+    }
+}
+
+/// A liar that leads may name any cut, and others still send inputs for it.
+#[test]
+fn inputs_for_a_cut_that_is_too_far_away_halt_nobody() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (operation, _cut) = staged_post_inventory_backfill_attempt(&mut session);
+    let active = session.coordinated_drop.active.as_mut().expect("active");
+    active.cut = Some(Frame::new(i32::MAX));
+    session
+        .coordinated_drop_accept_backfill(1, backfill_chunk(operation, Frame::new(3), &[3, 4, 5]))
+        .expect("the chunk is ignored");
 }
 
 /// One liar that signs for two would split the match: the certificate replaces this session's vote.
@@ -12797,6 +13012,13 @@ fn announced_donor_supplies_the_initial_grid_while_an_inventory_donor_is_selecte
             backfill_chunk_from(operation, 1, Frame::new(3), Frame::new(3), &[3_u8, 4, 5]),
         )
         .expect("the arriving announcement supplies the initial grid");
+    // Participant 2 has these inputs too, so it has a word in this.
+    session
+        .coordinated_drop_accept_report_from(voucher(operation, 2, &[3, 4, 5]), Some(2))
+        .expect("the voucher is accepted");
+    session
+        .coordinated_drop_install_backfill()
+        .expect("two agree");
     assert_eq!(
         session.diagnostic_player_retained_input_range(PlayerHandle::new(3)),
         Some((Frame::new(0), Frame::new(5))),

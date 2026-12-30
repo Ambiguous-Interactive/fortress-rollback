@@ -2,7 +2,7 @@
 
 use super::RemovalLieOptions;
 use crate::common::sim_net::SimSocket;
-use fortress_rollback::__internal::{message_metadata, removal_lies};
+use fortress_rollback::__internal::{message_metadata, removal_lies, TwoCuts};
 use fortress_rollback::{Message, NonBlockingSocket};
 use std::net::SocketAddr;
 
@@ -10,7 +10,11 @@ pub(super) struct RemovalLieSocket {
     inner: SimSocket<Message>,
     options: RemovalLieOptions,
     victims: Vec<SocketAddr>,
+    two_cuts: TwoCuts,
 }
+
+/// The lie that needs a memory. The first victim is the misled one.
+pub const TWO_CUTS: &str = "two cuts";
 
 impl RemovalLieSocket {
     pub(super) fn new(
@@ -23,6 +27,7 @@ impl RemovalLieSocket {
             inner,
             options,
             victims,
+            two_cuts: TwoCuts::default(),
         }
     }
 }
@@ -31,6 +36,13 @@ impl NonBlockingSocket<SocketAddr> for RemovalLieSocket {
     fn send_to(&mut self, message: &Message, addr: &SocketAddr) {
         if !self.victims.contains(addr) {
             return self.inner.send_to(message, addr);
+        }
+        if self.options.lie == TWO_CUTS {
+            let liar = u16::try_from(self.options.liar).expect("small");
+            for told in self.two_cuts.say(message, liar) {
+                self.inner.send_to(&told, addr);
+            }
+            return;
         }
         if format!("{:?}", message_metadata(message).1) == self.options.lie {
             return;
@@ -47,6 +59,11 @@ impl NonBlockingSocket<SocketAddr> for RemovalLieSocket {
     }
 
     fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
-        self.inner.receive_all_messages()
+        let messages = self.inner.receive_all_messages();
+        let misled = u16::try_from(self.options.victims[0]).expect("small");
+        for (_, message) in &messages {
+            self.two_cuts.hear(message, misled);
+        }
+        messages
     }
 }

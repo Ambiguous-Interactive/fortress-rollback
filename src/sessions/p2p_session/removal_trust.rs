@@ -6,17 +6,18 @@
 
 use super::{CoordinatedDropAttempt, P2PSession, PlayerHandle, UdpProtocol};
 use crate::network::messages::{
-    DropAbortReason, DropCommit, DropOperationId, DropPrepare, DropReceipt, DropReport,
-    DropReportStage, DropTarget,
+    DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare, DropReceipt,
+    DropReport, DropReportStage, DropTarget,
 };
 use crate::network::protocol::DropControlMessage;
 use crate::sessions::coordinated_drop::{
-    fallback_coordinator, reset_backfill_grid, CoordinatedDropPhase,
+    fallback_coordinator, reset_backfill_grid, CoordinatedDropPhase, Vote,
     COORDINATED_DROP_FALLBACK_GRACE,
 };
 use crate::sessions::player_registry::PlayerRegistry;
 use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::{Config, Frame, PlayerType};
+use std::hash::Hasher;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -258,8 +259,14 @@ impl<T: Config> P2PSession<T> {
             return true;
         }
         let now = self.coordinated_drop_now();
+        // Time for the third to vote, and for each to see the vote of the other.
+        let seen = active.participants.iter();
+        let seen = self.removal_patience(seen).saturating_sub(PATIENCE);
+        let seen = seen.saturating_add(HEARD_WITHIN).min(PATIENCE);
+        let voted_at = active.trust.voted_at;
         count >= Self::removal_votes_needed(active)
-            && Self::removal_waited(active.trust.voted_at, now)
+            && Self::removal_waited(active.trust.cut_at, now)
+            && voted_at.is_some_and(|it| now.saturating_duration_since(it) >= seen)
             && active.participants.iter().all(|&participant| {
                 active.ready.is_counted(participant)
                     || (Self::removal_hears(&self.player_reg, participant, now)
@@ -267,21 +274,27 @@ impl<T: Config> P2PSession<T> {
             })
     }
 
-    /// Whether `participant` voted for another cut with the inputs that this session has there. Then
-    /// the coordinator may have told each of the two something else.
-    fn removal_vote_could_be_honest(
+    /// Whether `participant` voted for another cut, and has the inputs for it. Then the coordinator
+    /// may have told each of the two something else. If this session lacks these inputs, an honest
+    /// voter hands them over in time.
+    pub(super) fn removal_vote_could_be_honest(
         &self,
         active: &CoordinatedDropAttempt<T::Address>,
         participant: u16,
     ) -> bool {
-        active
-            .trust
-            .other_votes
-            .get(&participant)
-            .is_some_and(|&(cut, digest)| {
-                active.cut != Some(cut)
-                    && self.coordinated_drop_cut_digest(&active.targets, cut) == Ok(digest)
-            })
+        let now = self.coordinated_drop_now();
+        active.trust.votes.get(&participant).is_some_and(|vote| {
+            let since = now.saturating_duration_since(vote.since);
+            vote.direct
+                && active.cut != Some(vote.cut)
+                && match self.coordinated_drop_cut_digest(&active.targets, vote.cut) {
+                    Ok(digest) => digest == vote.digest,
+                    Err(_unknown) => {
+                        active.trust.proved.contains(&participant)
+                            || since < PATIENCE.saturating_mul(2)
+                    },
+                }
+        })
     }
 
     /// Forgets the cut, so that another one can take its place. `false` if this session voted for it
@@ -303,19 +316,256 @@ impl<T: Config> P2PSession<T> {
         active.ready = ReadyTranscripts::default();
         active.pending_commit = None;
         active.donor_announcements.clear();
+        active.trust.vouchers.clear();
+        active.trust.disputed.clear();
+        active.trust.skipped.clear();
         active.trust.cut_at = None;
+        active.trust.claims_heard_at = None;
+        active.trust.all_heard_at = None;
         active.trust.voted_at = None;
         reset_backfill_grid(active);
     }
 
-    pub(super) fn removal_note_vote(&mut self, report: &DropReport) {
+    pub(super) fn removal_note_vote(&mut self, report: &DropReport, source: Option<u16>) {
+        let now = self.coordinated_drop_now();
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return;
         };
-        if active.operation == report.operation && active.participants.contains(&report.participant)
-        {
-            active.trust.votes.insert(report.participant, report.cut);
+        let direct = source.is_none_or(|it| it == report.participant);
+        let earlier = active.trust.votes.get(&report.participant);
+        let same = |it: &Vote| (it.cut, it.digest) == (report.cut, report.cut_digest);
+        if earlier.is_some_and(|it| (it.direct && !direct) || (it.direct == direct && same(it))) {
+            return;
         }
+        let vote = Vote {
+            cut: report.cut,
+            digest: report.cut_digest,
+            direct,
+            // Another vote gets no more time.
+            since: earlier.filter(|it| it.direct).map_or(now, |it| it.since),
+        };
+        active.trust.proved.remove(&report.participant);
+        active.trust.votes.insert(report.participant, vote);
+    }
+
+    /// Notes that `source` has the inputs for its vote for another cut.
+    pub(super) fn removal_note_proof(&mut self, source: u16, backfill: &DropBackfill) {
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return;
+        };
+        let last = i32::from(backfill.frame_count)
+            .checked_sub(1)
+            .and_then(|it| backfill.start_frame.as_i32().checked_add(it));
+        let vote = active.trust.votes.get(&source).filter(|vote| {
+            vote.direct && active.cut != Some(vote.cut) && last == Some(vote.cut.as_i32())
+        });
+        let proved = vote.is_some_and(|vote| {
+            backfill.donor == source
+                && backfill.operation == active.operation
+                && Self::removal_digest(&active.targets, &backfill.bytes, 1) == Some(vote.digest)
+        });
+        if let (true, Some(active)) = (proved, self.coordinated_drop.active.as_mut()) {
+            active.trust.proved.insert(source);
+        }
+    }
+
+    /// The highest cut that somebody voted for and has the inputs for.
+    pub(super) fn removal_proved_cut(active: &CoordinatedDropAttempt<T::Address>) -> Frame {
+        let votes = active.trust.votes.iter();
+        votes
+            .filter(|(voter, _)| {
+                active.trust.proved.contains(voter) && !active.trust.distrusted.contains(voter)
+            })
+            .map(|(_, vote)| vote.cut)
+            .fold(Frame::NULL, std::cmp::max)
+    }
+
+    /// The digest of the last `frames` frames in `bytes`. For one frame it is that of a vote.
+    pub(super) fn removal_digest(
+        targets: &[DropTarget],
+        bytes: &[u8],
+        frames: usize,
+    ) -> Option<u64> {
+        let width = crate::network::codec::encoded_len(&T::Input::default()).ok()?;
+        let length = width.checked_mul(targets.len())?.checked_mul(frames)?;
+        let bytes = bytes.get(bytes.len().checked_sub(length)?..)?;
+        let mut hasher = crate::hash::DeterministicHasher::new();
+        for (target, input) in targets.iter().cycle().zip(bytes.chunks_exact(width.max(1))) {
+            hasher.write(&target.handle.to_le_bytes());
+            hasher.write(input);
+        }
+        Some(hasher.finish())
+    }
+
+    /// Tells each participant that lacks inputs the digest of all that it lacks. The digest of a vote
+    /// covers only the last of them.
+    pub(super) fn removal_vouch(&mut self) {
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return;
+        };
+        let Some(cut) = active.cut else {
+            return;
+        };
+        let mut vouchers = Vec::new();
+        for (&participant, report) in &active.reports {
+            let voted = active.trust.votes.get(&participant);
+            if participant == active.local_participant
+                || voted.is_some_and(|it| it.direct && it.cut == cut)
+            {
+                continue;
+            }
+            let reports = std::iter::once(report);
+            let start = Self::coordinated_drop_start_for(active, reports, cut);
+            let Some(start) = start.ok().flatten() else {
+                continue;
+            };
+            if let Some(digest) = self.removal_own_digest(&active.targets, start, cut) {
+                let report = DropReport {
+                    operation: active.operation,
+                    participant: active.local_participant,
+                    stage: DropReportStage::Donor,
+                    exposed_confirmed: cut,
+                    cut: start,
+                    cut_digest: digest,
+                    receipts: Vec::new(),
+                };
+                vouchers.push((participant, report));
+            }
+        }
+        for (participant, report) in vouchers {
+            self.coordinated_drop_send_control_to(participant, DropControlMessage::Report(report));
+        }
+    }
+
+    fn removal_own_digest(&self, targets: &[DropTarget], start: Frame, cut: Frame) -> Option<u64> {
+        if !self.coordinated_drop_local_can_donate(targets, start, cut) {
+            return None;
+        }
+        let mut hasher = crate::hash::DeterministicHasher::new();
+        for frame in start.as_i32()..=cut.as_i32() {
+            for target in targets {
+                let handle = PlayerHandle::new(usize::from(target.handle));
+                let input = self.sync_layer.confirmed_input(handle, Frame::new(frame));
+                let bytes = crate::network::codec::encode(&input.ok()?.input).ok()?;
+                hasher.write(&target.handle.to_le_bytes());
+                hasher.write(&bytes);
+            }
+        }
+        Some(hasher.finish())
+    }
+
+    pub(super) fn removal_note_voucher(&mut self, report: &DropReport, source: Option<u16>) {
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return;
+        };
+        if source == Some(report.participant) && active.cut == Some(report.exposed_confirmed) {
+            let voucher = (report.cut, report.cut_digest);
+            active.trust.vouchers.insert(report.participant, voucher);
+        }
+    }
+
+    /// Whether to believe the chunks that are here: all are, and a second participant vouches for
+    /// them, or no other one claims to have these inputs.
+    pub(super) fn removal_inputs_are_vouched(&mut self) -> Result<bool, DropAbortReason> {
+        let now = self.coordinated_drop_now();
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return Ok(false);
+        };
+        let local = active.local_participant;
+        let (Some(cut), Some(donor), Some(count)) = (
+            active.cut,
+            active.backfill_donor,
+            active.expected_backfill_chunks,
+        ) else {
+            return Ok(false);
+        };
+        if active.next_backfill_chunk != 0 || active.backfill_chunks.len() != usize::from(count) {
+            return Ok(false);
+        }
+        let own = active.reports.get(&local).into_iter();
+        let Some(start) = Self::coordinated_drop_start_for(active, own, cut)? else {
+            return Ok(true);
+        };
+        active.trust.grid_at.get_or_insert(now);
+        let waited = Self::removal_waited(active.trust.all_heard_at, now);
+        let chunks = active.backfill_chunks.values();
+        let size = chunks.fold(0_usize, |size, it| size.saturating_add(it.bytes.len()));
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_error| DropAbortReason::ResourceLimit)?;
+        for chunk in active.backfill_chunks.values() {
+            bytes.extend_from_slice(&chunk.bytes);
+        }
+        let frames = usize::try_from(cut.as_i32().saturating_sub(start.as_i32()))
+            .map_err(|_error| DropAbortReason::ResourceLimit)?
+            .saturating_add(1);
+        let Some(digest) = Self::removal_digest(&active.targets, &bytes, frames) else {
+            return Ok(false);
+        };
+        let trust = &active.trust;
+        let voucher = |it: &u16| {
+            let voucher = trust.vouchers.get(it).filter(|(from, _)| *from == start);
+            voucher.map(|(_, digest)| *digest)
+        };
+        let believed = |it: &u16| *it != local && !trust.distrusted.contains(it);
+        let words: Vec<_> = active
+            .participants
+            .iter()
+            .copied()
+            .filter(believed)
+            .collect();
+        let against: Vec<_> = words
+            .iter()
+            .filter_map(voucher)
+            .filter(|it| *it != digest)
+            .collect();
+        // Who passed them on may have changed them, so its word says nothing new.
+        let relayed = trust.grid_from.iter().any(|it| *it != donor);
+        let others = || words.iter().filter(|it| !trust.grid_from.contains(it));
+        if others().any(|it| voucher(it) == Some(digest)) {
+            return Ok(true);
+        }
+        let outvoted = against
+            .iter()
+            .any(|word| against.iter().filter(|it| *it == word).count() > 1);
+        let contradicts_itself = words.len() > 1 && voucher(&donor).is_some_and(|it| it != digest);
+        if outvoted || contradicts_itself {
+            self.removal_reject_donor(donor);
+            return Ok(false);
+        }
+        if relayed && !against.is_empty() {
+            self.removal_reject_donor(donor);
+            return Ok(false);
+        }
+        if words.len() > 1 && !against.is_empty() {
+            // One word against another. Who says so must show its inputs too.
+            let mut against = others().filter(|it| voucher(it).is_some());
+            let all_showed_theirs = against.all(|it| trust.disputed.contains(it));
+            active.trust.disputed.insert(donor);
+            active.trust.disputed_at = Some(now);
+            if all_showed_theirs {
+                return Ok(false);
+            }
+            active.donor_announcements.remove(&donor);
+            reset_backfill_grid(active);
+            return Ok(false);
+        }
+        let has_them = |it: &&u16| {
+            active.reports.get(*it).is_none_or(|report| {
+                let mut receipts = report.receipts.iter();
+                receipts.all(|receipt| receipt.contiguous_through >= cut)
+            }) && !Self::coordinated_drop_participant_unresponsive(&self.player_reg, **it)
+        };
+        let mut witnesses = others().filter(has_them).peekable();
+        if witnesses.peek().is_none() {
+            return Ok(true);
+        }
+        if witnesses.any(|it| !Self::removal_hears(&self.player_reg, *it, now)) {
+            // Its word cannot arrive now. No cut is decided without it either.
+            return Ok(false);
+        }
+        Ok(waited)
     }
 
     /// Whether this session sends the missing inputs too, although it is not the chosen donor.
@@ -329,8 +579,10 @@ impl<T: Config> P2PSession<T> {
         let Some(active) = self.coordinated_drop.active.as_ref() else {
             return false;
         };
-        let has_voted =
-            |it: &u16| *it == active.local_participant || active.trust.votes.get(it) == Some(&cut);
+        let has_voted = |it: &u16| {
+            let vote = active.trust.votes.get(it);
+            *it == active.local_participant || vote.is_some_and(|it| it.direct && it.cut == cut)
+        };
         Self::removal_waited(active.trust.cut_at, now)
             && !active.participants.iter().all(has_voted)
             && start
@@ -397,19 +649,42 @@ impl<T: Config> P2PSession<T> {
             let chosen = Self::coordinated_drop_selected_donor(active, start.ok()??, cut);
             active.backfill_donor.or(chosen)
         });
+        // They are here, and wait for the word of somebody else.
+        let donor = donor.filter(|_| active.trust.grid_at.is_none());
         let patience = donor.map_or(PATIENCE, |it| self.removal_patience([it].iter()));
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return;
         };
         let Some(donor) = donor.filter(|it| *it != active.local_participant) else {
             active.trust.donor_since = None;
+            // Who spoke against a donor does not show its own inputs.
+            if active.trust.grid_at.is_none()
+                && !active.trust.disputed.is_empty()
+                && active.trust.disputed_at.is_some_and(|since| {
+                    // Others send their inputs only once the first donor is late.
+                    now.saturating_duration_since(since) >= PATIENCE.saturating_mul(3)
+                })
+            {
+                let mut silent: Vec<_> = active.trust.vouchers.keys().copied().collect();
+                silent.retain(|it| {
+                    !active.trust.disputed.contains(it)
+                        && Self::removal_hears(&self.player_reg, *it, now)
+                });
+                for it in silent {
+                    Self::removal_distrust(active, it);
+                }
+            }
             return;
         };
         match active.trust.donor_since {
             Some((earlier, since)) if earlier == donor => {
                 if now.saturating_duration_since(since) >= patience {
                     active.trust.donor_since = None;
-                    active.trust.distrusted.insert(donor);
+                    if Self::removal_hears(&self.player_reg, donor, now) {
+                        Self::removal_distrust(active, donor);
+                    } else {
+                        active.trust.skipped.insert(donor);
+                    }
                     active.donor_announcements.remove(&donor);
                     reset_backfill_grid(active);
                 }
@@ -426,16 +701,24 @@ impl<T: Config> P2PSession<T> {
             .min(PATIENCE.saturating_mul(2))
     }
 
-    /// `donor` sent inputs that contradict those that this session has from the player itself.
-    pub(super) fn removal_reject_donor(&mut self, donor: u16, source: u16) {
+    /// Without the word of `it`, nothing may stand against the inputs of another donor any more.
+    fn removal_distrust(active: &mut CoordinatedDropAttempt<T::Address>, it: u16) {
+        active.trust.distrusted.insert(it);
+        active.trust.disputed.clear();
+    }
+
+    /// The inputs of `donor` contradict its own word, two others, or the removed player itself.
+    pub(super) fn removal_reject_donor(&mut self, donor: u16) {
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return;
         };
-        reset_backfill_grid(active);
-        // Otherwise the relay may have changed them.
-        if donor == source {
-            active.trust.distrusted.insert(donor);
+        if active.trust.grid_from.iter().all(|it| *it == donor) {
+            Self::removal_distrust(active, donor);
+        } else {
+            // The relay may have changed them.
+            active.trust.skipped.insert(donor);
         }
+        reset_backfill_grid(active);
     }
 
     /// Chooses the cut again, without the participants that claimed inputs and did not send them.
@@ -449,7 +732,19 @@ impl<T: Config> P2PSession<T> {
         let Some(cut) = active.cut else {
             return;
         };
-        let since = *active.trust.cut_at.get_or_insert(now);
+        active.trust.cut_at.get_or_insert(now);
+        active.trust.all_heard_at.get_or_insert(now);
+        if active.participants.iter().any(|it| {
+            *it != active.local_participant
+                && !Self::removal_hears(&self.player_reg, *it, now)
+                && !Self::coordinated_drop_participant_unresponsive(&self.player_reg, *it)
+        }) {
+            active.trust.all_heard_at = Some(now);
+        }
+        let since = *active.trust.claims_heard_at.get_or_insert(now);
+        if active.trust.grid_at.is_some() {
+            return;
+        }
         if active.effective_coordinator() != Some(active.local_participant)
             || active.ready.is_counted(active.local_participant)
         {
@@ -463,13 +758,30 @@ impl<T: Config> P2PSession<T> {
             .filter(|it| it.exposed_confirmed >= cut || it.receipts.iter().any(reaches))
             .map(|it| it.participant)
             .collect();
+        // One that is not heard may have voted for this cut already.
+        let silent = |it: &u16| {
+            !Self::removal_hears(&self.player_reg, *it, now)
+                && !Self::coordinated_drop_participant_unresponsive(&self.player_reg, *it)
+        };
+        if empty.iter().any(silent) {
+            if let Some(active) = self.coordinated_drop.active.as_mut() {
+                active.trust.claims_heard_at = Some(now);
+            }
+            return;
+        }
         let waited = now.saturating_duration_since(since) >= self.removal_patience(empty.iter());
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return;
         };
-        // Who voted for the cut has the inputs, and hands them over.
+        // Who voted for the cut has the inputs, and hands them over. One that claims them may lie,
+        // but not two that vote for the same.
         let mut votes = active.trust.votes.iter();
-        let proven = votes.any(|(voter, at)| *at == cut && !empty.contains(voter));
+        let proven = votes.any(|(voter, vote)| {
+            let mut others = active.trust.votes.iter().filter(|(it, _)| *it != voter);
+            vote.cut == cut
+                && (!empty.contains(voter)
+                    || others.any(|(_, it)| (it.cut, it.digest) == (cut, vote.digest)))
+        });
         if waited && !proven && !empty.is_empty() {
             active.trust.distrusted.extend(empty);
             Self::removal_reset_cut(active);

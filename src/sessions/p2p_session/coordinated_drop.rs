@@ -2454,7 +2454,11 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         }
         if report.stage == DropReportStage::Ready {
-            self.removal_note_vote(&report);
+            self.removal_note_vote(&report, source);
+        }
+        if report.stage == DropReportStage::Donor && report.exposed_confirmed.is_valid() {
+            self.removal_note_voucher(&report, source);
+            return Ok(());
         }
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return Ok(());
@@ -2597,8 +2601,6 @@ impl<T: Config> P2PSession<T> {
                         .digest()
                         .is_some_and(|digest| digest != report.cut_digest);
                 if conflicts {
-                    let vote = (report.cut, report.cut_digest);
-                    active.trust.other_votes.insert(report.participant, vote);
                     // The latest word of an authority counts until this session has voted.
                     if !Self::report_has_authority(
                         report.participant,
@@ -3737,6 +3739,7 @@ impl<T: Config> P2PSession<T> {
                 self.coordinated_drop_close_operation(operation);
                 self.coordinated_drop.active = None;
             } else {
+                self.removal_vouch();
                 self.removal_help_after_commit();
             }
             return;
@@ -3781,14 +3784,20 @@ impl<T: Config> P2PSession<T> {
                 let reports = attempt.reports.values();
                 let trusted = reports
                     .filter(|report| !attempt.trust.distrusted.contains(&report.participant));
-                trusted.fold(None, |maximum, report| {
-                    let report_high = report
-                        .receipts
-                        .iter()
-                        .map(|receipt| receipt.contiguous_through)
-                        .fold(report.exposed_confirmed, std::cmp::max);
-                    Some(maximum.map_or(report_high, |current| std::cmp::max(current, report_high)))
-                })
+                trusted
+                    .fold(None, |maximum, report| {
+                        let report_high = report
+                            .receipts
+                            .iter()
+                            .map(|receipt| receipt.contiguous_through)
+                            .fold(report.exposed_confirmed, std::cmp::max);
+                        Some(
+                            maximum
+                                .map_or(report_high, |current| std::cmp::max(current, report_high)),
+                        )
+                    })
+                    // Another survivor may have committed there already.
+                    .map(|cut| std::cmp::max(cut, Self::removal_proved_cut(attempt)))
             });
             if let (Some(active), Some(cut)) = (self.coordinated_drop.active.as_mut(), cut) {
                 active.cut = Some(cut);
@@ -3850,6 +3859,11 @@ impl<T: Config> P2PSession<T> {
                 self.coordinated_drop_fail_closed(reason, true);
                 return;
             }
+        }
+        self.removal_vouch();
+        if let Err(reason) = self.coordinated_drop_install_backfill() {
+            self.coordinated_drop_fail_closed(reason, true);
+            return;
         }
         // Somebody still lacks the inputs although a donor was chosen, so that donor may lie.
         let donor = if self.removal_must_help(&targets, required_start, cut) {

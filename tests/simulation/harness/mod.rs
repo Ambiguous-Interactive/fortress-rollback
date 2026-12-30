@@ -17,7 +17,7 @@
 pub mod artifact;
 pub mod components;
 pub mod oracle;
-mod removal_lie;
+pub mod removal_lie;
 pub mod schedule;
 pub mod shrink;
 mod withhold;
@@ -533,8 +533,8 @@ pub struct RunOptions {
     pub removal_lie: Option<RemovalLieOptions>,
     /// Leave this peer's history out of the comparison. A peer that is cut off may confirm last
     /// inputs of its own that nobody else received.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ignored_history: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_history: Vec<usize>,
 }
 
 /// The frame opportunities that brought a running peer no new frame. A match starts before every
@@ -4308,7 +4308,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let mut hot_join_activation_values: Vec<Option<Vec<InputFingerprint>>> = vec![None; n];
     let mut hot_join_activation_done = vec![false; n];
     let mut oracle = Oracle::new(n);
-    if let Some(peer) = options.ignored_history {
+    for &peer in &options.ignored_history {
         oracle.cap_retired_confirmed_inputs(peer, -1);
         oracle.cap_retired_state_comparison(peer, -1);
     }

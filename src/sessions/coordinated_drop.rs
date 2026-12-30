@@ -116,6 +116,10 @@ pub(crate) struct CoordinatedDropAttempt<A> {
 pub(crate) struct RemovalTrust {
     pub(crate) cut_at: Option<web_time::Instant>,
     pub(crate) voted_at: Option<web_time::Instant>,
+    /// Since when everybody that claims inputs is heard, and could send them.
+    pub(crate) claims_heard_at: Option<web_time::Instant>,
+    /// Since when nobody is silent, so that each could vouch for inputs.
+    pub(crate) all_heard_at: Option<web_time::Instant>,
     /// Since when this session waits for the inputs of the chosen donor.
     pub(crate) donor_since: Option<(u16, web_time::Instant)>,
     /// The coordinator ended the attempt.
@@ -128,10 +132,31 @@ pub(crate) struct RemovalTrust {
     pub(crate) spoke: BTreeSet<(u16, DropReportStage)>,
     /// They claimed inputs that never came, or sent false ones.
     pub(crate) distrusted: BTreeSet<u16>,
-    /// The cut that each participant last voted for.
-    pub(crate) votes: BTreeMap<u16, Frame>,
-    /// The latest vote of each participant that does not match this session's.
-    pub(crate) other_votes: BTreeMap<u16, (Frame, u64)>,
+    /// The latest vote of each participant.
+    pub(crate) votes: BTreeMap<u16, Vote>,
+    /// They sent inputs that fit their vote for another cut.
+    pub(crate) proved: BTreeSet<u16>,
+    /// For each participant that has all inputs that this session lacks: from which frame on, and
+    /// their digest.
+    pub(crate) vouchers: BTreeMap<u16, (Frame, u64)>,
+    /// When all chunks of the chosen donor were here.
+    pub(crate) grid_at: Option<web_time::Instant>,
+    /// Who sent these chunks here: the donor, or somebody that passed them on.
+    pub(crate) grid_from: BTreeSet<u16>,
+    /// Their inputs do not come, but they are not heard, so they may be honest.
+    pub(crate) skipped: BTreeSet<u16>,
+    /// One other word stands against their inputs, so that one has to show its own.
+    pub(crate) disputed: BTreeSet<u16>,
+    pub(crate) disputed_at: Option<web_time::Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Vote {
+    pub(crate) cut: Frame,
+    pub(crate) digest: u64,
+    /// It came from the voter itself.
+    pub(crate) direct: bool,
+    pub(crate) since: web_time::Instant,
 }
 
 /// A non-coordinator prepare retained while the deterministic coordinator is
@@ -549,6 +574,8 @@ pub(crate) fn reset_backfill_grid<A>(active: &mut CoordinatedDropAttempt<A>) {
     active.expected_backfill_start = None;
     active.backfill_grid_source = None;
     active.backfill_donor = None;
+    active.trust.grid_at = None;
+    active.trust.grid_from.clear();
 }
 
 /// Computes the canonical chunk layout for `[start, cut]` across a backfill

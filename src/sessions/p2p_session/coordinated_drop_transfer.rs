@@ -18,10 +18,12 @@ impl<T: Config> P2PSession<T> {
         start: Frame,
         cut: Frame,
     ) -> Option<u16> {
-        let distrusted = &active.trust.distrusted;
+        let trust = &active.trust;
         let mut trusted = active.participants.iter().copied();
         trusted.find(|participant| {
-            !distrusted.contains(participant)
+            !trust.distrusted.contains(participant)
+                && !trust.disputed.contains(participant)
+                && !trust.skipped.contains(participant)
                 && active.reports.get(participant).is_some_and(|report| {
                     active.targets.iter().all(|target| {
                         report
@@ -285,8 +287,17 @@ impl<T: Config> P2PSession<T> {
         active: &CoordinatedDropAttempt<T::Address>,
         cut: Frame,
     ) -> Result<Option<Frame>, DropAbortReason> {
+        Self::coordinated_drop_start_for(active, active.reports.values(), cut)
+    }
+
+    /// The first frame that one of the authors of `reports` lacks.
+    pub(super) fn coordinated_drop_start_for<'a>(
+        active: &CoordinatedDropAttempt<T::Address>,
+        reports: impl Iterator<Item = &'a DropReport>,
+        cut: Frame,
+    ) -> Result<Option<Frame>, DropAbortReason> {
         let mut start = None;
-        for report in active.reports.values() {
+        for report in reports {
             for target in &active.targets {
                 let receipt = report
                     .receipts
@@ -348,6 +359,7 @@ impl<T: Config> P2PSession<T> {
         backfill: DropBackfill,
     ) -> Result<(), DropAbortReason> {
         let now = self.coordinated_drop_now();
+        self.removal_note_proof(source_participant, &backfill);
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return Ok(());
         };
@@ -360,7 +372,13 @@ impl<T: Config> P2PSession<T> {
         let Some(cut) = active.cut else {
             return Ok(());
         };
-        let required_start = Self::coordinated_drop_required_start(active, cut)?;
+        // What this session lacks does not depend on the word of others.
+        let own = active.reports.get(&active.local_participant).into_iter();
+        let own_start = Self::coordinated_drop_start_for(active, own, cut)?;
+        let required_start = match own_start {
+            None => Self::coordinated_drop_required_start(active, cut)?,
+            own_start => own_start,
+        };
         let Some(start) = required_start else {
             return Ok(());
         };
@@ -379,7 +397,11 @@ impl<T: Config> P2PSession<T> {
             // there. Never abort the removal on the stale copy.
             return Ok(());
         }
-        let plan = Self::coordinated_drop_backfill_plan(active.targets.len(), range_start, cut)?;
+        // The cut may be a false one that is too far away.
+        let plan = Self::coordinated_drop_backfill_plan(active.targets.len(), range_start, cut);
+        let Ok(plan) = plan else {
+            return Ok(());
+        };
         let chunk_offset = usize::from(backfill.chunk_index)
             .checked_mul(plan.frames_per_chunk)
             .ok_or(DropAbortReason::ResourceLimit)?;
@@ -399,7 +421,9 @@ impl<T: Config> P2PSession<T> {
         }
         if !active.participants.contains(&backfill.donor)
             || active.trust.distrusted.contains(&backfill.donor)
+            || active.trust.disputed.contains(&backfill.donor)
             || (source_participant != backfill.donor
+                && !Self::removal_waited(active.trust.cut_at, now)
                 && Self::removal_hears(&self.player_reg, backfill.donor, now))
         {
             // Only an operation participant can donate its history.
@@ -614,6 +638,7 @@ impl<T: Config> P2PSession<T> {
             },
         };
         let relay_targets = active.targets.clone();
+        active.trust.grid_from.insert(source_participant);
         active
             .backfill_chunks
             .insert(backfill.chunk_index, backfill);
@@ -623,7 +648,14 @@ impl<T: Config> P2PSession<T> {
                 &relay_targets,
             );
         }
+        self.coordinated_drop_install_backfill()
+    }
 
+    /// Installs the chunks once all are here and somebody else vouches for them.
+    pub(super) fn coordinated_drop_install_backfill(&mut self) -> Result<(), DropAbortReason> {
+        if !self.removal_inputs_are_vouched()? {
+            return Ok(());
+        }
         loop {
             let (chunk, targets, announced_grid) = {
                 let Some(active) = self.coordinated_drop.active.as_mut() else {
@@ -710,7 +742,7 @@ impl<T: Config> P2PSession<T> {
                         source: crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
                         ..
                     }) => {
-                        self.removal_reject_donor(chunk.donor, source_participant);
+                        self.removal_reject_donor(chunk.donor);
                         return Ok(());
                     },
                     Err(_) => return Err(DropAbortReason::MissingHistory),

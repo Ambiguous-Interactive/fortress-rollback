@@ -277,12 +277,17 @@ fn backfill(truth: &DropBackfill) -> Lies<DropBackfill> {
         |it, lie| it.frame_count = lie,
     ));
     let flipped = bytes.iter().map(|byte| byte ^ 1).collect();
+    // The digest of a vote covers only the last input.
+    let mut first = bytes.clone();
+    if let (Some(byte), true) = (first.first_mut(), *frame_count != 1) {
+        *byte ^= 1;
+    }
     lies.extend(within(
         truth,
         named(
             "bytes",
             bytes,
-            vec![("none", Vec::new()), ("flipped", flipped)],
+            vec![("none", Vec::new()), ("flipped", flipped), ("first", first)],
         ),
         |it, lie| it.bytes = lie,
     ));
@@ -477,6 +482,62 @@ pub fn removal_lies(message: &Message) -> Vec<(String, Message)> {
         .collect()
 }
 
+/// Tells one player about an earlier cut than the others, and votes for both. Only the liar has the
+/// inputs between the two.
+#[derive(Debug, Default)]
+pub struct TwoCuts {
+    low: Option<Frame>,
+    misled_vote: Option<DropReport>,
+}
+
+impl TwoCuts {
+    /// Learns from what the liar receives.
+    pub fn hear(&mut self, message: &Message, misled: u16) {
+        let MessageBody::DropReport(report) = &message.body else {
+            return;
+        };
+        if report.stage == DropReportStage::Inventory && report.cut.is_null() {
+            let held = report.receipts.iter().map(|it| it.contiguous_through);
+            self.low = self.low.max(held.max());
+        }
+        if report.stage == DropReportStage::Ready && report.participant == misled {
+            self.misled_vote = Some(report.clone());
+        }
+    }
+
+    /// What the misled player gets instead of `message`.
+    #[must_use]
+    pub fn say(&self, message: &Message, liar: u16) -> Vec<Message> {
+        let Some(low) = self.low else {
+            return vec![message.clone()];
+        };
+        let mut told = message.clone();
+        let hidden = match &mut told.body {
+            MessageBody::DropCommit(_) | MessageBody::DropBackfill(_) => true,
+            MessageBody::DropReport(report) => {
+                for receipt in &mut report.receipts {
+                    receipt.contiguous_through = receipt.contiguous_through.min(low);
+                }
+                let voucher = report.stage == DropReportStage::Donor;
+                let late = report.cut > low || report.stage == DropReportStage::Committed;
+                report.exposed_confirmed = report.exposed_confirmed.min(low);
+                voucher || late
+            },
+            _ => false,
+        };
+        let vote = self.misled_vote.clone().filter(|it| it.cut <= low);
+        let vote = vote.map(|mut it| {
+            it.participant = liar;
+            Message {
+                header: message.header,
+                body: MessageBody::DropReport(it),
+            }
+        });
+        let truth = (!hidden).then_some(told);
+        truth.into_iter().chain(vote).collect()
+    }
+}
+
 /// The name of every lie. A lie that is the truth at some moment is not told at that moment.
 #[must_use]
 pub fn removal_lie_names() -> std::collections::BTreeSet<String> {
@@ -521,8 +582,8 @@ pub fn removal_lie_names() -> std::collections::BTreeSet<String> {
             chunk_index: 0,
             chunk_count: 1,
             start_frame: odd,
-            frame_count: 1,
-            bytes: vec![1],
+            frame_count: 2,
+            bytes: vec![1, 1],
         }),
         MessageBody::DropCommit(DropCommit {
             operation: id,
