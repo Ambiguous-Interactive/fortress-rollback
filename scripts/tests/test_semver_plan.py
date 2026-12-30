@@ -106,6 +106,12 @@ def test_command_compares_with_the_base_commit(tmp_path: Path) -> None:
         )
         assert no_base.returncode == 1
         assert no_base.stderr.startswith(b"::error::")
+    log.write_bytes(b"\xff")
+    unreadable = subprocess.run(
+        [*command, base], cwd=tmp_path, check=False, capture_output=True
+    )
+    assert unreadable.returncode == 1
+    assert unreadable.stderr.startswith(b"::error::")
 
 
 def test_job_compares_with_the_base_only_without_a_plan() -> None:

@@ -983,6 +983,7 @@ def test_jobs_that_build_rust_install_the_pinned_version_first() -> None:
 
 
 def test_every_workflow_with_the_pinned_rust_runs_when_the_pin_changes() -> None:
+    only_later = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
         if INSTALL_RUST not in text:
@@ -993,6 +994,9 @@ def test_every_workflow_with_the_pinned_rust_runs_when_the_pin_changes() -> None
             config = on_block.get(event)
             if isinstance(config, dict) and "paths" in config:
                 assert set(RUST_VERSION_PATHS) <= set(config["paths"]), path.name
+        if "workflow_call" not in on_block and "pull_request" not in on_block:
+            only_later.append(path.name)
+    assert only_later == ["ci-mutation.yml"], "it tests the tests, not the build"
 
 
 def test_shared_cache_belongs_to_one_rust_version() -> None:

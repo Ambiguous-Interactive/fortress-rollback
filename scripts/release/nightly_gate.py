@@ -95,13 +95,11 @@ def wait_for(
                 start(lane)
                 started.add(lane)
 
-    verdict = look()
-    start_idle(verdict)
+    verdict: Verdict | None = None
     failed = 0
-    for _ in range(minutes):
-        if verdict.red or not verdict.untested:
-            break
-        sleep(60)
+    for minute in range(minutes + 1):
+        if minute > 0:
+            sleep(60)
         try:
             verdict = look()
             # Somebody may have cancelled a run that this waited for.
@@ -110,8 +108,13 @@ def wait_for(
         except NightlyGateError:
             # One failed request must not waste the lanes that run now.
             failed += 1
-            if failed == 5:
+            if failed == 5 or minute == minutes:
                 raise
+            continue
+        if verdict.red or not verdict.untested:
+            break
+    if verdict is None:
+        raise NightlyGateError("the wait must not be negative")
     return verdict
 
 

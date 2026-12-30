@@ -133,14 +133,17 @@ def test_a_few_failed_requests_do_not_end_the_wait() -> None:
         return nightly_gate.wait_for(look, lambda _: None, 20, lambda _: None)
 
     assert wait([idle, *[None] * 4, idle, *[None] * 4, green]) == green
-    with pytest.raises(nightly_gate.NightlyGateError):
-        wait([idle, *[None] * 5, green])
+    assert wait([None, None, idle, green]) == green
+    for answers in ([idle, *[None] * 5, green], [None] * 5):
+        with pytest.raises(nightly_gate.NightlyGateError):
+            wait(answers)
 
 
 def test_a_lane_that_could_not_be_started_is_tried_again() -> None:
     running = Verdict(red={}, untested={"a": "no run"}, idle=[])
     idle = Verdict(red={}, untested={"a": "no run"}, idle=["a"])
-    left = iter([running, idle, idle, idle, Verdict(red={}, untested={}, idle=[])])
+    done = Verdict(red={}, untested={}, idle=[])
+    left = iter([running, idle, idle, idle, done])
     tries: list[str] = []
 
     def start(lane: str) -> None:
@@ -150,6 +153,19 @@ def test_a_lane_that_could_not_be_started_is_tried_again() -> None:
 
     verdict = nightly_gate.wait_for(lambda: next(left), start, 9, lambda _: None)
     assert (verdict.problems(), tries) == ([], ["a", "a"])
+
+    # At the first look too, and what was started already is not started again.
+    both = Verdict(red={}, untested={"b": "", "a": ""}, idle=["b", "a"])
+    left = iter([both, both, both, done])
+    tries = []
+
+    def start_b_then_fail(lane: str) -> None:
+        tries.append(lane)
+        if len(tries) == 2:
+            raise nightly_gate.NightlyGateError("502")
+
+    nightly_gate.wait_for(lambda: next(left), start_b_then_fail, 9, lambda _: None)
+    assert tries == ["b", "a", "a"]
 
 
 def test_the_newest_attempt_of_a_run_decides(monkeypatch: pytest.MonkeyPatch) -> None:

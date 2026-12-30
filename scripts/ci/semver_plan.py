@@ -90,7 +90,7 @@ def main() -> int:
             Path(manifest).read_text(encoding="utf-8"),
         )
         planned = is_planned(base, head)
-    except UnplannedBreak as error:
+    except (UnplannedBreak, OSError, UnicodeDecodeError) as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1
     with args.github_output.open("a", encoding="utf-8") as output:

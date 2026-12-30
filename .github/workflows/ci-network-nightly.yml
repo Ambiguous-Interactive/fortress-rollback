@@ -26,6 +26,11 @@ on:
   # Daily at 3 AM UTC
   schedule:
     - cron: '0 3 * * *'
+  # A new Rust version must pass every lane before it merges (#1303).
+  pull_request:
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
   # Manual trigger
   workflow_dispatch:
 
