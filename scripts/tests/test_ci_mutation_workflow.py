@@ -194,7 +194,7 @@ PY
         {
             "PATH": f"{tmp_path}{os.pathsep}{env['PATH']}",
             "EVENT_NAME": "schedule",
-            "TEST_TIMEOUT_SECONDS": "600",
+            "TEST_TIMEOUT_SECONDS": "1200",
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(summary),
             "FAKE_MUTANT_COUNT": str(mutant_count),

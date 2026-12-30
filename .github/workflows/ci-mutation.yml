@@ -17,9 +17,9 @@ on:
         required: false
         default: ''
       test_timeout_seconds:
-        description: 'Per-mutant test timeout in seconds (600-900)'
+        description: 'Per-mutant test timeout in seconds (1200-1800)'
         required: false
-        default: '600'
+        default: '1200'
 
   schedule:
     - cron: '0 2 1 * *'  # First day of month at 2 AM UTC
@@ -89,12 +89,13 @@ jobs:
       # A mutant that no test catches runs every test. If that takes longer than
       # the time limit of a mutant, the lane reports a timeout and hides the
       # survivor. So the tests must finish in half of the smallest limit.
+      # They took from 196 s to about 330 s, depending on the runner.
       - name: Run authoritative baseline
         run: |
           status=0
-          timeout 300 cargo nextest run --locked --all-targets --features tokio,json,hot-join,violation-census || status=$?
+          timeout 600 cargo nextest run --locked --all-targets --features tokio,json,hot-join,violation-census || status=$?
           if [ "$status" -eq 124 ]; then
-            echo "::error::the tests take more than 300 s; raise this limit and the time limit of a mutant, which must stay twice as long"
+            echo "::error::the tests take more than 600 s; raise this limit and the time limit of a mutant, which must stay twice as long"
           fi
           exit "$status"
 
@@ -105,14 +106,14 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
           FILE_FILTER: ${{ inputs.file_filter }}
-          TEST_TIMEOUT_SECONDS: ${{ inputs.test_timeout_seconds || '600' }}
+          TEST_TIMEOUT_SECONDS: ${{ inputs.test_timeout_seconds || '1200' }}
         run: |
           set -euo pipefail
 
           if [[ ! "$TEST_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] \
-            || [ "$TEST_TIMEOUT_SECONDS" -lt 600 ] \
-            || [ "$TEST_TIMEOUT_SECONDS" -gt 900 ]; then
-            echo "test_timeout_seconds must be an integer from 600 through 900"
+            || [ "$TEST_TIMEOUT_SECONDS" -lt 1200 ] \
+            || [ "$TEST_TIMEOUT_SECONDS" -gt 1800 ]; then
+            echo "test_timeout_seconds must be an integer from 1200 through 1800"
             exit 1
           fi
 
