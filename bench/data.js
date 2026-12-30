@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798662569319,
+  "lastUpdate": 1798672478367,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "152bc5e1be49dd50885dffc79c01af4bf88bb07a",
-          "message": "fix(hot-join): a joiner survives an unheard peer and refuses a bad basis before the ack (#1169, #1162) (#1178)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Two fixes to how a hot-joiner starts in a mesh: #1169 (P1,\nreproduced) and #1162 (operator-approved 2026-12-24).\n\n**#1169: a joiner could end its own session.** The snapshot tells a\njoiner which players are already gone. Its endpoints did not know this\nuntil each survivor's first input arrived. If the game advanced first,\nin a mesh of 4+ machines with another dead slot, the joiner read \"nobody\nhas confirmed this drop\", treated it as a disconnect below its snapshot,\nand halted. It now seeds each live endpoint's view of every slot from\nthe statuses the snapshot carries.\n\n**#1162: a joiner acknowledged a snapshot it would later refuse.** The\nrange check on the checksum basis ran only when the snapshot was\napplied, after the mesh had committed the join. It now runs before the\nacknowledgement. An honest host never sends such a snapshot.\n\n**Also:** a test for the two mutants of `answer_npeer_snapshot_acks`\nthat survived the merge-queue mutation run of #1172.\n\n**Evidence.** Both fixes have a test that failed first (recorded in each\nissue). A fresh-context reviewer swept 720 join cases for #1169: 530\nfailed without the fix, 6 with it, and no state differed. All 6 remove a\nsurvivor whose handshake was blocked for a long time. Seven hand-made\nmutations each fail at least one test.\n\n**Simulation digest.** The hot-join trace digest in\n`tests/simulation/fleet.rs` changed on purpose. The trace diff showed\nonly the joiner's confirmed frame (known from the start instead of\nunknown for 15 steps) and three fewer packets.\n\n**CAP:** PC/EC as before; no posture change. **Risk.** A joiner trusts\nthe coordinator's view of each peer until that peer speaks; it already\ntrusted the same snapshot for its own table. **Rollback.** Revert; no\nwire change.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: ...`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Added: `npeer_joiner_survives_a_survivor_it_has_not_heard_from_yet`,\n`npeer_joiner_rejects_snapshot_with_out_of_range_basis_slot_before_ack`,\n`a_recorded_outcome_leaves_the_acks_of_an_open_serve_alone`.\n-\n`npeer_joiner_withholds_inputs_from_an_early_occupant_until_the_slot_reopens`:\nthe fixture now applies the occupant's requests, as a game does.\n\n**Checks run locally on 2f6ca58a:** clippy (default and all features),\nrustdoc, `cargo tfull` (4,176 passed), nextest with\n`tokio,json,hot-join` (4,161 passed), doctests, script tests (3,675\npassed, 2 skipped), API census, model impact, changelog, links and\npreflight all pass. TLC and Kani were not run: no model or proof\nchanged.\n\n**Review.** An independent review of a55a58e4 found no blockers. It\nchecked every way the apply can refuse a snapshot against the checks\nbefore the ack, and that a halted, seeded joiner does not over-report\nits confirmed frame. Its two comment fixes and an ack assertion are in\nthe last two commits.\n\n## Related Issues\n\nFixes #1169. Fixes #1162. Relates to #1148, #1172.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-24T03:10:54Z",
-          "tree_id": "c59ac94d97bfd314028a7cfece28080319aae4d9",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/152bc5e1be49dd50885dffc79c01af4bf88bb07a"
-        },
-        "date": 1798082747536,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41513,
-            "range": "± 1255",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25305,
-            "range": "± 212",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 683,
-            "range": "± 69",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 870,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7110,
-            "range": "± 336",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7983,
             "range": "± 175",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "be658cf9ccbc5dcff7c08e2663610735988629ad",
+          "message": "ci: planned breaks are green, Rust is pinned, releases wait for the nightly lanes (#1302, #1303) (#1322)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nThree reasons why main turned red, or a release shipped untested code,\nalthough nobody made a mistake in a pull request:\n\n1. **The Semver check stayed red until the next release (#1302).** It\nwas red on 58 of 70 pushes, and in 7 of them it hid another failure. Now\na break is green if the same change adds or rewrites a `**Breaking:**`\nentry (or one under `Removed`). If a change adds no such entry, its API\nis compared with its own base, so an earlier planned break does not make\nit red. A break without any entry stays red, and so does a release whose\nversion does not allow its breaks.\n2. **A new Rust release changed CI without a pull request (#1303).**\n`rust-toolchain.toml` now names an exact version, 1.101.0, and every job\ninstalls that one. Dependabot proposes new versions, all lanes including\nthe nightly ones run on that pull request, and a person merges it. `CI -\nNewest Rust` tests the newest stable version once a week. It only gives\nadvice.\n3. **A release did not wait for the nightly lanes (part of #1311).** Now\nthe newest finished run of the network, simulation and fuzz lanes must\nbe green on the same code: `src/`, dependencies and Rust version. The\nweekly release starts missing lanes and waits up to 80 minutes. If they\nare not green by then, it does not release and the run is red. The next\nweekly run tries again.\n\nThe next three belong to #1311: they made a lane red, or its result\nuseless, without a mistake in the change.\n\n`Hot Join Feature` ran one test at a time because of `--no-capture`, and\nhit its limit of 20 minutes once here, after 13 to 19 minutes on other\nruns. It runs in parallel now (89 s on 8 cores), and a test keeps\n`ci-rust.yml` free of that option.\n\nThe mutation lane could not name a surviving mutant. All tests take from\n196 s to about 330 s there, depending on the runner, but each mutant got\n180 s, so a survivor was reported as a timeout. In the run of #1318, 135\nof 136 timeouts show no failed test. A mutant now gets 1,200 s, and the\nlane fails if the tests without a mutant take more than 600 s.\n\nThe benchmark gate failed here with 1.5 times the time for\n`input_deserialize`, although no library code changes. It built the base\nwith the preinstalled Rust 1.100.1 of the runner, and this change with\n1.101.0. Both sides now use the version of the change. So the gate does\nnot measure what a new Rust version does to the speed.\n\n## Known limits\n\n- One new `**Breaking:**` entry covers all breaks in the same\ncomparison. A second, unplanned one next to it is not found.\n- If something merges while the weekly release waits, that run can end\nred. The next one tries again.\n- Nothing checks the lanes again between preparing and publishing\n(#1311).\n- Not tried for real: starting the nightly lanes from the release\nworkflow, a Dependabot pull request for Rust, and `CI - Newest Rust`,\nwhich can start only from main.\n\n## Root cause\n\n- **Class:** the result of a check depended on something outside the\nchange: the last release, the newest Rust, or the hour of a nightly run.\n- **Other places:** Miri, Kani, fuzzing and the oldest supported Rust\nversion choose their own versions, as before. #1311 lists the checks\nthat run only after a merge.\n- **Guard:** a script test fails if a workflow installs `stable` in a\njob other than the advice job, or if a job that needs cargo does not\ninstall Rust first. The first CI run here found one: the script tests\nran without it, and several processes installed the version at the same\ntime. The install action now also installs the components that\n`rust-toolchain.toml` lists, for the same reason. Tests cover the rules\nfor planned breaks and for the nightly lanes.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Testing\n\n- New: `test_semver_plan.py`, `test_nightly_gate.py`, and more cases in\n`test_ci_toolchains.py` and `test_release_workflows.py`.\n- `actionlint`, the script tests, and the full preflight.\n- The nightly network and simulation lanes ran green on this pull\nrequest. The nightly gate, asked about two real commits, gave the right\nanswer for both.\n- No Rust code changed.\n\n## Related Issues\n\nFixes #1302\nFixes #1303\nRelates to #1311\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T22:53:41Z",
+          "tree_id": "e24935f0aafa75d88340fd5669709196d4f865f9",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/be658cf9ccbc5dcff7c08e2663610735988629ad"
+        },
+        "date": 1798672475529,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61377,
+            "range": "± 2859",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31129,
+            "range": "± 710",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1786,
+            "range": "± 123",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1554,
+            "range": "± 57",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2941,
+            "range": "± 258",
             "unit": "ns/iter"
           }
         ]
