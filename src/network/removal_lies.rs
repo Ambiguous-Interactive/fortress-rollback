@@ -490,6 +490,21 @@ pub struct TwoCuts {
     misled_vote: Option<DropReport>,
 }
 
+/// The vote in `message`, if `from` cast it, as if `other` had.
+#[must_use]
+pub fn forge_vote(message: &Message, from: u16, other: u16) -> Option<Message> {
+    let mut forged = message.clone();
+    match &mut forged.body {
+        MessageBody::DropReport(it)
+            if it.stage == DropReportStage::Ready && it.participant == from =>
+        {
+            it.participant = other;
+            Some(forged)
+        },
+        _ => None,
+    }
+}
+
 impl TwoCuts {
     /// Learns from what the liar receives.
     pub fn hear(&mut self, message: &Message, misled: u16) {

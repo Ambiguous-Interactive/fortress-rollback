@@ -1185,7 +1185,9 @@ participants, two authorities, two cuts, and two attempts. A smaller quorum
 (`_SmallQuorum`), digest-blind counting (`_CountByCut`), and a second vote
 (`_VoteAgain`) are enforced counterexamples, and so is the limit (`_BelowCut`).
 One lying participant (`_Liar`, `_LyingCoordinator`) changes nothing with three
-votes of four. Two votes of three are safe without a liar
+votes of four, as long as it votes only in its own name. The model leaves out votes
+that it passes on for a participant that is not heard, and a certificate that a
+liar who does not lead sends while the leader is silent. Two votes of three are safe without a liar
 (`_ThreeSurvivorsTwoVotes`), and not with one (`_ThreeSurvivorsTwoVotesLiar`).
 Of two survivors, both must vote (`_TwoSurvivors`, `_TwoSurvivorsOneVote`).
 On real sessions:

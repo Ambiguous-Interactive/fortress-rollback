@@ -11045,6 +11045,77 @@ fn two_equal_votes_prove_that_the_claimed_inputs_exist() {
     }
 }
 
+/// Two of three others already voted, and nobody votes twice. So only their cut can still win, even if
+/// their inputs came so late that this session stopped believing them.
+#[test]
+fn a_new_leader_takes_the_cut_that_the_others_agreed_on() {
+    for (second, expected) in [([3, 4, 5], Some(5)), ([3, 4, 9], None)] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        staged_post_inventory_backfill_attempt(&mut session);
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.cut = None;
+        active.phase = CoordinatedDropPhase::Inventory;
+        active.held_at = Frame::new(2);
+        active.trust.distrusted.extend([1, 2, 3]);
+        let report = active.reports.get_mut(&2).expect("it reported");
+        report.receipts[0].contiguous_through = Frame::new(9);
+        vote_for(&mut session, 1, &[3, 4, 5]);
+        vote_for(&mut session, 2, &second);
+        hear_everybody(&mut session);
+        session.drive_coordinated_drop();
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.cut, expected.map(Frame::new), "{second:?}");
+    }
+}
+
+/// The fallback may give the removal another number, but only one that a first prepare could have.
+#[test]
+fn a_fallback_cannot_move_a_removal_to_an_impossible_number() {
+    for (terminal_epoch, follows) in [(1, true), (u32::MAX, false)] {
+        let mut session = five_player_majority_session(PlayerHandle::new(2));
+        session
+            .begin_coordinated_drop(PlayerHandle::new(4))
+            .expect("begin drop");
+        let now = session.coordinated_drop_now();
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.started_at = now - COORDINATED_DROP_FALLBACK_GRACE - Duration::from_millis(1);
+        let before = active.operation;
+        let prepare = DropPrepare {
+            operation: DropOperationId {
+                sequence: before.sequence + 7,
+                terminal_epoch,
+                ..before
+            },
+            targets: active.targets.clone(),
+            participants: active.participants.clone(),
+        };
+        let _ignored = session.coordinated_drop_accept_prepare(prepare.clone(), Some(1));
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        let expected = if follows { prepare.operation } else { before };
+        assert_eq!(active.operation, expected);
+    }
+}
+
+/// The others may have committed at a certified cut already. Who takes over keeps it.
+#[test]
+fn a_new_leader_keeps_a_certified_cut() {
+    for (certified, expected) in [(false, None), (true, Some(5))] {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        session
+            .begin_coordinated_drop(PlayerHandle::new(4))
+            .expect("begin drop");
+        let now = session.coordinated_drop_now();
+        let active = session.coordinated_drop.active.as_mut().expect("active");
+        active.started_at = now - COORDINATED_DROP_FALLBACK_GRACE;
+        active.cut = Some(Frame::new(5));
+        active.trust.certified = certified.then_some((Frame::new(5), 7));
+        session.drive_coordinator_fallback();
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.acting_coordinator, Some(1));
+        assert_eq!(active.cut, expected.map(Frame::new));
+    }
+}
+
 /// The next removal waits until this one ends. With a cut link the end arrives only through others.
 #[test]
 fn the_end_of_a_removal_counts_from_a_relay_if_its_author_is_not_heard() {

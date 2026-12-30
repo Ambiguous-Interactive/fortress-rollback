@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // ReferenceInput/ReferenceState/ReferenceStateMissing failure vocabulary. Older
 // artifacts are rejected explicitly rather than silently dropping their replay
 // surface.
-pub const FAILURE_ARTIFACT_SCHEMA_VERSION: u32 = 9;
+pub const FAILURE_ARTIFACT_SCHEMA_VERSION: u32 = 10;
 /// Maximum serialized artifact size accepted at the filesystem boundary.
 pub const MAX_FAILURE_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 /// Oracle failures are capped at 64 per run; artifacts preserve at most that cap.

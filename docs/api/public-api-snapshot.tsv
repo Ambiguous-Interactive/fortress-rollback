@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1733
-# textual-paths=1729
+# symbols=1734
+# textual-paths=1730
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -1094,6 +1094,7 @@ fortress_rollback::__internal::decode_with_max_len	function	no-default+all-featu
 fortress_rollback::__internal::delta_decode	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/compression.rs
 fortress_rollback::__internal::delta_encode	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/compression.rs
 fortress_rollback::__internal::encode	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/compression.rs
+fortress_rollback::__internal::forge_vote	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/removal_lies.rs
 fortress_rollback::__internal::fuzz_protocol_input_packet	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/mod.rs
 fortress_rollback::__internal::message_metadata	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
 fortress_rollback::__internal::mutate_floor_reply_frame	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs

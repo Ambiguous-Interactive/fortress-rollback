@@ -355,13 +355,15 @@ a word that does not fit is ignored:
 2. **A certificate needs two.** One from a participant that does not lead the removal counts once a
    second member holds the same, or if the leader is silent. If two hold it, it is final.
 3. **The leader may change its mind** about the cut until this session has voted. After that, another
-   word is ignored. Nobody votes twice.
+   word is ignored. Nobody votes twice. A new leader takes the cut that all other votes needed are for,
+   because no other cut can win any more. A certified cut stays, whoever leads.
 4. **Nobody waits long.** A participant that is heard, but does not do its part within 0.5 s, is left
    out of the decision.
 5. **Claimed inputs must come.** After 0.5 s plus one round trip, and 1 s at most, one that claimed
    inputs and did not send them is not believed. The leader then chooses the cut without it, unless
    somebody else voted for this cut and so has the inputs. One whose inputs contradict those that this
-   session has from the player itself is not believed either. After 0.5 s every session that has the
+   session has from the player itself is not believed either. If two vote for the same inputs, these
+   exist and were only late, so both are believed again. After 0.5 s every session that has the
    inputs sends them, also after its commit. The 0.5 s count only while the claimant is heard.
 6. **A leader that does not decide is replaced** after 1 s, also if it is heard. It gets no more time by
    starting again. Its number for the attempt does not matter: the certificate names the removal.
@@ -378,8 +380,11 @@ What one liar can still do depends on the number of players in the match, counte
 | Players | Votes needed | One liar |
 | ---: | ---: | --- |
 | 3 | both survivors | can always stop the match, but not split it |
-| 4 | 3, or 2 (see below) | can stop it in two cases: it leads, and names two possible cuts; or one player lacks inputs, and it hands over false ones and vouches for them. In the second case it can split the match if the two others do not hear each other for 1.5 s |
-| 5 or more | a strict majority | can stop it only if a player also cannot hear another one for about a second |
+| 4 | 3, or 2 (see below) | can stop it if it leads, and names two possible cuts; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s. It can split it if they do not hear each other for 1.2 s or more |
+| 5 or more | a strict majority | can stop it only if a player also cannot hear another one for about 0.7 s. In one of 576 tests with 1.8 s it split the match |
+
+With any number of players it can also split the match if it alone has the last inputs (see "What is not
+covered").
 
 **Why nothing helps with 3 players.** Two survivors are left. If both must vote, one can refuse. If one
 vote were enough, two honest players could each decide for another cut. The model finds that match
@@ -387,7 +392,9 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. A cut is possible if this session has the inputs there, and they
+did not vote for another possible cut. A player that still hears the one to be removed also waits with
+its vote until all three have reported. Otherwise two survivors that lost each other could each find a
+helper, and both removals would succeed. A cut is possible if this session has the inputs there, and they
 fit the vote. If it lacks them, the voter has 1 s to hand them over. A new leader takes over such a cut.
 Without a liar, two votes are always safe (`_ThreeSurvivorsTwoVotes.cfg`). With one they are not
 (`_ThreeSurvivorsTwoVotesLiar.cfg`): a leader can give each of the other two a different cut. The third
@@ -397,17 +404,20 @@ do. With 5 players, 3 of 4 votes are safe whoever lies (`_Liar.cfg`, `_LyingCoor
 The simulations change every field of every removal message, one at a time, while a player crashes. They
 also invent messages in the name of others, and of everybody at once. In every second match one player
 misses the last inputs, so the others must hand them over. No two honest players got different matches
-there. Honest removals take as long as before.
+there. Honest removals take as long as before, unless two survivors lose each other meanwhile. Then the
+freeze is 2 frames longer on average, and in rare cases more than a second.
 
 **Why a wait of 1.5 s, and not longer.** Take 4 players: one crashed, one lacks inputs, and it hears only
 one of the two that have them. It cannot tell whether that one lies. If it waits until the other one times
 out, both have given each other up, no vote succeeds, and an honest match ends. So it believes what it
-has after 1.5 s of silence. A liar can use that, but it needs an outage at the right moment. Only signed
+has after 1.5 s of silence. A liar can use that, but it needs an outage at the right moment. While two
+players do not hear each other, the third can also pass on votes in their name. Only signed
 inputs would remove this choice (#1261).
 
 **What is not covered.** False inputs that nobody else has cannot be told from true ones. So a survivor
-that alone got the last inputs can make them up. If it gives different ones to different players, their
-digests differ, and they ask each other.
+that alone got the last inputs can make them up. It can also split the match: it gives different ones to
+different players, and vouches for each. If only the last input differs, the votes show it. An earlier one
+stays hidden, because a vote covers the last input only (#1317).
 
 ## A halted player
 

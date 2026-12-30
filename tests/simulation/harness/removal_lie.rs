@@ -2,7 +2,7 @@
 
 use super::RemovalLieOptions;
 use crate::common::sim_net::SimSocket;
-use fortress_rollback::__internal::{message_metadata, removal_lies, TwoCuts};
+use fortress_rollback::__internal::{forge_vote, message_metadata, removal_lies, TwoCuts};
 use fortress_rollback::{Message, NonBlockingSocket};
 use std::net::SocketAddr;
 
@@ -11,10 +11,13 @@ pub(super) struct RemovalLieSocket {
     options: RemovalLieOptions,
     victims: Vec<SocketAddr>,
     two_cuts: TwoCuts,
+    n_players: u16,
 }
 
 /// The lie that needs a memory. The first victim is the misled one.
 pub const TWO_CUTS: &str = "two cuts";
+/// The same, and the liar also votes in the name of each other player.
+pub const TWO_CUTS_FORGED: &str = "two cuts, forged votes";
 
 impl RemovalLieSocket {
     pub(super) fn new(
@@ -28,21 +31,34 @@ impl RemovalLieSocket {
             options,
             victims,
             two_cuts: TwoCuts::default(),
+            n_players: u16::try_from(addrs.len()).expect("small"),
         }
     }
 }
 
 impl NonBlockingSocket<SocketAddr> for RemovalLieSocket {
     fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
-        if !self.victims.contains(addr) {
-            return self.inner.send_to(msg, addr);
-        }
-        if self.options.lie == TWO_CUTS {
+        let misled = self.victims.contains(addr);
+        let forges = self.options.lie == TWO_CUTS_FORGED;
+        if forges || (misled && self.options.lie == TWO_CUTS) {
             let liar = u16::try_from(self.options.liar).expect("small");
-            for told in self.two_cuts.say(msg, liar) {
+            let told = if misled {
+                self.two_cuts.say(msg, liar)
+            } else {
+                vec![msg.clone()]
+            };
+            for told in told {
                 self.inner.send_to(&told, addr);
+                for other in (0..self.n_players).filter(|_| forges) {
+                    if let Some(vote) = forge_vote(&told, liar, other) {
+                        self.inner.send_to(&vote, addr);
+                    }
+                }
             }
             return;
+        }
+        if !misled {
+            return self.inner.send_to(msg, addr);
         }
         if format!("{:?}", message_metadata(msg).1) == self.options.lie {
             return;

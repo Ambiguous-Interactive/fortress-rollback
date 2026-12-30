@@ -191,6 +191,22 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// Whether this session holds back its vote until all three survivors reported here.
+    ///
+    /// It still hears the target. So two survivors may have lost each other, and each removes the
+    /// other. If the third helps one of them, it is missing here, and two votes must not be enough.
+    pub(super) fn removal_vote_must_wait(&self) -> bool {
+        let now = self.coordinated_drop_now();
+        self.coordinated_drop.active.as_ref().is_some_and(|active| {
+            active.participants.len() == 3
+                && active.reports.len() < active.participants.len()
+                && active
+                    .targets
+                    .iter()
+                    .any(|it| !Self::removal_almost_lost(&self.player_reg, it.handle, now))
+        })
+    }
+
     /// Takes over a certificate that two members hold for the same removal under another operation
     /// number: a dishonest coordinator told this session a wrong one.
     pub(super) fn removal_adopt_certificate(&mut self, commit: DropCommit) -> bool {
@@ -247,10 +263,13 @@ impl<T: Config> P2PSession<T> {
     /// If the coordinator gave the survivors different operation numbers, the fallback's one counts.
     pub(super) fn removal_follow_fallback(&mut self, prepare: &DropPrepare, source: Option<u16>) {
         let now = self.coordinated_drop_now();
+        let acceptable = self.coordinated_drop_validate_prepare(prepare)
+            && !self.coordinated_drop_operation_is_terminal(prepare.operation, &prepare.targets);
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return;
         };
-        if active.operation == prepare.operation
+        if !acceptable
+            || active.operation == prepare.operation
             || active.targets != prepare.targets
             || Self::coordinated_drop_operation_identity(active.operation)
                 != Self::coordinated_drop_operation_identity(prepare.operation)
@@ -372,6 +391,17 @@ impl<T: Config> P2PSession<T> {
         };
         active.trust.proved.remove(&report.participant);
         active.trust.votes.insert(report.participant, vote);
+        // One liar alone cannot make two equal votes, so these inputs exist. They were only late. A
+        // relayed vote may be forged, but if nobody is believed any more, there is nothing to lose.
+        let alone = active.trust.distrusted.len().saturating_add(1) >= active.participants.len();
+        let equal = |it: &Vote| (it.cut, it.digest) == (vote.cut, vote.digest);
+        let voters = active.trust.votes.iter();
+        let voters = voters.filter(|(_, it)| equal(it) && (it.direct || alone));
+        let voters: std::collections::BTreeSet<_> = voters.map(|(voter, _)| *voter).collect();
+        if voters.len() > 1 {
+            active.trust.distrusted.retain(|it| !voters.contains(it));
+            active.trust.proved.extend(voters);
+        }
     }
 
     /// Notes that `source` has the inputs for its vote for another cut.
@@ -404,6 +434,19 @@ impl<T: Config> P2PSession<T> {
             })
             .map(|(_, vote)| vote.cut)
             .fold(Frame::NULL, std::cmp::max)
+    }
+
+    /// The cut that so many others voted for that only the vote of this session is missing. Nobody
+    /// votes twice, so no other cut can win any more.
+    pub(super) fn removal_agreed_cut(active: &CoordinatedDropAttempt<T::Address>) -> Option<Frame> {
+        let proved = |it: &u16| active.trust.proved.contains(it);
+        let votes = active.trust.votes.iter().filter(|(it, _)| proved(it));
+        let votes: Vec<_> = votes.map(|(_, it)| (it.cut, it.digest)).collect();
+        let same = |it: &(Frame, u64)| votes.iter().filter(|other| *other == it).count();
+        let agreed = votes
+            .iter()
+            .find(|it| same(it).saturating_add(1) >= active.quorum);
+        agreed.map(|it| it.0).filter(|it| *it >= active.held_at)
     }
 
     /// The digest of the last `frames` frames in `bytes`. For one frame it is that of a vote.

@@ -3312,9 +3312,7 @@ impl<T: Config> P2PSession<T> {
                 });
                 if recorded {
                     if let Some(active) = self.coordinated_drop.active.as_mut() {
-                        if !active.ready.is_counted(active.local_participant) {
-                            Self::removal_reset_cut(active);
-                        }
+                        Self::removal_forget_cut(active);
                         active.acting_coordinator = Some(active.local_participant);
                         self.metrics.record_coordinated_drop_takeover();
                     }
@@ -3783,6 +3781,10 @@ impl<T: Config> P2PSession<T> {
             });
         if choose_cut {
             let cut = self.coordinated_drop.active.as_ref().and_then(|attempt| {
+                let agreed = Self::removal_agreed_cut(attempt);
+                if agreed.is_some() {
+                    return agreed;
+                }
                 let reports = attempt.reports.values();
                 let trusted = reports
                     .filter(|report| !attempt.trust.distrusted.contains(&report.participant));
@@ -3898,7 +3900,7 @@ impl<T: Config> P2PSession<T> {
             active.phase == CoordinatedDropPhase::Backfill
                 && self.coordinated_drop_local_history_complete(&targets, cut)
         });
-        if should_ready {
+        if should_ready && !self.removal_vote_must_wait() {
             if let Err(reason) = self.coordinated_drop_mark_ready() {
                 let relay = !self.coordinated_drop_local_hold_violation();
                 self.coordinated_drop_fail_closed(reason, relay);

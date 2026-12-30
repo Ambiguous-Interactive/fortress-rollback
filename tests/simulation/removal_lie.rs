@@ -2,7 +2,7 @@
 
 use super::census::peer_dropped_key;
 use super::harness::oracle::OracleFailure;
-use super::harness::removal_lie::TWO_CUTS;
+use super::harness::removal_lie::{TWO_CUTS, TWO_CUTS_FORGED};
 use super::harness::schedule::ScheduleEvent;
 use super::harness::{run, RemovalLieOptions, RunOptions};
 use super::withheld_input::schedule;
@@ -21,6 +21,17 @@ struct Outcome {
 /// Those in `misses` hear nothing from the crashed player in its last six steps, so that the others
 /// must hand over inputs.
 fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>, misses: &[usize]) -> Outcome {
+    play_with_outage(n_players, seed, lie, misses, None)
+}
+
+/// The two honest players do not hear each other in the steps of `outage`.
+fn play_with_outage(
+    n_players: usize,
+    seed: u64,
+    lie: Option<RemovalLieOptions>,
+    misses: &[usize],
+    outage: Option<(&[[usize; 2]], std::ops::Range<u32>)>,
+) -> Outcome {
     let mut schedule = schedule(n_players, 60, 1.0, seed);
     let crashed = n_players - 1;
     for &to in misses {
@@ -28,13 +39,25 @@ fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>, misses: &[u
         let block = ScheduleEvent::Block { from, to, blocked };
         schedule.events.push((194, block));
     }
+    if let Some((pairs, steps)) = outage {
+        for (from, to) in pairs.iter().flat_map(|&[a, b]| [(a, b), (b, a)]) {
+            for (at, blocked) in [(steps.start, true), (steps.end, false)] {
+                let block = ScheduleEvent::Block { from, to, blocked };
+                schedule.events.push((at, block));
+            }
+        }
+    }
     let kill = ScheduleEvent::PeerKill { peer: crashed };
     schedule.events.push((200, kill));
+    schedule.events.sort_by_key(|(step, _)| *step);
     let liar = lie.as_ref().map(|lie| lie.liar);
     // A liar may tell itself another history. If the only one with the last inputs of the crashed
     // player hides them, the others play on without them.
     let mut ignored_history: Vec<_> = liar.into_iter().collect();
-    if lie.as_ref().is_some_and(|lie| lie.lie == TWO_CUTS) {
+    if lie
+        .as_ref()
+        .is_some_and(|lie| lie.lie.starts_with(TWO_CUTS))
+    {
         ignored_history.push(crashed);
     }
     let options = RunOptions {
@@ -57,16 +80,16 @@ fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>, misses: &[u
         }
     }
     for failure in &report.verdict.failures {
-        let text = format!("{failure:?}");
-        if matches!(
-            failure,
-            OracleFailure::ConfirmedInputDivergence { .. } | OracleFailure::StateDivergence { .. }
-        ) {
-            trouble.push(format!(
-                "SPLIT {}",
-                text.chars().take(200).collect::<String>()
-            ));
-        }
+        let kind = match failure {
+            OracleFailure::ConfirmedInputDivergence { .. }
+            | OracleFailure::StateDivergence { .. }
+            | OracleFailure::FreezeFrameDivergence { .. } => "SPLIT",
+            // Whoever stops is found below. The liar and the crashed one may.
+            OracleFailure::Violation { .. } | OracleFailure::EndProgress { .. } => continue,
+            _ => "unexpected",
+        };
+        let text = format!("{kind} {failure:?}");
+        trouble.push(text.chars().take(200).collect());
     }
     // The crash is near frame 157. Whoever halts there stays there.
     if confirmed < 400 {
@@ -181,16 +204,19 @@ fn one_that_hides_the_later_cut_from_one_player_splits_nobody() {
         let survivors = n_players - 1;
         for liar in 0..survivors {
             for misled in (0..survivors).filter(|it| *it != liar) {
-                let lie = RemovalLieOptions {
-                    liar,
-                    victims: vec![misled],
-                    lie: TWO_CUTS.to_owned(),
-                    truth_too: false,
-                };
-                let honest: Vec<_> = (0..survivors).filter(|it| *it != liar).collect();
-                let outcome = play(n_players, 1, Some(lie), &honest);
-                let trouble = outcome.trouble.unwrap_or_default();
-                assert_eq!(trouble, "", "{n_players} players, {liar} misled {misled}");
+                for lie in [TWO_CUTS, TWO_CUTS_FORGED] {
+                    let lie = RemovalLieOptions {
+                        liar,
+                        victims: vec![misled],
+                        lie: lie.to_owned(),
+                        truth_too: false,
+                    };
+                    let honest: Vec<_> = (0..survivors).filter(|it| *it != liar).collect();
+                    let text = format!("{n_players} players, {lie:?}");
+                    let outcome = play(n_players, 1, Some(lie), &honest);
+                    let trouble = outcome.trouble.unwrap_or_default();
+                    assert_eq!(trouble, "", "{text}");
+                }
             }
         }
     }
@@ -206,6 +232,20 @@ fn an_honest_removal_takes_as_long_as_before() {
                 outcome.longest_freeze <= longest,
                 "{n_players}: {outcome:?}"
             );
+        }
+    }
+}
+
+/// Two survivors lose each other for good while the crashed player is removed. Then each wants to
+/// remove the other, and may find one of the last two to help. Both must not succeed.
+#[test]
+fn two_that_lose_each_other_do_not_each_win_a_removal() {
+    for start in (240..340).step_by(20) {
+        for pair in [[0, 1], [0, 3], [1, 2], [2, 3]] {
+            let outage = Some((&[pair][..], start..690));
+            let trouble = play_with_outage(5, 1, None, &[], outage).trouble;
+            let trouble = trouble.unwrap_or_default();
+            assert!(!trouble.contains("SPLIT"), "{pair:?} at {start}: {trouble}");
         }
     }
 }

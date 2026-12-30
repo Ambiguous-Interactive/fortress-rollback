@@ -32,7 +32,9 @@
 (* and certificate that they could send is there from the start, and each  *)
 (* honest participant may act on any of them, or on none. So a liar can    *)
 (* tell each one something else. Nobody can speak for somebody else:       *)
-(* production ignores a relayed word while its author is heard. The        *)
+(* production ignores a relayed word while its author is heard. While it   *)
+(* is not heard, a liar can, and the model leaves that out. It also leaves *)
+(* out the certificate of a liar that does not lead. The                   *)
 (* invariants are about the honest participants.                           *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
