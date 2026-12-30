@@ -214,7 +214,7 @@ web-time = "1.1"
 getrandom = "0.4.3"
 tracing = "0.1"
 # No heap allocation for 1-4 players.
-smallvec = { version = "1.13", features = ["serde"] }
+smallvec = { version = "2.0", features = ["serde"] }
 z3 = { version = "0.21", optional = true }
 
 # getrandom needs an explicit JavaScript backend on browser WASM. `web-time`
