@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798659103295,
+  "lastUpdate": 1798661486222,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6705f87d44be60b9fefe9193ae47e86aa34b30fc",
-          "message": "fix(hot-join): deliver a join's outcome even after the next serve opens (#1148) (#1172)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1148 (operator-approved): with two hot-joiners queued in\na mesh of 4+ machines, one lost `JoinCommitted` or `JoinAborted` could\nstrand a joiner until it timed out, or make a survivor guess the outcome\nwrongly.\n\n**Cause.** The coordinator kept one record of the last join's outcome,\nand the next serve could replace it one poll later. After that nobody\nanswered the first joiner.\n\n**Fix.**\n\n- **A joiner is always answered.** The coordinator keeps the last\noutcome per joiner address and answers every repeated snapshot ack from\nit, even while another join is being served.\n- **After a commit, the next serve waits** until the joiner has sent\ninput from its first live frame and every running survivor has\nacknowledged. The wait is bounded by the serve timeout, so a peer that\nnever answers cannot block other joins for good.\n- **A commit now also requires a later snapshot frame for the next\nserve**, as an abort already did. Survivors order attempts by frame\nalone.\n\n**Evidence.** Seven new tests. The commit-loss tests failed on the\nunfixed code (recorded in #1148). Each of nine hand-made mutations of\nthe new logic fails at least one of them.\n\nThe first version of this fix treated a new `JoinRequest` as proof that\nthe joiner had heard an abort. A fresh-context reviewer broke it with a\nrequest that was already in flight, so that evidence is gone. The\nreviewer re-ran 40 variants of that case on this version and every\njoiner completed.\n\nThis work also found #1170 (silent desync, merged in #1171) and #1169 (a\njoiner can tear itself down when another slot is dead; open).\n\n**CAP:** PC/EC as before. The change delays a join and never guesses an\noutcome. **Risk.** Queued joins can start later after a commit.\n**Rollback.** Revert; no wire change.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `npeer_next_serve_*` (5 tests) and `npeer_joiner_hears_*` (2 tests) in\n`src/sessions/p2p_session/tests.rs`\n\n**Manual testing performed, on the final tree:**\n\n- `cargo tfull` 4,160 passed; nextest with `tokio,json,hot-join` 4,145\npassed; doctests; script tests 3,675 passed, 2 skipped.\n- Rustdoc with `-D warnings`; public API census unchanged; model impact\nnone; changelog, doc-claims and link checks; full agent preflight.\n\n## Related Issues\n\nFixes #1148. Relates to #1169, #1170.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-24T00:36:50Z",
-          "tree_id": "a10b26252351d3757042251fa358c27f9e731f0f",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6705f87d44be60b9fefe9193ae47e86aa34b30fc"
-        },
-        "date": 1798073487911,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26048,
-            "range": "± 1738",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14184,
-            "range": "± 1709",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 480,
-            "range": "± 37",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 601,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5438,
-            "range": "± 578",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5443,
             "range": "± 203",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "40d4953814f1f2b8f493267938ea042914d9a839",
+          "message": "test(simulation): build on Rust 1.86 again (#1305) (#1323)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n`main` is red: `MSRV Check` fails since #1318 ([run\n52822590371](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/52822590371)).\nOne test keeps a reference to a temporary value inside\n`Some((&[pair][..], …))`. New Rust versions keep that value alive for\nlong enough, Rust 1.86 does not. Now the value has its own `let`.\n\nOnly a test is affected. The library itself builds on 1.86.\n\n## Root cause\n\n- **Class:** a check that runs only after the merge (#1311). The PR\nchecks of #1318 were green, because none of them builds with the oldest\nsupported Rust.\n- **Other places:** all targets build on 1.86 now, with the default\nfeatures and with `--workspace --features tokio,json`.\n- **Guard:** the existing `MSRV Check`. Whether it should block a merge\nis the open question in #1311. It took 56 s here.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Testing\n\n- Red on main: `RUSTUP_TOOLCHAIN=1.86 cargo check --all-targets` fails\nwith E0716. Green here.\n- The changed test passes, and Clippy has no warnings.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T19:53:23Z",
+          "tree_id": "0b90602b6206e2896513fec78ef1a1593520c3d1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/40d4953814f1f2b8f493267938ea042914d9a839"
+        },
+        "date": 1798661483877,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 44288,
+            "range": "± 464",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26116,
+            "range": "± 501",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 871,
+            "range": "± 24",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 870,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6989,
+            "range": "± 271",
             "unit": "ns/iter"
           }
         ]
