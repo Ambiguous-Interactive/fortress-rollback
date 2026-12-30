@@ -70,10 +70,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-cargo-tool

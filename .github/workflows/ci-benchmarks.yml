@@ -8,6 +8,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain.toml'
+      - '.github/actions/install-rust/**'
       - '**.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
@@ -39,10 +41,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Configure sccache
         id: sccache
@@ -197,10 +197,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Configure sccache
         id: sccache
@@ -334,10 +332,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: stable
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
 
       - name: Configure sccache
         id: sccache

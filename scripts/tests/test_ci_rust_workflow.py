@@ -467,7 +467,7 @@ def test_big_endian_runtime_lane_is_narrow_and_uses_s390x_qemu() -> None:
     assert "qemu-s390x" in env["CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER"]
 
     rust_step = next(
-        step for step in job["steps"] if step.get("name") == "Install Rust toolchain"
+        step for step in job["steps"] if step.get("name") == "Install the pinned Rust"
     )
     assert rust_step["with"]["targets"] == "s390x-unknown-linux-gnu"
 

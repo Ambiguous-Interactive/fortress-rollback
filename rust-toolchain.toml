@@ -1,6 +1,6 @@
 [toolchain]
-# Keep local formatting and lint output aligned with the stable toolchain used
-# by CI. Bump intentionally after validating the full local and CI tiers.
-channel = "stable"
+# CI installs exactly this version. Dependabot opens a pull request for a new one, and that runs all
+# lanes. `CI - Newest Rust` tests the newest stable version, but blocks nothing (#1303).
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

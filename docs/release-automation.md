@@ -33,6 +33,18 @@ The decision is derived from durable state: the latest annotated `vX.Y.Z` tag, `
 `CHANGELOG.md`, crates.io, GitHub Releases, and any open `release/vX.Y.Z` PR. It never relies on
 labels or a previous workflow run's memory.
 
+## The release waits for green nightly lanes
+
+Before it prepares a release, the conductor runs `scripts/release/nightly_gate.py`. The release waits
+(`skip`) until the newest finished run of each nightly lane succeeded on a commit with the same `src/`:
+network, simulation, and fuzz. Every run tests new seeds, so a later failure on the same code counts. The
+next weekly run tries again. The manual `Release - Prepare PR` workflow fails instead, and its dry run only
+reports. To try the check without a release:
+
+```bash
+python3 scripts/release/nightly_gate.py --repository OWNER/REPO --branch main
+```
+
 ## Controls and kill switches
 
 When enabled and a release is due, the conductor uses the same prepare, merge, and publish path.

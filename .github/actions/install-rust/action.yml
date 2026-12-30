@@ -1,0 +1,28 @@
+name: "Install the pinned Rust version"
+description: "Installs the exact version that rust-toolchain.toml names, with bounded retries"
+
+inputs:
+  components:
+    description: "Comma-separated rustup components to install"
+    required: false
+    default: ""
+  targets:
+    description: "Comma-separated rustup targets to install"
+    required: false
+    default: ""
+
+outputs:
+  toolchain:
+    description: "The version that rust-toolchain.toml names"
+    value: ${{ steps.install.outputs.toolchain }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the version from rust-toolchain.toml
+      id: install
+      shell: bash
+      env:
+        REQUESTED_COMPONENTS: ${{ inputs.components }}
+        REQUESTED_TARGETS: ${{ inputs.targets }}
+      run: bash "${GITHUB_ACTION_PATH}/install.sh"

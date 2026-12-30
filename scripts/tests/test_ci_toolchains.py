@@ -914,3 +914,92 @@ def test_extensionless_release_pin_triggers_documentation_script_tests() -> None
         patterns = on_block[event]["paths"]
         assert ".github/actions/install-pinned-release/**" in patterns
         assert any(fnmatchcase(relative_pin, pattern) for pattern in patterns)
+
+
+def test_blocking_jobs_install_the_rust_version_of_the_repository() -> None:
+    """A new Rust version arrives as a pull request, never on its own (#1303)."""
+    pin = (REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+    assert re.search(r'^channel = "\d+\.\d+\.\d+"$', pin, re.MULTILINE)
+    floating = re.compile(
+        r"toolchain:\s*['\"]?(?:stable|beta)|\+(?:stable|beta)\b"
+        r"|RUSTUP_TOOLCHAIN[:=]\s*['\"]?(?:stable|beta)"
+        r"|\brustup\b[^\n]*\b(?:stable|beta)\b"
+    )
+    files = [*WORKFLOWS.glob("*.yml"), *(REPO_ROOT / ".github/actions").glob("*/*")]
+    found = {
+        path.name
+        for path in files
+        if path.is_file() and floating.search(path.read_text(encoding="utf-8"))
+    }
+    assert found == {"ci-newest-rust.yml"}, "only the advice job may use the newest Rust"
+
+
+def test_jobs_with_the_semver_action_do_not_let_it_install_rust() -> None:
+    for path in WORKFLOWS.glob("*.yml"):
+        for job in _load_yaml(path).get("jobs", {}).values():
+            for step in job.get("steps", []):
+                if "cargo-semver-checks-action@" in str(step.get("uses", "")):
+                    assert step["with"]["rust-toolchain"] == "manual"
+
+
+def test_dependabot_proposes_new_rust_versions() -> None:
+    config = _load_yaml(REPO_ROOT / ".github" / "dependabot.yml")
+    updates = [
+        (update["package-ecosystem"], update["directory"])
+        for update in config["updates"]
+    ]
+    assert ("rust-toolchain", "/") in updates
+
+
+@pytest.mark.parametrize(
+    ("pin", "attempts", "installed"),
+    [
+        ('channel = "1.101.0"\n', 2, True),
+        ('channel = "1.101.0"\n', 0, False),
+        ('channel = "stable"\n', 1, False),
+        ('channel = "1.101"\n', 1, False),
+        ("", 1, False),
+    ],
+)
+def test_install_rust_reads_the_pin_and_retries(
+    tmp_path: Path, pin: str, attempts: int, installed: bool
+) -> None:
+    (tmp_path / "rust-toolchain.toml").write_text(f"[toolchain]\n{pin}")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    log = tmp_path / "log"
+    rustup = fake_bin / "rustup"
+    rustup.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{log}"\n'
+        '[ "$1 $2" != "toolchain install" ] && exit 0\n'
+        f'[ "$(grep -c "^toolchain install" "{log}")" -eq {attempts} ]\n'
+    )
+    sleep = fake_bin / "sleep"
+    sleep.write_text("#!/usr/bin/env bash\n")
+    for tool in (rustup, sleep):
+        tool.chmod(0o755)
+    output = tmp_path / "output"
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / ".github/actions/install-rust/install.sh")],
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "GITHUB_OUTPUT": str(output),
+            "REQUESTED_COMPONENTS": "clippy, rustfmt",
+            "REQUESTED_TARGETS": "wasm32-unknown-unknown",
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is installed, result.stdout + result.stderr
+    if installed:
+        assert output.read_text() == "toolchain=1.101.0\n"
+        assert log.read_text().splitlines()[-3:] == [
+            "toolchain install 1.101.0 --profile minimal --no-self-update "
+            "--component clippy --component rustfmt --target wasm32-unknown-unknown",
+            "default 1.101.0",
+            "run 1.101.0 rustc --version --verbose",
+        ]

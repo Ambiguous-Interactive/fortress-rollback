@@ -77,9 +77,7 @@ def test_probe_job_runs_on_linux_with_a_bounded_timeout() -> None:
     assert workflow["permissions"] == {"contents": "read"}
 
     rust_step = _step_by_name(job, "Install Rust toolchain with WASM target")
-    assert rust_step["uses"].startswith("dtolnay/rust-toolchain@")
-    assert re.fullmatch(r"[0-9a-f]{40}", rust_step["uses"].split("@", 1)[1])
-    assert rust_step["with"]["toolchain"] == "stable"
+    assert rust_step["uses"] == "./.github/actions/install-rust"
     assert rust_step["with"]["targets"] == TARGET_EXPRESSION
 
 

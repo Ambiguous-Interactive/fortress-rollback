@@ -80,10 +80,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+      - name: Install the pinned Rust
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
@@ -183,9 +182,8 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain with WASM targets
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: stable
           targets: wasm32-unknown-unknown,wasm32-unknown-emscripten
           components: clippy
 

@@ -709,13 +709,10 @@ def test_version_sync_preserves_check_name_and_runs_full_lock_checker() -> None:
     toolchain = [
         index
         for index, step in enumerate(steps)
-        if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")
+        if step.get("uses") == "./.github/actions/install-rust"
     ]
     assert len(toolchain) == 1, "the job installs Rust exactly once"
     assert toolchain[0] < lock_check, "Rust is installed before the lock check"
-    install = steps[toolchain[0]]
-    assert re.fullmatch(r"dtolnay/rust-toolchain@[0-9a-f]{40}", install["uses"])
-    assert install.get("with", {}).get("toolchain") == "stable"
 
 
 def test_loom_ci_enforces_locked_release_test() -> None:
@@ -792,7 +789,11 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
 
 
 PREPARE_CALL_PATH = "./.github/workflows/release-prepare.yml"
-PREPARE_WRITE_SCOPES = {"contents": "write", "pull-requests": "write"}
+PREPARE_WRITE_SCOPES = {
+    "contents": "write",
+    "pull-requests": "write",
+    "actions": "read",
+}
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -1067,7 +1068,7 @@ def test_weekly_prepare_permission_contract_reports_missing_called_job() -> None
 def test_weekly_prepare_permission_contract_rejects_caller_subset_drift() -> None:
     weekly = _load_workflow(WEEKLY.read_text(encoding="utf-8"))
     del weekly["jobs"]["prepare"]["permissions"]["contents"]
-    caller_grant = {"pull-requests": "write"}
+    caller_grant = {"pull-requests": "write", "actions": "read"}
 
     violations = _prepare_permission_violations(
         yaml.safe_dump(weekly, sort_keys=False),
