@@ -397,14 +397,36 @@ def test_windows_miri_misc_lane_is_split_without_coverage_gaps() -> None:
     assert skips(lane_c) == dedicated | {"input_queue::", "error::", "tests::"}
 
 
-def test_macos_miri_core_lane_is_split_without_coverage_gaps() -> None:
-    """The macOS core modules run in two shards, matching Windows.
+@pytest.mark.parametrize("platform", ["Linux", "Windows", "macOS"])
+def test_miri_sessions_lane_is_split_without_coverage_gaps(platform: str) -> None:
+    """One sessions job hit the 30-minute limit on every platform.
 
-    One `sessions:: network:: sync_layer::` shard ran 19 to 30 minutes against
-    the 30-minute cap and timed out on main as tests were added. Splitting it
-    keeps each shard well under the cap; the misc shard still skips exactly
-    the modules the dedicated shards run.
+    Job B must skip exactly the tests that job A runs.
     """
+    workflow = _load_ci_rust_workflow()
+    lanes = {
+        entry["name"]: entry
+        for entry in workflow["jobs"]["miri"]["strategy"]["matrix"]["include"]
+        if entry["name"].startswith(f"{platform} - sessions")
+    }
+    assert set(lanes) == {f"{platform} - sessions A", f"{platform} - sessions B"}
+    lane_a = lanes[f"{platform} - sessions A"]
+    lane_b = lanes[f"{platform} - sessions B"]
+    assert (lane_a["os"], lane_a["seeds"]) == (lane_b["os"], lane_b["seeds"])
+
+    slow = ["--skip", "property_tests", "--skip", "concurrent"]
+    only_a = lane_a["test_filter"].split()
+    assert only_a
+    assert all(name.startswith("sessions::") for name in only_a)
+    assert lane_a["skip_filter"].split() == slow
+    assert lane_b["test_filter"] == "sessions::"
+    assert lane_b["skip_filter"].split() == slow + [
+        word for name in only_a for word in ("--skip", name)
+    ]
+
+
+def test_macos_miri_core_lane_is_split_without_coverage_gaps() -> None:
+    """The misc shard skips exactly the modules that the dedicated shards run."""
     workflow = _load_ci_rust_workflow()
     miri_job = workflow["jobs"]["miri"]
 
@@ -413,11 +435,15 @@ def test_macos_miri_core_lane_is_split_without_coverage_gaps() -> None:
         for entry in miri_job["strategy"]["matrix"]["include"]
         if entry["os"] == "macos-latest"
     }
-    assert set(lanes) == {"macOS - sessions", "macOS - network", "macOS - misc"}
+    assert set(lanes) == {
+        "macOS - sessions A",
+        "macOS - sessions B",
+        "macOS - network",
+        "macOS - misc",
+    }
     for lane in lanes.values():
         assert lane["seeds"] == "0..1"
 
-    assert lanes["macOS - sessions"]["test_filter"].split() == ["sessions::"]
     assert lanes["macOS - network"]["test_filter"].split() == ["network::", "sync_layer::"]
     assert lanes["macOS - misc"]["test_filter"] == ""
 
@@ -426,7 +452,6 @@ def test_macos_miri_core_lane_is_split_without_coverage_gaps() -> None:
         return {words[index + 1] for index, word in enumerate(words) if word == "--skip"}
 
     slow = {"property_tests", "concurrent"}
-    assert skips(lanes["macOS - sessions"]) == slow
     assert skips(lanes["macOS - network"]) == slow
     assert skips(lanes["macOS - misc"]) == slow | {"sessions::", "network::", "sync_layer::"}
 
