@@ -277,7 +277,7 @@ jobs:
   # 2. Loom provides better concurrency verification for these tests
   # 3. Only 3 tests affected: test_collecting_observer_concurrent_*
   #
-  # Test distribution (from analysis, ~951 unit tests after excluding slow tests):
+  # Test distribution (from an old analysis; sessions:: had 999 tests on 2026-12-30):
   # - sessions:: ~253 tests (27%)
   # - network:: ~225 tests (24%)
   # - sync_layer:: ~96 tests (10%)
@@ -289,12 +289,12 @@ jobs:
   # macOS "misc" runs 377 tests (includes input_queue:: too); Windows splits misc three ways
   #
   # Platform strategy:
-  # - Linux: 4 jobs with 2 seeds for race detection, full coverage
-  #   (input_queue + sync_layer split into separate job for balanced load)
+  # - Linux: 5 jobs with 2 seeds for race detection, full coverage
+  #   (sessions split two ways; network; input_queue + sync_layer; misc)
   # - Windows: 6 jobs with 1 seed, platform-specific UB detection
-  #   (sessions; network + sync_layer; misc split three ways)
-  # - macOS: 3 jobs with 1 seed, platform-specific UB detection
-  #   (sessions; network + sync_layer; misc)
+  #   (sessions split two ways; network + sync_layer; misc split three ways)
+  # - macOS: 4 jobs with 1 seed, platform-specific UB detection
+  #   (sessions split two ways; network + sync_layer; misc)
   #
   # Big-endian wire-format coverage runs in the dedicated narrow
   # `big-endian-runtime` lane below (s390x QEMU), alongside the host-native
@@ -306,7 +306,7 @@ jobs:
   # Performance notes:
   # - Property tests are 50-300x slower under Miri (skipped, use proptest directly)
   # - Concurrent tests are extremely slow under Miri (skipped, use loom instead)
-  # - Total: 13 jobs, sharded so each has headroom under the 30-minute cap for hosted-runner variance
+  # - Total: 15 jobs, sharded so each has headroom under the 30-minute cap for hosted-runner variance
   miri:
     name: Miri (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -316,32 +316,39 @@ jobs:
       matrix:
         include:
           # ============================================================
-          # Linux jobs (2 seeds each, 4 jobs total)
+          # Linux jobs (2 seeds each, 5 jobs total)
           # Skip: property_tests (slow), concurrent (use loom instead)
           # ============================================================
 
-          # Linux Job 1: Sessions module (~253 tests)
-          - name: Linux - sessions
+          # Linux Jobs 1 and 2: Sessions, split like Windows below. One job
+          # hit the 30-minute limit in the merge queue.
+          - name: Linux - sessions A
+            os: ubuntu-latest
+            seeds: "0..2"
+            test_filter: "sessions::p2p_session::tests::a sessions::p2p_session::tests::b sessions::p2p_session::tests::c sessions::p2p_session::tests::d sessions::p2p_session::tests::e sessions::p2p_session::tests::f"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          - name: Linux - sessions B
             os: ubuntu-latest
             seeds: "0..2"
             test_filter: "sessions::"
-            skip_filter: "--skip property_tests --skip concurrent"
+            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f"
 
-          # Linux Job 2: Network module (~225 tests)
+          # Linux Job 3: Network module (~225 tests)
           - name: Linux - network
             os: ubuntu-latest
             seeds: "0..2"
             test_filter: "network::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # Linux Job 3: Input queue + sync_layer (~154 tests)
+          # Linux Job 4: Input queue + sync_layer (~154 tests)
           - name: Linux - queues
             os: ubuntu-latest
             seeds: "0..2"
             test_filter: "input_queue:: sync_layer::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # Linux Job 4: Everything else (~319 tests)
+          # Linux Job 5: Everything else (~319 tests)
           # Covers: error::, hash::, rng::, checksum::, time_sync::,
           #         telemetry::, frame_info::, sync::, rle::, tests::
           - name: Linux - misc
@@ -402,26 +409,31 @@ jobs:
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip sync_layer:: --skip input_queue:: --skip error:: --skip tests::"
 
           # ============================================================
-          # macOS jobs (1 seed each, 3 jobs total)
+          # macOS jobs (1 seed each, 4 jobs total)
           # ============================================================
 
-          # macOS Job 1: Sessions module. One shard for sessions, network
-          # and sync_layer ran 19 to 30 minutes against the 30-minute cap
-          # and timed out on main, so it is split like Windows.
-          - name: macOS - sessions
+          # macOS Jobs 1 and 2: Sessions, split like Windows. One job took 23
+          # to 29 minutes and then hit the 30-minute limit on main.
+          - name: macOS - sessions A
+            os: macos-latest
+            seeds: "0..1"
+            test_filter: "sessions::p2p_session::tests::a sessions::p2p_session::tests::b sessions::p2p_session::tests::c sessions::p2p_session::tests::d sessions::p2p_session::tests::e sessions::p2p_session::tests::f"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          - name: macOS - sessions B
             os: macos-latest
             seeds: "0..1"
             test_filter: "sessions::"
-            skip_filter: "--skip property_tests --skip concurrent"
+            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f"
 
-          # macOS Job 2: Network + sync layer modules
+          # macOS Job 3: Network + sync layer modules
           - name: macOS - network
             os: macos-latest
             seeds: "0..1"
             test_filter: "network:: sync_layer::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # macOS Job 3: Everything else (~377 tests)
+          # macOS Job 4: Everything else (~377 tests)
           - name: macOS - misc
             os: macos-latest
             seeds: "0..1"
