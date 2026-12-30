@@ -60,9 +60,11 @@ impl NonBlockingSocket<SocketAddr> for RemovalLieSocket {
 
     fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
         let messages = self.inner.receive_all_messages();
-        let misled = u16::try_from(self.options.victims[0]).expect("small");
-        for (_, message) in &messages {
-            self.two_cuts.hear(message, misled);
+        if let Some(&misled) = self.options.victims.first() {
+            let misled = u16::try_from(misled).expect("small");
+            for (_, message) in &messages {
+                self.two_cuts.hear(message, misled);
+            }
         }
         messages
     }
