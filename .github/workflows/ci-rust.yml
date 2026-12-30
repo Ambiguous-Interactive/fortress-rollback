@@ -26,6 +26,7 @@ on:
       - 'tests/wasm-browser-smoke/**'
       - '.github/actions/install-pinned-nightly/**'
       - '.github/actions/setup-rust-cache/**'
+      - '.github/workflows/ci-msrv.yml'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-wasm-runtime.yml'
   # A new Rust version must pass every lane before it merges (#1303).
@@ -507,55 +508,14 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-disable-isolation -Zmiri-many-seeds=${{ matrix.seeds }} -Zmiri-symbolic-alignment-check"
 
-  # MSRV (Minimum Supported Rust Version) verification
+  # MSRV (Minimum Supported Rust Version) verification. Pull requests and merge
+  # groups run it in the required `CI Gate` (#1311).
   msrv-check:
     name: MSRV Check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Extract MSRV from Cargo.toml
-        id: cargo-msrv
-        run: |
-          MSRV=$(grep -E '^rust-version\s*=' Cargo.toml | sed 's/.*"\([^"]*\)".*/\1/')
-          echo "msrv=$MSRV" >> "$GITHUB_OUTPUT"
-          echo "Cargo.toml MSRV: $MSRV"
-
-      - name: Extract Rust version from Dockerfile
-        id: docker-rust
-        run: |
-          DOCKER_RUST=$(grep -E '^FROM rust:' docker/Dockerfile | sed 's/FROM rust:\([0-9.]*\).*/\1/')
-          echo "docker_rust=$DOCKER_RUST" >> "$GITHUB_OUTPUT"
-          echo "Dockerfile Rust: $DOCKER_RUST"
-
-      - name: Verify MSRV matches Dockerfile
-        run: |
-          CARGO_MSRV="${{ steps.cargo-msrv.outputs.msrv }}"
-          DOCKER_RUST="${{ steps.docker-rust.outputs.docker_rust }}"
-
-          if [ "$CARGO_MSRV" != "$DOCKER_RUST" ]; then
-            echo "❌ ERROR: MSRV mismatch!"
-            echo "  Cargo.toml rust-version: $CARGO_MSRV"
-            echo "  Dockerfile Rust version: $DOCKER_RUST"
-            echo ""
-            echo "The Dockerfile Rust version must match the Cargo.toml rust-version."
-            echo "Update either docker/Dockerfile or Cargo.toml to fix this."
-            exit 1
-          fi
-
-          echo "✅ MSRV versions match: $CARGO_MSRV"
-
-      - name: Install MSRV toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
-        with:
-          toolchain: ${{ steps.cargo-msrv.outputs.msrv }}
-
-      - name: Verify build with MSRV
-        run: cargo check --all-targets
-        env:
-          RUSTUP_TOOLCHAIN: ${{ steps.cargo-msrv.outputs.msrv }}
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    uses: ./.github/workflows/ci-msrv.yml
+    permissions:
+      contents: read
 
   # Feature flag combinations check
   feature-checks:

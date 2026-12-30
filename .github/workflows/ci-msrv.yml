@@ -1,0 +1,71 @@
+name: MSRV
+
+# Builds with the oldest supported Rust, `rust-version` in Cargo.toml.
+# `ci-pr.yml` calls this from the required `CI Gate` for every pull request and
+# merge group: #1318 broke the build on Rust 1.86 and was green, because this
+# ran only after the merge (#1311). `ci-rust.yml` calls it for main, the weekly
+# schedule, and dispatch.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  run:
+    name: Run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract MSRV from Cargo.toml
+        id: cargo-msrv
+        run: |
+          MSRV=$(grep -E '^rust-version\s*=' Cargo.toml | sed 's/.*"\([^"]*\)".*/\1/')
+          echo "msrv=$MSRV" >> "$GITHUB_OUTPUT"
+          echo "Cargo.toml MSRV: $MSRV"
+
+      - name: Extract Rust version from Dockerfile
+        id: docker-rust
+        run: |
+          DOCKER_RUST=$(grep -E '^FROM rust:' docker/Dockerfile | sed 's/FROM rust:\([0-9.]*\).*/\1/')
+          echo "docker_rust=$DOCKER_RUST" >> "$GITHUB_OUTPUT"
+          echo "Dockerfile Rust: $DOCKER_RUST"
+
+      - name: Verify MSRV matches Dockerfile
+        run: |
+          CARGO_MSRV="${{ steps.cargo-msrv.outputs.msrv }}"
+          DOCKER_RUST="${{ steps.docker-rust.outputs.docker_rust }}"
+
+          if [ "$CARGO_MSRV" != "$DOCKER_RUST" ]; then
+            echo "❌ ERROR: MSRV mismatch!"
+            echo "  Cargo.toml rust-version: $CARGO_MSRV"
+            echo "  Dockerfile Rust version: $DOCKER_RUST"
+            echo ""
+            echo "The Dockerfile Rust version must match the Cargo.toml rust-version."
+            echo "Update either docker/Dockerfile or Cargo.toml to fix this."
+            exit 1
+          fi
+
+          echo "✅ MSRV versions match: $CARGO_MSRV"
+
+      - name: Install MSRV toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
+        with:
+          toolchain: ${{ steps.cargo-msrv.outputs.msrv }}
+
+      - name: Verify build with MSRV
+        run: cargo check --all-targets
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.cargo-msrv.outputs.msrv }}
+
+      # Code behind a feature can need a newer Rust too.
+      - name: Verify build with MSRV (all crates and features)
+        run: cargo check --workspace --all-targets --features tokio,json,hot-join
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.cargo-msrv.outputs.msrv }}
