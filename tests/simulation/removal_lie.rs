@@ -242,7 +242,8 @@ fn an_honest_removal_takes_as_long_as_before() {
 fn two_that_lose_each_other_do_not_each_win_a_removal() {
     for start in (240..340).step_by(20) {
         for pair in [[0, 1], [0, 3], [1, 2], [2, 3]] {
-            let outage = Some((&[pair][..], start..690));
+            let pairs = [pair];
+            let outage = Some((&pairs[..], start..690));
             let trouble = play_with_outage(5, 1, None, &[], outage).trouble;
             let trouble = trouble.unwrap_or_default();
             assert!(!trouble.contains("SPLIT"), "{pair:?} at {start}: {trouble}");
