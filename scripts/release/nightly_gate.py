@@ -43,6 +43,7 @@ class Run:
     started_at: str
     """When its newest attempt began. Somebody may start an old run again."""
     url: str
+    attempt: int = 1
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,10 @@ def judge(
         same = [run for run in runs if code_of(run.head_sha) == code]
         finished = [run for run in same if run.conclusion in VERDICTS]
         newest = max(finished, key=lambda run: run.started_at, default=None)
-        if newest is None:
+        if any(run.attempt > 1 and not run.conclusion for run in same):
+            # Until it ends, GitHub does not show how the earlier attempt ended.
+            verdict.untested[lane] = "somebody started an old run again, and it still runs"
+        elif newest is None:
             verdict.untested[lane] = "no finished run on this code yet"
             if all(run.conclusion for run in same):
                 verdict.idle.append(lane)
@@ -153,7 +157,11 @@ def code_on_github(repository: str, commit: str) -> str | None:
 
 
 def newest_runs(repository: str, branch: str, lane: str) -> list[Run]:
-    """The newest runs of `lane` on `branch`."""
+    """The newest runs of `lane` on `branch`.
+
+    A pull request of a fork can come from a branch with the same name, and it tests a merge
+    with other code. So only the events that belong to this repository count.
+    """
     query = f"branch={branch}&per_page=50"
     path = f"repos/{repository}/actions/workflows/{lane}/runs?{query}"
     runs = json.loads(_output(["gh", "api", path])).get("workflow_runs")
@@ -165,8 +173,10 @@ def newest_runs(repository: str, branch: str, lane: str) -> list[Run]:
             conclusion=run["conclusion"] or "",
             started_at=run["run_started_at"],
             url=run["html_url"],
+            attempt=run["run_attempt"],
         )
         for run in runs
+        if run["event"] in ("schedule", "workflow_dispatch")
     ]
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import shlex
 import subprocess
@@ -169,13 +170,15 @@ def test_a_lane_that_could_not_be_started_is_tried_again() -> None:
 
 
 def test_the_newest_attempt_of_a_run_decides(monkeypatch: pytest.MonkeyPatch) -> None:
-    def answer(sha: str, conclusion: str, created: int, started: int) -> dict[str, str]:
+    def answer(sha: str, conclusion: str, created: int, started: int) -> dict[str, object]:
         return {
             "head_sha": sha,
             "conclusion": conclusion,
             "created_at": f"2026-12-0{created}T03:00:00Z",
             "run_started_at": f"2026-12-0{started}T03:00:00Z",
             "html_url": "https://example.invalid",
+            "event": "schedule",
+            "run_attempt": 1,
         }
 
     runs = [answer("a", "success", 2, 2), answer("a", "failure", 1, 3)]
@@ -183,6 +186,19 @@ def test_the_newest_attempt_of_a_run_decides(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(nightly_gate, "_output", lambda _: reply)
     lane = {"lane.yml": nightly_gate.newest_runs("o/r", "main", "lane.yml")}
     assert list(nightly_gate.judge(lane, "tree", TREES.get).red) == ["lane.yml"]
+
+    # A fork can name its branch like the default branch of this repository.
+    for run in runs:
+        run["event"] = "pull_request"
+    reply = json.dumps({"workflow_runs": runs})
+    assert nightly_gate.newest_runs("o/r", "main", "lane.yml") == []
+
+
+def test_a_failed_run_that_runs_again_does_not_leave_an_older_success() -> None:
+    again = dataclasses.replace(run("a", "", 3), attempt=2)
+    lanes = {"lane.yml": [again, run("a", "success", 2)]}
+    verdict = nightly_gate.judge(lanes, "tree", TREES.get)
+    assert (list(verdict.untested), verdict.idle) == (["lane.yml"], [])
 
 
 @pytest.mark.parametrize("start", [True, False])
@@ -208,6 +224,8 @@ def test_command_starts_the_lanes_and_knows_newer_commits(
             "conclusion": "success",
             "run_started_at": "2026-12-02T03:00:00Z",
             "html_url": "https://example.invalid",
+            "event": "workflow_dispatch",
+            "run_attempt": 1,
         }
         return json.dumps({"workflow_runs": [new] if len(started) == 3 else []})
 
