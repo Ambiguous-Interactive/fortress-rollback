@@ -380,8 +380,8 @@ What one liar can still do depends on the number of players in the match, counte
 | Players | Votes needed | One liar |
 | ---: | ---: | --- |
 | 3 | both survivors | can always stop the match, but not split it |
-| 4 | 3, or 2 (see below) | can stop it if it leads, and names two possible cuts; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s. It can split it if they do not hear each other for 1.2 s or more |
-| 5 or more | a strict majority | can stop it only if a player also cannot hear another one for about 0.7 s. In one of 576 tests with 1.8 s it split the match |
+| 4 | 3, or 2 (see below) | can stop it if it leads, and names two possible cuts; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s; or, if a connected player is removed, by a second removal that it invents. It can split it if they do not hear each other for 1.2 s or more |
+| 5 or more | a strict majority | can stop it if a player also cannot hear another one for about 0.7 s, or, if a connected player is removed, by a second removal that it invents while it leads. In one of 576 tests with 1.8 s it split the match |
 
 With any number of players it can also split the match if it alone has the last inputs (see "What is not
 covered").

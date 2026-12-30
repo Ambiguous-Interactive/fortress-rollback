@@ -2012,7 +2012,7 @@ impl<T: Config> P2PSession<T> {
         source: Option<u16>,
         acting: Option<u16>,
     ) -> Result<(), DropAbortReason> {
-        self.removal_note_rival(&prepare);
+        self.removal_note_rival(&prepare, source);
         self.removal_follow_fallback(&prepare, source);
         // Before the terminal history: a superseded operation is in both, and only this one
         // sends another abort.

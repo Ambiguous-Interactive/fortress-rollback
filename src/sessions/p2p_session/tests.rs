@@ -11083,6 +11083,20 @@ fn who_sees_two_survivors_remove_each_other_notes_the_rival() {
         winners.push(active.operation.coordinator);
     }
     assert_eq!(winners[1], winners[2]);
+
+    // One that is passed on, or names no possible removal, may be invented.
+    let mut invalid = prepare(1, 0);
+    invalid.operation.target_set_digest ^= 1;
+    for (rival, source) in [(prepare(1, 0), 3), (invalid, 1)] {
+        let mut session = five_player_majority_session(PlayerHandle::new(2));
+        for (prepare, source) in [(prepare(0, 1), 0), (rival, source)] {
+            session
+                .coordinated_drop_accept_prepare(prepare, Some(source))
+                .expect("a prepare of a peer");
+        }
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert!(!active.trust.rival);
+    }
 }
 
 /// Two of three others already voted, and nobody votes twice. So only their cut can still win, even if

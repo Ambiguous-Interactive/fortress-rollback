@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** under `ContinueWithout`, one player can no longer stop another one by reporting that somebody was removed. The report is ignored after 0.2 s if that player is still heard. Real removals take as long as before (#1283).
 - **Pre-existing:** A player on one slow link in a match of three asks for 31% fewer needless copies of inputs. A player that floods another one with such requests gets at most about 160 answers per second and author at 60 frames per second, not one per poll (#1284).
 - **Pre-existing:** spectators play on when a player who is still connected is removed, or when their host halts. The stream often ended with `SpectatorDivergence`, or stood still. Spectators of a match of two, or of a far host, trail by about one more one-way trip (#1304).
-- **Pre-existing:** with 4 or more players, one player can no longer stop the others by a false message while a player is removed. A few rare cases are left with 4. No safe rule exists for 3, but fewer such messages stop the match. Removals on good links stay as fast (#1305).
+- **Pre-existing:** with 4 or more players, one player can no longer stop the others by a false message while a player is removed. A few rare cases are left. No safe rule exists for 3, but fewer such messages stop the match. Removals on good links stay as fast (#1305).
 
 ## [0.17.0] - 2026-12-27
 

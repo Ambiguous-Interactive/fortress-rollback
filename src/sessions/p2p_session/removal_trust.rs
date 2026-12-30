@@ -192,7 +192,12 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Notes a removal of one of the participants by the target of this one.
-    pub(super) fn removal_note_rival(&mut self, prepare: &DropPrepare) {
+    pub(super) fn removal_note_rival(&mut self, prepare: &DropPrepare, source: Option<u16>) {
+        if source != Some(prepare.operation.coordinator)
+            || !self.coordinated_drop_validate_prepare(prepare)
+        {
+            return;
+        }
         if let Some(active) = self.coordinated_drop.active.as_mut() {
             let mut targets = prepare.targets.iter().map(|it| it.handle);
             active.trust.rival |= targets.any(|it| active.participants.contains(&it));
