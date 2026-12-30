@@ -250,7 +250,8 @@ def test_dependencies_and_the_rust_version_are_part_of_the_code(
 ) -> None:
     def git(*args: str) -> str:
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        command = ["git", "-C", str(tmp_path), *identity, *args]
+        options = [*identity, "-c", "commit.gpgsign=false"]
+        command = ["git", "-C", str(tmp_path), *options, *args]
         return subprocess.run(
             command, check=True, capture_output=True, text=True
         ).stdout.strip()
