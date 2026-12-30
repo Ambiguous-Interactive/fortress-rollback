@@ -1101,3 +1101,16 @@ def test_package_dry_run_builds_the_package_with_every_feature() -> None:
     assert "--no-verify" not in command
     assert "--all-features" not in command
     assert _feature_set(command) == every_feature
+
+
+def test_ci_rust_runs_its_tests_in_parallel() -> None:
+    """`--no-capture` runs one test at a time: the hot-join job hit its limit of 20 minutes."""
+    jobs = _load_ci_rust_workflow()["jobs"]
+    serial = [
+        f"{name}/{step.get('name')}"
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "nextest run" in str(step.get("run", ""))
+        and re.search(r"--no-?capture|--test-threads[= ]1\b", step["run"])
+    ]
+    assert serial == []

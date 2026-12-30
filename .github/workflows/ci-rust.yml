@@ -187,7 +187,7 @@ jobs:
           SCCACHE_IDLE_TIMEOUT: "0"
 
       - name: Run cross-platform replay fixture (native)
-        run: cargo nextest run -p fortress-replay-fixture --profile ci --no-capture
+        run: cargo nextest run -p fortress-replay-fixture --profile ci
         env:
           RUSTC_WRAPPER: ${{ steps.sccache-check.outputs.working == 'true' && 'sccache' || '' }}
           SCCACHE_GHA_ENABLED: ${{ steps.sccache-check.outputs.working == 'true' && 'true' || 'false' }}
@@ -219,7 +219,7 @@ jobs:
           cache-key: hot-join
 
       - name: Run hot-join tests
-        run: cargo nextest run --profile ci --features hot-join --no-capture
+        run: cargo nextest run --profile ci --features hot-join
 
       # `--features hot-join` on the workspace nextest run selects the root
       # package's feature only, so the fixture package's own hot-join-gated
@@ -227,7 +227,7 @@ jobs:
       # feature so the hot-join digest is also pinned natively, before the WASM
       # and Emscripten probes consume the same constant.
       - name: Run cross-platform fixture hot-join pins (native)
-        run: cargo nextest run -p fortress-replay-fixture --features hot-join --profile ci --no-capture
+        run: cargo nextest run -p fortress-replay-fixture --features hot-join --profile ci
 
       - name: Run hot-join clippy
         run: cargo clippy --workspace --all-targets --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census -- -D warnings
