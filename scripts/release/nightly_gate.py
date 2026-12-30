@@ -72,7 +72,12 @@ def judge(
         if any(run.attempt > 1 and not run.conclusion for run in same):
             # Until it ends, GitHub does not show how the earlier attempt ended.
             verdict.untested[lane] = "somebody started an old run again, and it still runs"
-        elif newest is None:
+        elif newest is None or any(
+            # GitHub hides how the attempt before the cancelled one ended.
+            run.attempt > 1 and run.started_at > newest.started_at
+            for run in same
+            if run not in finished
+        ):
             verdict.untested[lane] = "no finished run on this code yet"
             if all(run.conclusion for run in same):
                 verdict.idle.append(lane)

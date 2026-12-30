@@ -199,6 +199,11 @@ def test_a_failed_run_that_runs_again_does_not_leave_an_older_success() -> None:
     lanes = {"lane.yml": [again, run("a", "success", 2)]}
     verdict = nightly_gate.judge(lanes, "tree", TREES.get)
     assert (list(verdict.untested), verdict.idle) == (["lane.yml"], [])
+    cancelled = dataclasses.replace(again, conclusion="cancelled")
+    lanes = {"lane.yml": [cancelled, run("a", "success", 2)]}
+    assert nightly_gate.judge(lanes, "tree", TREES.get).idle == ["lane.yml"]
+    lanes["lane.yml"].append(run("a", "success", 4))
+    assert nightly_gate.judge(lanes, "tree", TREES.get).problems() == []
 
 
 @pytest.mark.parametrize("start", [True, False])

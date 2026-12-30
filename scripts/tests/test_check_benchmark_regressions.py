@@ -276,6 +276,14 @@ def test_workflow_compares_base_with_tested_merge_and_guards_harnesses() -> None
     assert 'git diff --quiet "$BASE_SHA" "$TESTED_MERGE_SHA"' in run
 
 
+def test_workflow_builds_both_sides_with_one_compiler() -> None:
+    """The base has its own rust-toolchain.toml, which can name another version."""
+    gate = _workflow_jobs()["benchmark"]
+    run = _step(gate, "Run paired Criterion regression gate")["run"]
+    chosen = run.index('RUSTUP_TOOLCHAIN="$(rustup show active-toolchain')
+    assert chosen < run.index("export RUSTUP_TOOLCHAIN") < run.index("measure() {")
+
+
 def test_workflow_gates_rle_encode_with_the_documented_threshold() -> None:
     gate = _workflow_jobs()["benchmark"]
     run = _step(gate, "Run paired Criterion regression gate")["run"]

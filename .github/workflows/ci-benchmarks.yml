@@ -102,6 +102,11 @@ jobs:
             exit 1
           fi
 
+          # Both sides use the Rust version of the tested change. Else the base
+          # follows its own rust-toolchain.toml, and this compares compilers.
+          RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d' ' -f1)"
+          export RUSTUP_TOOLCHAIN
+
           results="$PWD/benchmark-paired-results"
           rm -rf "$results"
           mkdir -p "$results"
