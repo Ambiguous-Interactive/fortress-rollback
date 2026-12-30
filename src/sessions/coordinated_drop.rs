@@ -116,6 +116,8 @@ pub(crate) struct CoordinatedDropAttempt<A> {
 pub(crate) struct RemovalTrust {
     pub(crate) cut_at: Option<web_time::Instant>,
     pub(crate) voted_at: Option<web_time::Instant>,
+    /// Since when this session waits for the inputs of the chosen donor.
+    pub(crate) donor_since: Option<(u16, web_time::Instant)>,
     /// The coordinator ended the attempt.
     pub(crate) coordinator_gave_up: bool,
     /// When the first attempt at this removal began.
@@ -124,8 +126,10 @@ pub(crate) struct RemovalTrust {
     pub(crate) certified: Option<(Frame, u64)>,
     /// Which reports each participant sent here itself.
     pub(crate) spoke: BTreeSet<(u16, DropReportStage)>,
-    /// They claimed inputs that never came.
+    /// They claimed inputs that never came, or sent false ones.
     pub(crate) distrusted: BTreeSet<u16>,
+    /// The cut that each participant last voted for.
+    pub(crate) votes: BTreeMap<u16, Frame>,
     /// The latest vote of each participant that does not match this session's.
     pub(crate) other_votes: BTreeMap<u16, (Frame, u64)>,
 }

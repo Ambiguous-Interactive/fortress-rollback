@@ -36,11 +36,12 @@ impl NonBlockingSocket<SocketAddr> for RemovalLieSocket {
             return;
         }
         let lies = removal_lies(message);
-        let Some((_, lie)) = lies.iter().find(|(name, _)| *name == self.options.lie) else {
-            return self.inner.send_to(message, addr);
-        };
-        self.inner.send_to(lie, addr);
-        if self.options.truth_too {
+        let mut told = false;
+        for (_, lie) in lies.iter().filter(|(name, _)| *name == self.options.lie) {
+            self.inner.send_to(lie, addr);
+            told = true;
+        }
+        if self.options.truth_too || !told {
             self.inner.send_to(message, addr);
         }
     }

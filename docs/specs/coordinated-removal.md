@@ -350,14 +350,20 @@ wrong word of one survivor could stop the others (#1305). Now one participant ca
 a word that does not fit is ignored:
 
 1. **Each speaks only for itself.** A report that somebody passes on counts only if its author is not
-   heard, or does not send its own.
+   heard. An inventory report also counts if the author does not send it here within 0.5 s. A copy of the
+   certificate never counts that way, because one liar could sign it for two.
 2. **A certificate needs two.** One from a participant that does not lead the removal counts once a
    second member holds the same, or if the leader is silent. If two hold it, it is final.
 3. **The leader may change its mind** about the cut until this session has voted. After that, another
    word is ignored. Nobody votes twice.
 4. **Nobody waits long.** A participant that is heard, but does not do its part within 0.5 s, is left
-   out of the decision. One that claimed inputs which never came is left out too.
-5. **A leader that does not decide is replaced** after 1 s, also if it is heard. It gets no more time by
+   out of the decision.
+5. **Claimed inputs must come.** After 0.5 s plus one round trip, and 1 s at most, one that claimed
+   inputs and did not send them is not believed. The leader then chooses the cut without it, unless
+   somebody else voted for this cut and so has the inputs. One whose inputs contradict those that this
+   session has from the player itself is not believed either. After 0.5 s every session that has the
+   inputs sends them, also after its commit.
+6. **A leader that does not decide is replaced** after 1 s, also if it is heard. It gets no more time by
    starting again. Its number for the attempt does not matter: the certificate names the removal.
 
 What one liar can still do depends on the number of players in the match, counted before the removal:
@@ -380,9 +386,14 @@ give each of the other two a different cut. The third condition stops that, beca
 sees the vote of the other. The model has no time, so it does not check this condition; the simulations
 do. With 5 players, 3 of 4 votes are safe whoever lies (`_Liar.cfg`, `_LyingCoordinator.cfg`).
 
-The simulations change every field of every removal message, one at a time, while a player crashes, and
-also invent messages in the name of others: 22,194 matches with 3 to 5 players. No two honest players
-ever got different matches. Honest removals take as long as before.
+The simulations change every field of every removal message, one at a time, while a player crashes. They
+also invent messages in the name of others, and of everybody at once. In every second match one player
+misses the last inputs, so the others must hand them over. No two honest players ever got different
+matches. Honest removals take as long as before.
+
+**What is not covered.** False inputs that nobody else has cannot be told from true ones. So a survivor
+that alone got the last inputs can make them up. If it gives different ones to different players, the
+digest shows that only for the cut frame. Below it, only the checksum exchange does.
 
 ## A halted player
 

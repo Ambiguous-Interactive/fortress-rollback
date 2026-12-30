@@ -377,6 +377,9 @@ fn invented(truth: &DropPrepare) -> Lies<MessageBody> {
                     cut_digest: if announces { 0 } else { 42 },
                     receipts: Vec::new(),
                 };
+                // The same name for several messages: they are sent together.
+                let everybody = format!("{stage_name}@{name} by everybody");
+                lies.push((everybody, MessageBody::DropReport(claim.clone())));
                 let name = format!("{stage_name}@{name} by {participant}");
                 lies.push((name, MessageBody::DropReport(claim)));
             }

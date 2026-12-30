@@ -18,18 +18,21 @@ impl<T: Config> P2PSession<T> {
         start: Frame,
         cut: Frame,
     ) -> Option<u16> {
-        active.participants.iter().copied().find(|participant| {
-            active.reports.get(participant).is_some_and(|report| {
-                active.targets.iter().all(|target| {
-                    report
-                        .receipts
-                        .iter()
-                        .find(|receipt| receipt.target == target.handle)
-                        .is_some_and(|receipt| {
-                            receipt.available_from <= start && receipt.contiguous_through >= cut
-                        })
+        let distrusted = &active.trust.distrusted;
+        let mut trusted = active.participants.iter().copied();
+        trusted.find(|participant| {
+            !distrusted.contains(participant)
+                && active.reports.get(participant).is_some_and(|report| {
+                    active.targets.iter().all(|target| {
+                        report
+                            .receipts
+                            .iter()
+                            .find(|receipt| receipt.target == target.handle)
+                            .is_some_and(|receipt| {
+                                receipt.available_from <= start && receipt.contiguous_through >= cut
+                            })
+                    })
                 })
-            })
         })
     }
 
@@ -341,9 +344,10 @@ impl<T: Config> P2PSession<T> {
     /// Ready.
     pub(super) fn coordinated_drop_accept_backfill(
         &mut self,
-        _source_participant: u16,
+        source_participant: u16,
         backfill: DropBackfill,
     ) -> Result<(), DropAbortReason> {
+        let now = self.coordinated_drop_now();
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return Ok(());
         };
@@ -393,7 +397,11 @@ impl<T: Config> P2PSession<T> {
             // stale or from another layout; the donor retries the canonical one.
             return Ok(());
         }
-        if !active.participants.contains(&backfill.donor) {
+        if !active.participants.contains(&backfill.donor)
+            || active.trust.distrusted.contains(&backfill.donor)
+            || (source_participant != backfill.donor
+                && Self::removal_hears(&self.player_reg, backfill.donor, now))
+        {
             // Only an operation participant can donate its history.
             return Ok(());
         }
@@ -695,16 +703,18 @@ impl<T: Config> P2PSession<T> {
                     inputs.push(PlayerInput::new(frame, input));
                 }
                 let handle = PlayerHandle::new(usize::from(target.handle));
-                self.sync_layer
-                    .install_missing_backfill(handle, &inputs)
-                    .map_err(|error| match error {
-                        crate::sync_layer::TransactionalHistoryError::Queue {
-                            source:
-                                crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
-                            ..
-                        } => DropAbortReason::ConflictingHistory,
-                        _ => DropAbortReason::MissingHistory,
-                    })?;
+                match self.sync_layer.install_missing_backfill(handle, &inputs) {
+                    Ok(_) => {},
+                    // This session has other inputs from the player itself. Another donor may agree.
+                    Err(crate::sync_layer::TransactionalHistoryError::Queue {
+                        source: crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
+                        ..
+                    }) => {
+                        self.removal_reject_donor(chunk.donor, source_participant);
+                        return Ok(());
+                    },
+                    Err(_) => return Err(DropAbortReason::MissingHistory),
+                }
             }
             self.coordinated_drop_backfill_chunks =
                 self.coordinated_drop_backfill_chunks.saturating_add(1);

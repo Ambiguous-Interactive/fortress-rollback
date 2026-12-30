@@ -6,15 +6,17 @@
 
 use super::{CoordinatedDropAttempt, P2PSession, PlayerHandle, UdpProtocol};
 use crate::network::messages::{
-    DropCommit, DropOperationId, DropPrepare, DropReceipt, DropReportStage, DropTarget,
+    DropAbortReason, DropCommit, DropOperationId, DropPrepare, DropReceipt, DropReport,
+    DropReportStage, DropTarget,
 };
+use crate::network::protocol::DropControlMessage;
 use crate::sessions::coordinated_drop::{
     fallback_coordinator, reset_backfill_grid, CoordinatedDropPhase,
     COORDINATED_DROP_FALLBACK_GRACE,
 };
 use crate::sessions::player_registry::PlayerRegistry;
 use crate::sessions::ready_transcripts::ReadyTranscripts;
-use crate::{Config, PlayerType};
+use crate::{Config, Frame, PlayerType};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -27,29 +29,35 @@ const FORGET_TRY_AFTER: Duration = Duration::from_secs(5);
 const HEARD_WITHIN: Duration = Duration::from_millis(200);
 
 impl<T: Config> P2PSession<T> {
+    fn removal_endpoint(
+        player_reg: &PlayerRegistry<T>,
+        participant: u16,
+    ) -> Option<&UdpProtocol<T>> {
+        let handle = PlayerHandle::new(usize::from(participant));
+        match player_reg.handles.get(&handle) {
+            Some(PlayerType::Remote(addr)) => player_reg.remotes.get(addr),
+            _ => None,
+        }
+    }
+
     /// Whether the packets of `participant` arrive here now.
     pub(super) fn removal_hears(
         player_reg: &PlayerRegistry<T>,
         participant: u16,
         now: Instant,
     ) -> bool {
-        let handle = PlayerHandle::new(usize::from(participant));
-        let Some(PlayerType::Remote(addr)) = player_reg.handles.get(&handle) else {
-            return false;
-        };
-        player_reg
-            .remotes
-            .get(addr)
-            .is_some_and(|it: &UdpProtocol<T>| {
-                it.is_running()
-                    && !it.has_reported_disconnect()
-                    && now.saturating_duration_since(it.last_heard()) <= HEARD_WITHIN
-            })
+        Self::removal_endpoint(player_reg, participant).is_some_and(|it| {
+            it.is_running()
+                && !it.has_reported_disconnect()
+                && now.saturating_duration_since(it.last_heard()) <= HEARD_WITHIN
+        })
     }
 
     /// Whether to ignore what `source` reports in the name of `author`: the author's own copies
-    /// arrive, so a relay adds nothing but a chance to lie. If they do not come although the author
-    /// is heard, it may keep them from this session only, and the relay helps.
+    /// arrive, so a relay adds nothing but a chance to lie. If its inventory does not come although
+    /// the author is heard, it may keep that from this session only, and the relay helps. A vote is
+    /// never taken that way, because the author may not have voted, and a certificate never comes
+    /// from a relay: one liar could sign it for two.
     pub(super) fn removal_ignores_relay(
         &mut self,
         author: u16,
@@ -67,15 +75,12 @@ impl<T: Config> P2PSession<T> {
             active.trust.spoke.insert((author, stage));
             return false;
         }
-        let expected = if stage == DropReportStage::Inventory {
-            Some(active.started_at)
-        } else {
-            active.trust.voted_at
-        };
+        let late = stage == DropReportStage::Inventory
+            && Self::removal_waited(Some(active.started_at), now);
         author == active.local_participant
+            || stage == DropReportStage::Committed
             || active.trust.spoke.contains(&(author, stage))
-            || (Self::removal_hears(&self.player_reg, author, now)
-                && !Self::removal_waited(expected, now))
+            || (Self::removal_hears(&self.player_reg, author, now) && !late)
     }
 
     /// Whether the word of `source` alone may decide the active removal.
@@ -303,6 +308,136 @@ impl<T: Config> P2PSession<T> {
         reset_backfill_grid(active);
     }
 
+    pub(super) fn removal_note_vote(&mut self, report: &DropReport) {
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return;
+        };
+        if active.operation == report.operation && active.participants.contains(&report.participant)
+        {
+            active.trust.votes.insert(report.participant, report.cut);
+        }
+    }
+
+    /// Whether this session sends the missing inputs too, although it is not the chosen donor.
+    pub(super) fn removal_must_help(
+        &self,
+        targets: &[DropTarget],
+        start: Option<Frame>,
+        cut: Frame,
+    ) -> bool {
+        let now = self.coordinated_drop_now();
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return false;
+        };
+        let has_voted =
+            |it: &u16| *it == active.local_participant || active.trust.votes.get(it) == Some(&cut);
+        Self::removal_waited(active.trust.cut_at, now)
+            && !active.participants.iter().all(has_voted)
+            && start
+                .is_some_and(|start| self.coordinated_drop_local_can_donate(targets, start, cut))
+    }
+
+    /// Sends the inputs from `start` to `cut`. `announce` it first, so that receivers can attribute
+    /// the chunks; a donor from the inventory reports needs no announcement.
+    pub(super) fn removal_donate(
+        &mut self,
+        operation: DropOperationId,
+        targets: &[DropTarget],
+        start: Frame,
+        cut: Frame,
+        announce: bool,
+    ) -> Result<(), DropAbortReason> {
+        let local = self.coordinated_drop.active.as_ref();
+        if let (true, Some(active)) = (announce, local) {
+            let report = DropReport {
+                operation,
+                participant: active.local_participant,
+                stage: DropReportStage::Donor,
+                exposed_confirmed: Frame::NULL,
+                cut: start,
+                cut_digest: self.coordinated_drop_cut_digest(targets, cut)?,
+                receipts: Vec::new(),
+            };
+            self.coordinated_drop_broadcast(DropControlMessage::Report(report), targets);
+        }
+        self.coordinated_drop_send_backfill(start, cut)
+    }
+
+    /// The others may have decided without a participant that a lying donor kept waiting.
+    pub(super) fn removal_help_after_commit(&mut self) {
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return;
+        };
+        let (operation, targets) = (active.operation, active.targets.clone());
+        let Some(cut) = active.cut else {
+            return;
+        };
+        let start = Self::coordinated_drop_required_start(active, cut);
+        let start = start.ok().flatten();
+        if self.removal_must_help(&targets, start, cut) {
+            if let Some(start) = start {
+                // This session has committed, so it needs nothing from this.
+                let _ = self.removal_donate(operation, &targets, start, cut, true);
+            }
+        }
+    }
+
+    /// Stops waiting for a donor whose inputs do not come.
+    pub(super) fn removal_drop_useless_donor(&mut self) {
+        let now = self.coordinated_drop_now();
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return;
+        };
+        let missing = active.cut.filter(|cut| {
+            active.phase == CoordinatedDropPhase::Backfill
+                && !self.coordinated_drop_local_history_complete(&active.targets, *cut)
+        });
+        let donor = missing.and_then(|cut| {
+            let start = Self::coordinated_drop_required_start(active, cut);
+            let chosen = Self::coordinated_drop_selected_donor(active, start.ok()??, cut);
+            active.backfill_donor.or(chosen)
+        });
+        let patience = donor.map_or(PATIENCE, |it| self.removal_patience([it].iter()));
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return;
+        };
+        let Some(donor) = donor.filter(|it| *it != active.local_participant) else {
+            active.trust.donor_since = None;
+            return;
+        };
+        match active.trust.donor_since {
+            Some((earlier, since)) if earlier == donor => {
+                if now.saturating_duration_since(since) >= patience {
+                    active.trust.donor_since = None;
+                    active.trust.distrusted.insert(donor);
+                    active.donor_announcements.remove(&donor);
+                    reset_backfill_grid(active);
+                }
+            },
+            _ => active.trust.donor_since = Some((donor, now)),
+        }
+    }
+
+    /// How long to wait for inputs, which take a round trip. A liar can make its own look long.
+    fn removal_patience<'a>(&self, from: impl Iterator<Item = &'a u16>) -> Duration {
+        from.filter_map(|it| Self::removal_endpoint(&self.player_reg, *it))
+            .map(|it| PATIENCE.saturating_add(it.round_trip_time()))
+            .fold(PATIENCE, Duration::max)
+            .min(PATIENCE.saturating_mul(2))
+    }
+
+    /// `donor` sent inputs that contradict those that this session has from the player itself.
+    pub(super) fn removal_reject_donor(&mut self, donor: u16, source: u16) {
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return;
+        };
+        reset_backfill_grid(active);
+        // Otherwise the relay may have changed them.
+        if donor == source {
+            active.trust.distrusted.insert(donor);
+        }
+    }
+
     /// Chooses the cut again, without the participants that claimed inputs and did not send them.
     /// They claimed more than this session holds, and its own receipts cover all that anybody can
     /// have confirmed.
@@ -317,7 +452,6 @@ impl<T: Config> P2PSession<T> {
         let since = *active.trust.cut_at.get_or_insert(now);
         if active.effective_coordinator() != Some(active.local_participant)
             || active.ready.is_counted(active.local_participant)
-            || !Self::removal_waited(Some(since), now)
         {
             return;
         }
@@ -329,7 +463,14 @@ impl<T: Config> P2PSession<T> {
             .filter(|it| it.exposed_confirmed >= cut || it.receipts.iter().any(reaches))
             .map(|it| it.participant)
             .collect();
-        if !empty.is_empty() {
+        let waited = now.saturating_duration_since(since) >= self.removal_patience(empty.iter());
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return;
+        };
+        // Who voted for the cut has the inputs, and hands them over.
+        let mut votes = active.trust.votes.iter();
+        let proven = votes.any(|(voter, at)| *at == cut && !empty.contains(voter));
+        if waited && !proven && !empty.is_empty() {
             active.trust.distrusted.extend(empty);
             Self::removal_reset_cut(active);
         }

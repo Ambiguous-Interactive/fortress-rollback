@@ -2453,6 +2453,9 @@ impl<T: Config> P2PSession<T> {
         if self.removal_ignores_relay(report.participant, report.stage, source) {
             return Ok(());
         }
+        if report.stage == DropReportStage::Ready {
+            self.removal_note_vote(&report);
+        }
         let Some(active) = self.coordinated_drop.active.as_mut() else {
             return Ok(());
         };
@@ -3733,11 +3736,14 @@ impl<T: Config> P2PSession<T> {
             if complete {
                 self.coordinated_drop_close_operation(operation);
                 self.coordinated_drop.active = None;
+            } else {
+                self.removal_help_after_commit();
             }
             return;
         }
 
         self.removal_drop_empty_claims();
+        self.removal_drop_useless_donor();
         let choose_cut = self
             .coordinated_drop
             .active
@@ -3845,6 +3851,12 @@ impl<T: Config> P2PSession<T> {
                 return;
             }
         }
+        // Somebody still lacks the inputs although a donor was chosen, so that donor may lie.
+        let donor = if self.removal_must_help(&targets, required_start, cut) {
+            Some(local_participant)
+        } else {
+            donor
+        };
         if let (Some(_), None) = (required_start, donor) {
             // A peer can still receive the missing inputs and announce itself, so wait for
             // the deadline.
@@ -3858,28 +3870,9 @@ impl<T: Config> P2PSession<T> {
             // First, so that receivers can attribute the chunks. A donor from the inventory
             // reports needs no announcement.
             if donor == local_participant {
-                if inventory_donor.is_none() {
-                    let cut_digest = match self.coordinated_drop_cut_digest(&targets, cut) {
-                        Ok(digest) => digest,
-                        Err(reason) => {
-                            self.coordinated_drop_fail_closed(reason, true);
-                            return;
-                        },
-                    };
-                    self.coordinated_drop_broadcast(
-                        DropControlMessage::Report(DropReport {
-                            operation,
-                            participant: local_participant,
-                            stage: DropReportStage::Donor,
-                            exposed_confirmed: Frame::NULL,
-                            cut: start,
-                            cut_digest,
-                            receipts: Vec::new(),
-                        }),
-                        &targets,
-                    );
-                }
-                if let Err(reason) = self.coordinated_drop_send_backfill(start, cut) {
+                let announce = inventory_donor != Some(local_participant);
+                if let Err(reason) = self.removal_donate(operation, &targets, start, cut, announce)
+                {
                     self.coordinated_drop_fail_closed(reason, true);
                     return;
                 }

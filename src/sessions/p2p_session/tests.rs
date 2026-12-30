@@ -10787,7 +10787,7 @@ fn a_commit_for_a_known_operation_does_not_halt_an_active_attempt() {
 }
 
 #[test]
-fn first_announced_donor_owns_the_grid_and_conflicting_values_fail_closed() {
+fn first_announced_donor_owns_the_grid_and_conflicting_values_are_ignored() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
     let (operation, _cut) = staged_post_inventory_backfill_attempt(&mut session);
     // Two current-history donors announce the SAME layout. Survivors can
@@ -10820,16 +10820,17 @@ fn first_announced_donor_owns_the_grid_and_conflicting_values_fail_closed() {
         9,
         "the locked grid keeps the first donor's values"
     );
-    // The later selected donor's disjoint values are a genuine history
-    // disagreement, so the attempt fails closed instead of splicing them
-    // into the installed grid.
+    // One donor may lie, so its word must not halt this session (#1305).
     assert_eq!(
         session.coordinated_drop_accept_backfill(
             1,
             backfill_chunk(operation, Frame::new(3), &[3, 4, 5]),
         ),
-        Err(DropAbortReason::ConflictingHistory)
+        Ok(())
     );
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    assert!(active.trust.distrusted.contains(&1));
+    assert_eq!(session.current_state(), SessionState::Running);
     assert_eq!(
         session
             .sync_layer
@@ -10839,6 +10840,31 @@ fn first_announced_donor_owns_the_grid_and_conflicting_values_fail_closed() {
         9,
         "the second donor's values never replace the locked grid"
     );
+}
+
+/// One liar that signs for two would split the match: the certificate replaces this session's vote.
+#[test]
+fn one_source_cannot_certify_or_vote_in_the_name_of_two() {
+    for stage in [DropReportStage::Committed, DropReportStage::Ready] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let (operation, _cut) = staged_post_inventory_backfill_attempt(&mut session);
+        // Long enough for every patience to end, while all are still heard.
+        let now = session.coordinated_drop_now() + COORDINATED_DROP_FALLBACK_GRACE;
+        for endpoint in session.player_reg.remotes.values_mut() {
+            endpoint.set_last_recv_time_for_tests(now);
+        }
+        for participant in [1, 2] {
+            let mut report = donor_report(operation, participant, Frame::new(2));
+            report.stage = stage;
+            session
+                .coordinated_drop_accept_report_from(report, Some(1))
+                .expect("a false report is ignored");
+        }
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        assert_eq!(active.trust.certified, None);
+        assert!(!active.committed_acks.contains(&2));
+        assert!(!active.trust.votes.contains_key(&2));
+    }
 }
 
 #[test]

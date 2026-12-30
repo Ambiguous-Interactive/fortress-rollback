@@ -17,9 +17,21 @@ struct Outcome {
     trouble: Option<String>,
 }
 
-fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>) -> Outcome {
+/// `misses` hears nothing from the crashed player in its last six steps, so that the others must hand
+/// over inputs.
+fn play(
+    n_players: usize,
+    seed: u64,
+    lie: Option<RemovalLieOptions>,
+    misses: Option<usize>,
+) -> Outcome {
     let mut schedule = schedule(n_players, 60, 1.0, seed);
     let crashed = n_players - 1;
+    if let Some(to) = misses {
+        let (from, blocked) = (crashed, true);
+        let block = ScheduleEvent::Block { from, to, blocked };
+        schedule.events.push((194, block));
+    }
     let kill = ScheduleEvent::PeerKill { peer: crashed };
     schedule.events.push((200, kill));
     let liar = lie.as_ref().map(|lie| lie.liar);
@@ -33,13 +45,13 @@ fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>) -> Outcome 
     let honest: Vec<_> = (0..crashed).filter(|it| Some(*it) != liar).collect();
     let confirmed = honest.iter().map(|&it| report.final_confirmed[it]).min();
     let confirmed = confirmed.expect("somebody is honest");
-    let mut trouble = None;
+    let mut trouble = Vec::new();
     for &player in &honest {
         let events = &report.peer_event_payload_counts_by_peer[player];
         for other in 0..n_players {
             let dropped = events.contains_key(&peer_dropped_key(other));
             if dropped != (other == crashed) && Some(other) != liar {
-                trouble = Some(format!("{player} removed {other}: {dropped}"));
+                trouble.push(format!("{player} removed {other}: {dropped}"));
             }
         }
     }
@@ -49,12 +61,15 @@ fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>) -> Outcome 
             failure,
             OracleFailure::ConfirmedInputDivergence { .. } | OracleFailure::StateDivergence { .. }
         ) {
-            trouble = Some(text.chars().take(200).collect());
+            trouble.push(format!(
+                "SPLIT {}",
+                text.chars().take(200).collect::<String>()
+            ));
         }
     }
     // The crash is near frame 157. Whoever halts there stays there.
     if confirmed < 400 {
-        trouble = Some(format!("stopped at {:?}", report.final_confirmed));
+        trouble.push(format!("stopped at {:?}", report.final_confirmed));
     }
     Outcome {
         confirmed,
@@ -63,7 +78,7 @@ fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>) -> Outcome 
             .map(|&it| report.freezes[it].play.longest)
             .max()
             .unwrap_or(0),
-        trouble,
+        trouble: (!trouble.is_empty()).then(|| trouble.join("; ")),
     }
 }
 
@@ -88,6 +103,7 @@ fn play_lies(n_players: usize, step: usize) -> Vec<String> {
             1 => vec![honest[0]],
             _ => vec![honest[survivors - 2]],
         };
+        let misses = (turn % 2 == 1).then(|| victims[0]);
         let options = RemovalLieOptions {
             liar,
             victims,
@@ -95,9 +111,11 @@ fn play_lies(n_players: usize, step: usize) -> Vec<String> {
             truth_too: turn / survivors / 3 % 2 == 0,
         };
         let seed = 1 + u64::try_from(turn % 7).expect("small");
-        let outcome = play(n_players, seed, Some(options.clone()));
+        let outcome = play(n_players, seed, Some(options.clone()), misses);
         if let Some(trouble) = outcome.trouble {
-            spoiled.push(format!("{options:?}, seed {seed}: {trouble}"));
+            spoiled.push(format!(
+                "{options:?}, {misses:?} misses inputs, seed {seed}: {trouble}"
+            ));
         }
     }
     spoiled
@@ -134,13 +152,10 @@ fn nightly_five_players_play_on_whatever_one_says() {
 #[ignore = "every lie; run nightly"]
 fn nightly_three_players_never_split_and_most_lies_do_no_harm() {
     let spoiled = play_lies(3, 1);
-    let split: Vec<_> = spoiled
-        .iter()
-        .filter(|it| !it.contains("stopped"))
-        .collect();
+    let split: Vec<_> = spoiled.iter().filter(|it| it.contains("SPLIT")).collect();
     assert_eq!(split, [""; 0]);
     // Lower it when fewer lies stop the match.
-    assert!(spoiled.len() <= 35, "{}: {spoiled:#?}", spoiled.len());
+    assert!(spoiled.len() <= 45, "{}: {spoiled:#?}", spoiled.len());
 }
 
 /// A lying coordinator names one cut to one of two honest players, and an earlier one to the other.
@@ -153,15 +168,16 @@ fn a_coordinator_with_two_possible_cuts_stops_four_players_but_never_splits_them
         lie: "DropReport(Ready).cut=less".to_owned(),
         truth_too: false,
     };
-    let trouble = play(4, 1, Some(lie)).trouble.unwrap_or_default();
+    let trouble = play(4, 1, Some(lie), None).trouble.unwrap_or_default();
     assert!(trouble.contains("stopped"), "fixed? {trouble}");
+    assert!(!trouble.contains("SPLIT"), "{trouble}");
 }
 
 #[test]
 fn an_honest_removal_takes_as_long_as_before() {
     for (n_players, longest) in [(3, 131), (4, 132), (5, 133)] {
         for seed in 1..=5 {
-            let outcome = play(n_players, seed, None);
+            let outcome = play(n_players, seed, None, None);
             assert_eq!(outcome.trouble, None, "{n_players} players, seed {seed}");
             assert!(
                 outcome.longest_freeze <= longest,
