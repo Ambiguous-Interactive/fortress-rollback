@@ -650,11 +650,22 @@ impl<T: Config> P2PSession<T> {
     /// Whether only participants that are not believed claim an input of `target`, and nobody else
     /// voted. At a cut of 0 the leader then writes the default input, as if nobody had claimed one,
     /// and hands it over. Without that, one false claim stops the removal.
+    ///
+    /// One that did not report may hold an input, unless it is gone.
     pub(super) fn removal_only_liars_hold(
+        &self,
         active: &CoordinatedDropAttempt<T::Address>,
         target: &DropTarget,
     ) -> bool {
         let believed = |it: &u16| !active.trust.distrusted.contains(it);
+        let may_hold = |it: &u16| {
+            believed(it)
+                && !active.reports.contains_key(it)
+                && !Self::coordinated_drop_participant_unresponsive(&self.player_reg, *it)
+        };
+        if active.participants.iter().any(may_hold) {
+            return false;
+        }
         let holds = |report: &DropReport| {
             let mut receipts = report.receipts.iter();
             receipts.any(|it| it.target == target.handle && !it.contiguous_through.is_null())

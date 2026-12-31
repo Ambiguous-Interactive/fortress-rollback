@@ -1744,8 +1744,32 @@ fn who_holds_no_input_claims_none_at_a_cut_of_0() {
 #[test]
 fn only_a_leader_that_believes_no_claim_writes_the_default_input() {
     type Change = fn(&mut Removal);
-    let rows: [(&str, u16, Change, bool); 6] = [
+    let rows: [(&str, u16, Change, bool); 9] = [
         ("player 1 lied", 0, |_| {}, true),
+        (
+            "player 2 did not report yet",
+            0,
+            |game| drop(game.active().reports.remove(&2)),
+            false,
+        ),
+        (
+            "player 2 is gone",
+            0,
+            |game| {
+                game.active().reports.remove(&2);
+                game.endpoint(2).report_disconnect_for_tests();
+            },
+            true,
+        ),
+        (
+            "player 2 is not believed either",
+            0,
+            |game| {
+                game.active().reports.remove(&2);
+                game.active().trust.distrusted.insert(2);
+            },
+            true,
+        ),
         (
             "it is believed",
             0,

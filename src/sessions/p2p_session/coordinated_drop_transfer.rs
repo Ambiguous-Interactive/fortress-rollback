@@ -267,7 +267,7 @@ impl<T: Config> P2PSession<T> {
         }
         for target in targets {
             let unheld = Self::coordinated_drop_target_unheld(active, target)
-                || (leads && Self::removal_only_liars_hold(active, target));
+                || (leads && self.removal_only_liars_hold(active, target));
             if !unheld {
                 continue;
             }
