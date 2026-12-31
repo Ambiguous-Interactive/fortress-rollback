@@ -86,7 +86,9 @@ the frame of the cut simulated once more, but if the host had predicted that inp
 the cut is right already, and a paused host that has saved it can serve it at once. If a frame up to the cut
 was predicted wrongly, no frame after the cut is right before the game has simulated them again. If the
 host was no further than the cut, or saves sparsely, it may not have saved a later frame yet. In these cases
-it opens no serve before it has advanced: by one frame, or with sparse saving by up to `max_prediction`.
+it opens no serve before it has advanced and saved a right frame after the cut. From the frame after the cut
+on, that takes one frame, or with sparse saving up to `max_prediction`. A host that was behind the cut needs
+the frames up to there as well.
 
 **Why not wait until the cut is confirmed?** That was the first idea (#1282). It is not enough. In 51 of 405
 failed matches the cut was confirmed before the reopen, but in the same poll. The session had not simulated

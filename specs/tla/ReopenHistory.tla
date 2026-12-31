@@ -263,8 +263,17 @@ EverybodyReopened == phase = "joined" => \A p \in Machines: reopened[p]
 \* The join ends well, although nobody waits for a timeout.
 TheJoinerGetsIn == <>(phase = "joined")
 
-\* For the witness: a machine reopens the slot a second time and still needs a frame from before the
-\* cut. If this could not happen, the rest would not say much.
+\* For the witness: another player crashes only after everybody has reopened the slot once, and its
+\* removal ends that serve.
+CrashesAfterAReopen ==
+    laterCut' # laterCut => served < laterCut' /\ \A p \in Machines \ {Host}: reopened[p]
+
+WitnessSpec == Init /\ [][Next /\ CrashesAfterAReopen]_vars
+
+\* For the witness: so a slot that is open in a serve after that has been reopened a second time. A
+\* machine can still need a frame from before the cut then. Otherwise the rest would not say much.
 NobodyNeedsTheHistoryTwice ==
-    \A p \in Machines: ~(reopened[p] /\ laterCut # 0 /\ kept[p] # {} /\ From(p) <= Cut)
+    \A p \in Machines \ {Host}:
+        ~(/\ reopened[p] /\ laterCut # 0 /\ served >= laterCut
+          /\ kept[p] # {} /\ From(p) <= Cut)
 ====
