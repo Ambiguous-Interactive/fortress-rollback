@@ -67,6 +67,11 @@ exclude_globs = [
     "tests/**/common/**/*.rs",
     "tests/**/test_*.rs",
 
+    # Test support in the library: makes the false removal messages that the
+    # simulations send. This lane does not run the simulations, so nothing here
+    # can catch its mutants (#1337).
+    "src/network/removal_lies.rs",
+
     # Kani-only fixed-capacity proof backing. These items are compiled only
     # under cfg(kani), so ordinary Nextest mutation runs cannot observe them.
     # Their behavior is covered by the registered Kani harness fleet instead.

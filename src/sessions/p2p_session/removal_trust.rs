@@ -242,7 +242,7 @@ impl<T: Config> P2PSession<T> {
         }
         Self::removal_reset_cut(active);
         active.trust.certified = Some((commit.cut, commit.cut_digest));
-        Self::coordinated_drop_stage_commit_locked(active, commit, None).is_ok()
+        Self::coordinated_drop_stage_commit_locked(active, commit).is_ok()
     }
 
     /// Takes part in a removal that others certified while this session had no attempt at it. The

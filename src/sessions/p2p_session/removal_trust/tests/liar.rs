@@ -706,11 +706,15 @@ impl Random {
     }
 }
 
-/// `LIAR_SEEDS=0..5000` plays more of them.
-fn random_liars_split_nobody(players: u16) {
+/// `LIAR_SEEDS=0..5000` plays more of them. Each of the `parts` tests plays every `parts`th match, because
+/// all of them together take minutes on an emulated CPU.
+fn random_liars_split_nobody(players: u16, part: u64, parts: u64) {
     let seeds = std::env::var("LIAR_SEEDS").unwrap_or_else(|_| "0..100".to_owned());
     let (first, end) = seeds.split_once("..").unwrap();
     for seed in first.parse::<u64>().unwrap()..end.parse().unwrap() {
+        if seed % parts != part {
+            continue;
+        }
         let plan = Random(seed.wrapping_mul(104_729)).plan(players);
         plan.stopped(&format!("{players} players, seed {seed}"));
     }
@@ -718,18 +722,66 @@ fn random_liars_split_nobody(players: u16) {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-fn random_liars_split_no_match_of_four() {
-    random_liars_split_nobody(4);
+fn random_liars_split_no_match_of_four_part_1() {
+    random_liars_split_nobody(4, 0, 2);
 }
 
 #[test]
 #[cfg_attr(miri, ignore)]
-fn random_liars_split_no_match_of_five() {
-    random_liars_split_nobody(5);
+fn random_liars_split_no_match_of_four_part_2() {
+    random_liars_split_nobody(4, 1, 2);
 }
 
 #[test]
 #[cfg_attr(miri, ignore)]
-fn random_liars_split_no_match_of_seven() {
-    random_liars_split_nobody(7);
+fn random_liars_split_no_match_of_five_part_1() {
+    random_liars_split_nobody(5, 0, 3);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_five_part_2() {
+    random_liars_split_nobody(5, 1, 3);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_five_part_3() {
+    random_liars_split_nobody(5, 2, 3);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_seven_part_1() {
+    random_liars_split_nobody(7, 0, 6);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_seven_part_2() {
+    random_liars_split_nobody(7, 1, 6);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_seven_part_3() {
+    random_liars_split_nobody(7, 2, 6);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_seven_part_4() {
+    random_liars_split_nobody(7, 3, 6);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_seven_part_5() {
+    random_liars_split_nobody(7, 4, 6);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn random_liars_split_no_match_of_seven_part_6() {
+    random_liars_split_nobody(7, 5, 6);
 }

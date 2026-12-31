@@ -29,7 +29,8 @@ jobs:
   coverage:
     name: Code Coverage (tarpaulin)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Takes 12 to over 30 minutes, depending on the runner.
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v7

@@ -88,6 +88,11 @@ impl Removal {
 
     /// Everybody is connected, and nobody has sent an input.
     fn connected(players: u16, local: u16) -> Self {
+        Self::on_machines(players, local, |player| player)
+    }
+
+    /// `machine` has the address for each player.
+    fn on_machines(players: u16, local: u16, machine: fn(u16) -> u16) -> Self {
         let millis = Arc::new(AtomicU64::new(0));
         let sent = Sent::default();
         let start = Instant::now();
@@ -104,7 +109,7 @@ impl Removal {
             let kind = if player == local {
                 PlayerType::Local
             } else {
-                PlayerType::Remote(addr(player))
+                PlayerType::Remote(addr(machine(player)))
             };
             let handle = PlayerHandle::new(usize::from(player));
             builder = builder.add_player(kind, handle).unwrap();
@@ -174,9 +179,10 @@ impl Removal {
     /// Time passes, and everybody except for those in `silent` is heard at its end.
     fn pass_without(&mut self, silent: &[u16], time: Duration) {
         self.wait(time);
-        for player in 0..self.players {
-            if player != self.local && !silent.contains(&player) {
-                self.endpoint(player).hear_for_tests();
+        let silent: Vec<_> = silent.iter().map(|it| addr(*it)).collect();
+        for (addr, endpoint) in &mut self.session.player_reg.remotes {
+            if !silent.contains(addr) {
+                endpoint.hear_for_tests();
             }
         }
     }
@@ -386,6 +392,8 @@ impl Removal {
 /// Which inputs a vote stands for, and which cut a leader chooses (#1317).
 mod history;
 mod liar;
+/// Which messages a session takes, and what it answers (#1337).
+mod messages;
 mod players;
 
 #[test]

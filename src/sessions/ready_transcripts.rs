@@ -132,11 +132,6 @@ impl ReadyTranscripts {
         self.counted.contains(&participant)
     }
 
-    /// The counted participants, for the quorum witness checks.
-    pub(crate) fn counted(&self) -> &BTreeSet<u16> {
-        &self.counted
-    }
-
     /// Whether one participant has a locked transcript.
     #[cfg(any(test, kani))]
     pub(crate) fn has_locked_transcript(&self, participant: u16) -> bool {
@@ -259,19 +254,7 @@ impl ReadyTranscripts {
         }
     }
 
-    /// Records a locked transcript without promoting provisional reports.
-    ///
-    /// Used by the certified-commit path, which adopts the commit digest before
-    /// the normal Ready reconciliation runs.
-    pub(crate) fn record_locked(
-        &mut self,
-        participant: u16,
-        cut: Frame,
-        digest: u64,
-    ) -> Result<bool, ReadyConflict> {
-        self.count_locked(participant, cut, digest)
-    }
-
+    /// Counts a transcript that matches the lock, without promoting provisional reports.
     fn count_locked(
         &mut self,
         participant: u16,

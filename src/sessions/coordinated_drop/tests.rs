@@ -161,3 +161,14 @@ fn backfill_plan_rejects_a_range_that_ends_before_it_starts() {
         Err(DropAbortReason::ResourceLimit)
     );
 }
+
+#[test]
+fn a_full_journal_forgets_its_oldest_entry() {
+    let mut journal = VecDeque::new();
+    for entry in 1..=3 {
+        remember(&mut journal, entry, 3);
+    }
+    assert_eq!(journal, [1, 2, 3]);
+    remember(&mut journal, 4, 3);
+    assert_eq!(journal, [2, 3, 4]);
+}

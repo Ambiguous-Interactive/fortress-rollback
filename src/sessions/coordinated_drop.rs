@@ -277,7 +277,6 @@ pub(crate) const COORDINATED_DROP_RELAY_BUDGET: usize = 128;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DonorAnnouncement {
     pub(crate) start_frame: Frame,
-    pub(crate) chunk_count: u16,
     /// Digest of every target input at the operation's certified cut, computed
     /// from the donor's current retained history.
     pub(crate) cut_digest: u64,
@@ -589,6 +588,15 @@ pub(crate) const fn effective_coordinator(
     match acting {
         Some(coordinator) => Some(coordinator),
         None => deterministic,
+    }
+}
+
+/// Adds `entry`, and forgets the oldest one if there are more than `most`.
+pub(crate) fn remember<E>(journal: &mut VecDeque<E>, entry: E, most: usize) {
+    // alloc-bound: `most` + 1, because every entry comes through here.
+    journal.push_back(entry);
+    if journal.len() > most {
+        journal.pop_front();
     }
 }
 

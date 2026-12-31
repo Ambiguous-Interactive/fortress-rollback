@@ -16796,7 +16796,6 @@ fn synchronizing_participant_is_awaited_but_skipped_as_a_donor() {
         (WitnessEndpoint::RunningAfterGoodbye, true, true),
         (WitnessEndpoint::Stopped, true, true),
     ];
-    let ready = std::collections::BTreeSet::from([0, 2]);
     for (shape, excused, unreachable) in cases {
         let mut session = five_player_majority_session(PlayerHandle::new(0));
         let endpoint = session
@@ -16817,11 +16816,6 @@ fn synchronizing_participant_is_awaited_but_skipped_as_a_donor() {
             Session::coordinated_drop_participant_unresponsive(&session.player_reg, 3),
             excused,
             "{shape:?} witness excusal"
-        );
-        assert_eq!(
-            session.coordinated_drop_missing_ready_are_unresponsive(&[0, 2, 3], &ready),
-            excused,
-            "{shape:?} missing Ready"
         );
         assert_eq!(
             Session::coordinated_drop_donor_unreachable(&session.player_reg, 3),
@@ -18144,7 +18138,7 @@ fn evicted_coordinator_journal_cannot_release_an_heard_active_attempt() {
         active.ready.set_lock_for_test(Some((Frame::new(10), 7)));
         active
             .ready
-            .record_locked(active.local_participant, Frame::new(10), 7)
+            .admit(active.local_participant, Frame::new(10), 7, true)
             .expect("the vote counts");
         active.trust.voted_at = Some(now);
     }

@@ -228,11 +228,12 @@ impl<T: Config> P2PSession<T> {
     /// by any participant is backfilled from its real frame 0 instead (#947).
     ///
     /// The stand-in cannot be undone, so it is written only from a view that
-    /// cannot miss a holder's report: the effective coordinator's, which
-    /// certified the cut; a view holding every participant's report; or one
-    /// whose stand-in digest equals the authority's locked digest, which at a
-    /// cut of 0 covers exactly the targets' frame 0. Otherwise the node keeps
-    /// waiting for a report or chunk from a holder.
+    /// cannot miss an honest holder's report: the effective coordinator's,
+    /// which certified the cut; a view holding every participant's report; or
+    /// one whose stand-in digest equals the authority's locked digest, which at
+    /// a cut of 0 covers exactly the targets' frame 0. A lying authority can
+    /// fake the last one before a holder has reported (#1351). Otherwise the
+    /// node keeps waiting for a report or chunk from a holder.
     ///
     /// The coordinator also writes it if it believes no holder any more. The
     /// others may still wait for that holder, so they get frame 0 as backfill.
@@ -257,6 +258,8 @@ impl<T: Config> P2PSession<T> {
                         Err(_error) if Self::coordinated_drop_target_unheld(active, target) => {
                             Ok(T::Input::default())
                         },
+                        // Somebody has this input, so the digest of a default may be a lie, and it
+                        // would give the other targets a wrong default too.
                         Err(_error) => Err(DropAbortReason::MissingHistory),
                     }
                 })
@@ -439,14 +442,14 @@ impl<T: Config> P2PSession<T> {
         // Validate the whole chunk BEFORE any grid reset or donor change. A
         // malformed chunk from the wrong donor must not erase chunks this
         // receiver already accepted from a valid donor (PR #508 review).
-        if backfill.chunk_count == 0 || plan.chunk_count != backfill.chunk_count {
+        if plan.chunk_count != backfill.chunk_count {
             Self::coordinated_drop_discard_artifact(
                 "backfill",
                 DropAbortReason::ConflictingHistory,
             );
             return Ok(());
         }
-        if backfill.frame_count == 0 || backfill.start_frame > cut {
+        if backfill.frame_count == 0 {
             Self::coordinated_drop_discard_artifact(
                 "backfill",
                 DropAbortReason::ConflictingHistory,
@@ -526,14 +529,10 @@ impl<T: Config> P2PSession<T> {
             })
             .map(|(&participant, announcement)| (participant, *announcement))
             .min_by_key(|(participant, _)| *participant);
-        let announced_shape_matches =
-            active
-                .donor_announcements
-                .get(&backfill.donor)
-                .is_some_and(|announcement| {
-                    announcement.start_frame == range_start
-                        && announcement.chunk_count == backfill.chunk_count
-                });
+        let announced_shape_matches = active
+            .donor_announcements
+            .get(&backfill.donor)
+            .is_some_and(|announcement| announcement.start_frame == range_start);
         let selected_announced =
             announced_donor.is_some_and(|(handle, _)| backfill.donor == handle);
         // Survivors keep independent views of which endpoints are responsive.
@@ -613,47 +612,29 @@ impl<T: Config> P2PSession<T> {
             .get_or_insert(backfill.chunk_count);
         active.expected_backfill_start.get_or_insert(range_start);
         active.backfill_grid_source = Some(grid_source);
-        if let Some(existing) = active.backfill_chunks.get(&backfill.chunk_index) {
+        if let Some(existing) = active.relayed_backfill.get(&backfill.chunk_index) {
+            // Who repeats the same chunk is no further source of this grid.
             if existing != &backfill {
                 Self::coordinated_drop_discard_artifact(
                     "backfill",
                     DropAbortReason::ConflictingHistory,
                 );
-                return Ok(());
             }
             return Ok(());
         }
-        if active.backfill_chunks.len() >= usize::from(backfill.chunk_count) {
-            return Err(DropAbortReason::ResourceLimit);
-        }
+        active
+            .relayed_backfill
+            .insert(backfill.chunk_index, backfill.clone());
         let relay_message = backfill.clone();
-        let relay = match active.relayed_backfill.get(&backfill.chunk_index) {
-            Some(existing) if existing != &backfill => {
-                Self::coordinated_drop_discard_artifact(
-                    "backfill",
-                    DropAbortReason::ConflictingHistory,
-                );
-                return Ok(());
-            },
-            Some(_) => false,
-            None => {
-                active
-                    .relayed_backfill
-                    .insert(backfill.chunk_index, backfill.clone());
-                true
-            },
-        };
         let relay_targets = active.targets.clone();
         active.trust.grid_from.insert(source_participant);
         active
             .backfill_chunks
             .insert(backfill.chunk_index, backfill);
-        if relay {
-            self.coordinated_drop_broadcast(
-                DropControlMessage::Backfill(relay_message),
-                &relay_targets,
-            );
-        }
+        self.coordinated_drop_broadcast(
+            DropControlMessage::Backfill(relay_message),
+            &relay_targets,
+        );
         self.coordinated_drop_install_backfill()
     }
 
@@ -835,17 +816,12 @@ impl<T: Config> P2PSession<T> {
             .iter()
             .any(|evidence| evidence.commit == commit)
         {
-            while self.coordinated_drop.unseen_commits.len() >= self.num_players {
-                self.coordinated_drop.unseen_commits.pop_front();
-            }
-            // alloc-bound: the journal is trimmed to `num_players` entries
-            // immediately above.
-            self.coordinated_drop
-                .unseen_commits
-                .push_back(UnseenCommitEvidence {
-                    commit,
-                    sources: std::collections::BTreeSet::new(),
-                });
+            let evidence = UnseenCommitEvidence {
+                commit,
+                sources: std::collections::BTreeSet::new(),
+            };
+            let journal = &mut self.coordinated_drop.unseen_commits;
+            remember(journal, evidence, self.num_players);
         }
         let Some(evidence) = self
             .coordinated_drop
@@ -887,14 +863,8 @@ impl<T: Config> P2PSession<T> {
             *cut = std::cmp::max(*cut, commit.cut);
             return;
         }
-        while self.coordinated_drop.closed_commit_cuts.len() >= self.num_players {
-            self.coordinated_drop.closed_commit_cuts.pop_front();
-        }
-        // alloc-bound: the watermark journal is trimmed to `num_players`
-        // entries immediately above.
-        self.coordinated_drop
-            .closed_commit_cuts
-            .push_back((key, commit.cut));
+        let journal = &mut self.coordinated_drop.closed_commit_cuts;
+        remember(journal, (key, commit.cut), self.num_players);
     }
 
     /// Retains an applied certificate so a participant that missed the initial
@@ -909,12 +879,11 @@ impl<T: Config> P2PSession<T> {
         {
             return;
         }
-        while self.coordinated_drop.closed_commits.len() >= self.num_players {
-            self.coordinated_drop.closed_commits.pop_front();
-        }
-        // alloc-bound: the commit journal is trimmed to `num_players` entries
-        // immediately above.
-        self.coordinated_drop.closed_commits.push_back(closed);
+        remember(
+            &mut self.coordinated_drop.closed_commits,
+            closed,
+            self.num_players,
+        );
     }
 
     /// Whether an operation identity has already committed at or above this
@@ -937,18 +906,14 @@ impl<T: Config> P2PSession<T> {
     ///
     /// A commit can overtake the cut announcement and Ready round under loss.
     /// Adopt its certified cut and re-enter backfill so the local history is
-    /// verified at the same cut before applying; a reporter that has already
-    /// committed also counts as its ready transcript. Returns whether new
-    /// information should be relayed.
+    /// verified at the same cut before applying.
     pub(super) fn coordinated_drop_stage_commit_locked(
         active: &mut CoordinatedDropAttempt<T::Address>,
         commit: DropCommit,
-        reporter: Option<u16>,
-    ) -> Result<bool, DropAbortReason> {
+    ) -> Result<(), DropAbortReason> {
         if !commit.cut.is_valid() {
             return Err(DropAbortReason::ConflictingHistory);
         }
-        let mut relay = false;
         if let Some(cut) = active.cut {
             if cut != commit.cut {
                 return Err(DropAbortReason::ConflictingHistory);
@@ -956,22 +921,13 @@ impl<T: Config> P2PSession<T> {
         } else {
             active.cut = Some(commit.cut);
             active.phase = CoordinatedDropPhase::Backfill;
-            relay = true;
         }
         active
             .ready
             .adopt_digest(commit.cut, commit.cut_digest)
             .map_err(|_conflict| DropAbortReason::ConflictingHistory)?;
-        if let Some(reporter) = reporter {
-            if active.participants.contains(&reporter) {
-                relay |= active
-                    .ready
-                    .record_locked(reporter, commit.cut, commit.cut_digest)
-                    .map_err(|_conflict| DropAbortReason::ConflictingHistory)?;
-            }
-        }
         active.pending_commit = Some(commit);
-        Ok(relay)
+        Ok(())
     }
 
     /// Caps what this session reports once halted at the cut of a certificate it did not apply.
@@ -1221,7 +1177,7 @@ impl<T: Config> P2PSession<T> {
         // The transport source may be a relay rather than the committer, so it
         // is not counted as a ready witness here. Ready/Committed *reports*
         // carry their participant identity and supply the quorum evidence.
-        if Self::coordinated_drop_stage_commit_locked(active, commit, None).is_ok() {
+        if Self::coordinated_drop_stage_commit_locked(active, commit).is_ok() {
             return Ok(());
         }
         // The latest word of an authority counts until this session has voted. A certificate that
@@ -1232,6 +1188,6 @@ impl<T: Config> P2PSession<T> {
             Self::coordinated_drop_discard_artifact("commit", DropAbortReason::ConflictingHistory);
             return Ok(());
         }
-        Self::coordinated_drop_stage_commit_locked(active, commit, None).map(|_relay| ())
+        Self::coordinated_drop_stage_commit_locked(active, commit)
     }
 }

@@ -129,10 +129,11 @@ crash during the join and a liar:
 
 `ReopenHistory`, `_Forget`, `_ForgetDue`, `_WaitConfirmed` and `_GoesAhead` have three honest machines and a
 liar, the others two. The model has one joining slot, no input values and no host of two machines, and an
-aborted join is heard at once. In the model a joiner also gets in after another player has crashed. In a real match it does not if
-that player crashes before their link is up (#1347). The unit tests cover the values and a slot whose joiner
-plays, leaves and is replaced. The simulation covers the rest: `tests/simulation/withheld_join.rs` plays the
-matches of #1338 and #1282, a part in each pull request and all of them each night.
+aborted join is heard at once. In the model a joiner also gets in after another player has crashed. In a real
+match it ends its own session if the others remove a player before it is in, because it takes the certificate
+for its own removal (#1347). The unit tests cover the values and a slot whose joiner plays, leaves and is
+replaced. The simulation covers the rest: `tests/simulation/withheld_join.rs` plays the matches of #1338 and
+#1282, a part in each pull request and all of them each night.
 
 ## Freeze convergence before a serve opens
 

@@ -77,7 +77,7 @@ fn transcript_before_the_lock_is_a_conflict_and_never_counts() {
     let cut = Frame::new(10);
     let mut ready = ReadyTranscripts::default();
 
-    assert_eq!(ready.record_locked(3, cut, 7), Err(ReadyConflict));
+    assert_eq!(ready.count_locked(3, cut, 7), Err(ReadyConflict));
     assert_eq!(ready.count(), 0);
     assert!(!ready.has_locked_transcript(3));
 }
@@ -94,11 +94,11 @@ fn adopted_commit_digest_does_not_promote_provisional_reports() {
         "the commit path defers promotion to the Ready reconciliation"
     );
 
-    assert_eq!(ready.record_locked(1, cut, 7), Ok(true));
+    assert_eq!(ready.count_locked(1, cut, 7), Ok(true));
     assert!(ready.is_counted(1));
-    assert_eq!(ready.record_locked(1, cut, 7), Ok(false));
+    assert_eq!(ready.count_locked(1, cut, 7), Ok(false));
     assert_eq!(ready.count(), 1);
-    assert_eq!(ready.record_locked(2, cut, 9), Err(ReadyConflict));
+    assert_eq!(ready.count_locked(2, cut, 9), Err(ReadyConflict));
 }
 
 #[test]

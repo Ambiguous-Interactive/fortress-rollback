@@ -21,7 +21,7 @@ use crate::sessions::checksum_basis::ChecksumBasisTracker;
 use crate::sessions::config::ClockFn;
 use crate::sessions::config::{DisconnectBehavior, ProtocolConfig, SaveMode};
 use crate::sessions::coordinated_drop::{
-    backfill_plan, fallback_coordinator, removal_certificate_quorum, reset_backfill_grid,
+    backfill_plan, fallback_coordinator, remember, removal_certificate_quorum, reset_backfill_grid,
     BackfillGridSource, ClosedCommit, CoordinatedDropAttempt, CoordinatedDropBackfillPlan,
     CoordinatedDropFence, CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare,
     DonorAnnouncement, FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, Shown,
@@ -207,6 +207,12 @@ const SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY: u8 = 1 << 5;
 
 const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: usize) -> bool {
     max_prediction != 0 && depth == max_prediction
+}
+
+/// How many journal messages one poll may relay to each of `participants`.
+#[must_use]
+fn coordinated_drop_relay_budget(participants: usize) -> usize {
+    (COORDINATED_DROP_RELAY_BUDGET / participants.max(1)).max(1)
 }
 
 /// Number of journal messages the unbounded relay would queue for one poll: the branch boundary for
