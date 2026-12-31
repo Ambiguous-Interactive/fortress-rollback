@@ -232,8 +232,10 @@ impl<T: Config> SyncLayer<T> {
         let slot = slot.ok_or_else(|| input_queue_oob(index, len))?;
         let frozen_input = queue.last_confirmed_input();
 
-        let most = queue.queue_length();
-        let mut history = Vec::new(); // alloc-bound: `most`, the length of the ring.
+        // A slot that nobody had yet has no frames to keep.
+        let frames = usize::try_from(frozen_bound.as_i32().saturating_add(1)).unwrap_or(0);
+        let most = queue.queue_length().min(frames);
+        let mut history = Vec::new(); // alloc-bound: `most`, at most the length of the ring.
         if history.try_reserve_exact(most).is_err() {
             return Err(crate::error::allocation_failed(
                 "sync_layer.reactivation_history",
