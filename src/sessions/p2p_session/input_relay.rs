@@ -350,10 +350,16 @@ impl<T: Config> P2PSession<T> {
             input: again(missing.inputs_needed_at, last_input),
             reports: again(missing.reports_needed_at, last_report),
         };
-        // A paused game keeps its last reports for good. So it must also be about to freeze.
+        // A paused game keeps its last reports for good. So it must also be about to freeze. A host
+        // that waits for these frames to serve a joiner stands still already (#1338).
         let window = self.rollback_window.as_i32() / 2;
         let current = self.sync_layer.current_frame().as_i32();
-        let is_far = |frame: Frame| current.saturating_sub(frame.as_i32()) >= window;
+        #[cfg(feature = "hot-join")]
+        let awaited = self.hot_join.awaited_snapshot_frame();
+        #[cfg(not(feature = "hot-join"))]
+        let awaited = Frame::NULL;
+        let is_far =
+            |frame: Frame| frame < awaited || current.saturating_sub(frame.as_i32()) >= window;
         let needed = Trust {
             input: again.input || (inputs >= ASK_AFTER && is_far(received)),
             reports: again.reports || (reports >= ASK_AFTER && is_far(reported)),

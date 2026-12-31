@@ -58,7 +58,7 @@ fn circular_index_add(index: usize, offset: usize, modulus: usize) -> Option<usi
     })
 }
 
-fn frame_distance_usize(from: Frame, to: Frame) -> Option<usize> {
+pub(crate) fn frame_distance_usize(from: Frame, to: Frame) -> Option<usize> {
     usize::try_from(from.distance_to(to)?).ok()
 }
 

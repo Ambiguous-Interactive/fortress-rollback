@@ -170,23 +170,47 @@ impl<T: Config> SyncLayer<T> {
         Ok(())
     }
 
-    /// Arms the pre-activation serving floor for a reactivated slot — see
-    /// [`ReactivationFloor`]. Must be called at the moment of reactivation
-    /// (immediately after [`Self::reactivate_player_at_frame`], before any
-    /// input processing): the frozen value is captured from the queue's
-    /// still-preserved `last_confirmed_input`, which the joiner's first real
-    /// confirm would overwrite.
+    /// Reopens a frozen slot for a joiner whose first input is the one for `activation_frame`, and
+    /// keeps how the slot looked before (#1338): see [`ReactivationFloor`].
     ///
-    /// Re-arming (a later reactivation of the same slot) overwrites the
-    /// floor. A subsequent re-freeze deliberately leaves the floor armed:
-    /// frames above the restored frozen bound are then served by the ordinary
-    /// frozen branch before the floor is consulted, and frames at or below it
-    /// are served exactly as they would have been: the recorded bound frame
-    /// of an empty window as first presented, everything else failing closed.
+    /// Returns the first frame that must be simulated again. That is `activation_frame`, or an
+    /// earlier one that was simulated with a wrong input of this slot. The queue forgets that, so
+    /// the caller must see to it, or the wrong state stays.
     ///
     /// # Errors
-    /// Returns [`FortressError::InvalidPlayerHandle`] if `player_handle` is
-    /// out of range for this sync layer.
+    /// The slot stays as it was if `player_handle` is out of range, or if the memory for the earlier
+    /// frames cannot be reserved.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn reopen_player(
+        &mut self,
+        player_handle: PlayerHandle,
+        activation_frame: Frame,
+        frozen_bound: Frame,
+    ) -> Result<Frame, FortressError> {
+        // Both first, because the last call empties the queue.
+        self.set_reactivation_floor(player_handle, activation_frame, frozen_bound)?;
+        let wrong = self
+            .input_queues
+            .get(player_handle.as_usize())
+            .map_or(Frame::NULL, InputQueue::first_incorrect_frame);
+        self.reactivate_player_at_frame(player_handle, activation_frame)?;
+        Ok(if wrong.is_null() {
+            activation_frame
+        } else {
+            wrong.min(activation_frame)
+        })
+    }
+
+    /// Keeps how a slot looks before `activation_frame`: see [`ReactivationFloor`]. It was frozen
+    /// at `frozen_bound`. Call this before the queue is reset, because it reads the ring and the
+    /// frozen value.
+    ///
+    /// A later reopen of the same slot takes over what is still known. If the slot is frozen again,
+    /// the floor stays: the frozen branch answers for the frames above the frozen frame, and the
+    /// floor for the rest.
+    ///
+    /// # Errors
+    /// See [`Self::reopen_player`].
     #[cfg(feature = "hot-join")]
     pub(crate) fn set_reactivation_floor(
         &mut self,
@@ -200,38 +224,51 @@ impl<T: Config> SyncLayer<T> {
                 max_handle: PlayerHandle::new(self.num_players.saturating_sub(1)),
             });
         }
-        let frozen_input = self
-            .input_queues
-            .get(player_handle.as_usize())
-            .and_then(InputQueue::last_confirmed_input);
+        let index = player_handle.as_usize();
         let len = self.reactivation_floors.len();
-        let slot = self
-            .reactivation_floors
-            .get_mut(player_handle.as_usize())
-            .ok_or_else(|| input_queue_oob(player_handle.as_usize(), len))?;
-        // With an empty window, record how frame `frozen_bound` was
-        // presented (#968). An earlier floor that served it decided its
-        // presentation (defense in depth: survivors reject a reopen at or
-        // below a committed activation frame, so this is not expected).
-        // Otherwise it was the slot's last live frame, whose real input every
-        // survivor holds as the agreed frozen value. It presents as a live,
-        // `Confirmed` input, as a certified cut's re-simulation of it does; a
-        // survivor that predicted it correctly ran it as `Predicted`, which
-        // differs only in a status the peers need not agree on. With no
-        // captured value it stays unservable.
-        let bound = if frozen_bound.is_valid() && frozen_bound.saturating_add(1) == activation_frame
-        {
-            slot.as_ref()
-                .and_then(|earlier| earlier.presentation(frozen_bound))
-                .or_else(|| frozen_input.map(|input| (input, InputStatus::Confirmed)))
-        } else {
-            None
-        };
+        let queue = self.input_queues.get(index);
+        let queue = queue.ok_or_else(|| input_queue_oob(index, len))?;
+        let slot = self.reactivation_floors.get_mut(index);
+        let slot = slot.ok_or_else(|| input_queue_oob(index, len))?;
+        let frozen_input = queue.last_confirmed_input();
+
+        // A slot that nobody had yet has no frames to keep.
+        let frames = usize::try_from(frozen_bound.as_i32().saturating_add(1)).unwrap_or(0);
+        let most = queue.queue_length().min(frames);
+        let mut history = Vec::new(); // alloc-bound: `most`, at most the length of the ring.
+        if history.try_reserve_exact(most).is_err() {
+            return Err(crate::error::allocation_failed(
+                "sync_layer.reactivation_history",
+                most,
+            ));
+        }
+        let mut frame = frozen_bound;
+        while frame.is_valid() && history.len() < most {
+            // Below an earlier activation frame, the ring knows nothing or a wrong player.
+            let shown = match slot.as_ref() {
+                Some(earlier) if frame < earlier.activation_frame => earlier.presentation(frame),
+                _ => queue
+                    .confirmed_input(frame)
+                    .ok()
+                    .map(|held| (held.input, InputStatus::Confirmed)),
+            };
+            // A survivor froze the slot at this value, so it is the input of that frame even if the
+            // ring has lost it. With an empty window a drop of the slot cuts there (#968).
+            let cut_there = frame == frozen_bound && frame.saturating_add(1) == activation_frame;
+            let agreed = frozen_input
+                .filter(|_| cut_there)
+                .map(|input| (input, InputStatus::Confirmed));
+            let Some(shown) = shown.or(agreed) else {
+                break;
+            };
+            history.push(shown);
+            frame = frame.saturating_prev();
+        }
         *slot = Some(ReactivationFloor {
             activation_frame,
             frozen_bound,
             frozen_input,
-            bound,
+            history,
         });
         Ok(())
     }
@@ -272,11 +309,10 @@ impl<T: Config> SyncLayer<T> {
         (last.is_valid() && floor.presentation(last).is_some()).then_some(last)
     }
 
-    /// The input the armed [`ReactivationFloor`] of `handle` serves at
-    /// `frame`, as [`Self::confirmed_inputs`] serves it: its captured frozen
-    /// value (the default input when none was captured) for `frame` in
-    /// `(frozen_bound, F)`, the recorded value at `frozen_bound` when the
-    /// window is empty (#968), and `None` anywhere else.
+    /// The value to freeze the slot of `handle` at if it is dropped again with its cut at `frame`,
+    /// before the joiner's first input: the frozen value for `frame` in `(frozen_bound, F)`, and the
+    /// input at `frozen_bound` if that window is empty (#968). No cut can be earlier, so there this
+    /// is `None`, although the floor may know the frame.
     #[cfg(feature = "hot-join")]
     pub(crate) fn reactivation_floor_input(
         &self,
@@ -287,6 +323,10 @@ impl<T: Config> SyncLayer<T> {
             .reactivation_floors
             .get(handle.as_usize())
             .and_then(Option::as_ref)?;
+        let window_is_empty = floor.frozen_bound.saturating_add(1) == floor.activation_frame;
+        if frame < floor.frozen_bound || (frame == floor.frozen_bound && !window_is_empty) {
+            return None;
+        }
         floor.presentation(frame).map(|(input, _status)| input)
     }
 

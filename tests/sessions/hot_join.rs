@@ -6042,3 +6042,175 @@ fn a_two_peer_join_survives_host_input_sent_past_the_activation_frame() {
         );
     }
 }
+
+/// Advances the host by one frame, and notes its states and the inputs of slot 1.
+fn advance_host_and_note(
+    host: &mut P2PSession<StubConfig>,
+    game: &mut GameStub,
+    states: &mut BTreeMap<i32, StateStub>,
+    played: &mut BTreeMap<i32, u32>,
+) -> Result<(), FortressError> {
+    host.add_local_input(PlayerHandle::new(0), StubInput { inp: 100 })?;
+    for request in host.advance_frame()? {
+        if let FortressRequest::AdvanceFrame { inputs } = &request {
+            played.insert(game.current_frame(), inputs[1].0.inp);
+        }
+        game.handle_requests_recording(std::iter::once(request).collect(), states);
+    }
+    Ok(())
+}
+
+/// The peer sends its two last inputs when the host is already `ahead` frames past them. The host
+/// removes it and then only polls, like a paused game, until somebody has joined. If nobody has after
+/// 200 polls, the host advances again. Returns whether somebody joined during the pause.
+fn join_a_host_that_pauses_after_a_removal(
+    last_inputs: [u32; 2],
+    ahead: u32,
+) -> Result<bool, FortressError> {
+    let case = format!("last inputs {last_inputs:?}, {ahead} frames ahead");
+    let clock = TestClock::new();
+    let bus = RoutingBus::new();
+    let host_addr: std::net::SocketAddr = ([127, 0, 0, 1], 22001).into();
+    let joiner_addr: std::net::SocketAddr = ([127, 0, 0, 1], 22002).into();
+    let (host_slot, peer_slot) = (PlayerHandle::new(0), PlayerHandle::new(1));
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .with_hot_join(true)
+        .with_recording(true)
+        .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+        .add_player(PlayerType::Local, host_slot)?
+        .add_player(PlayerType::Remote(joiner_addr), peer_slot)?
+        .start_p2p_session(bus.socket(host_addr))?;
+    let mut peer = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .add_player(PlayerType::Remote(host_addr), host_slot)?
+        .add_player(PlayerType::Local, peer_slot)?
+        .start_p2p_session(bus.socket(joiner_addr))?;
+    let (mut host_game, mut peer_game) = (GameStub::new(), GameStub::new());
+    let (mut host_states, mut played) = (BTreeMap::new(), BTreeMap::new());
+    let poll_both = |host: &mut P2PSession<StubConfig>, peer: &mut P2PSession<StubConfig>| {
+        host.poll_remote_clients();
+        peer.poll_remote_clients();
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    };
+    for _ in 0..200 {
+        poll_both(&mut host, &mut peer);
+    }
+    for _ in 0..10 {
+        for _ in 0..3 {
+            poll_both(&mut host, &mut peer);
+        }
+        advance_host_and_note(&mut host, &mut host_game, &mut host_states, &mut played)?;
+        advance_session(&mut peer, &mut peer_game, peer_slot, 2000)?;
+    }
+    for _ in 0..3 {
+        poll_both(&mut host, &mut peer);
+    }
+    for _ in 0..2 + ahead {
+        advance_host_and_note(&mut host, &mut host_game, &mut host_states, &mut played)?;
+    }
+    for input in last_inputs {
+        advance_session(&mut peer, &mut peer_game, peer_slot, input)?;
+    }
+    for _ in 0..3 {
+        poll_both(&mut host, &mut peer);
+    }
+    host.remove_player(peer_slot)?;
+    drop(peer);
+    let _ = drain_events(&mut host);
+
+    let mut joiner = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .add_player(PlayerType::Remote(host_addr), host_slot)?
+        .add_player(PlayerType::Local, peer_slot)?
+        .start_hot_join_session(bus.socket(joiner_addr), host_addr)?;
+    let mut joiner_game = GameStub::new();
+    let mut joiner_states = BTreeMap::new();
+    let mut joined_at = None;
+    // The input of slot 1 per frame, read as soon as the host calls the frame final.
+    let mut read = Vec::new();
+    for step in 0..600_u32 {
+        host.poll_remote_clients();
+        while Frame::new(read.len() as i32) <= host.confirmed_frame() {
+            let inputs = host.confirmed_inputs_for_frame(Frame::new(read.len() as i32))?;
+            read.push(inputs[1].inp);
+        }
+        let joined = drain_events(&mut host)
+            .iter()
+            .any(|event| matches!(event, FortressEvent::PeerJoined { .. }));
+        if joined {
+            joined_at = Some(step);
+        }
+        joiner.poll_remote_clients();
+        let _ = drain_events(&mut joiner);
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        if step % 3 != 0 {
+            continue;
+        }
+        if joined_at.is_some() || step > 200 {
+            advance_host_and_note(&mut host, &mut host_game, &mut host_states, &mut played)?;
+        }
+        if joiner.current_state() == SessionState::Running {
+            let input = 5001 + 2 * step;
+            advance_and_record(
+                &mut joiner,
+                &mut joiner_game,
+                peer_slot,
+                input,
+                &mut joiner_states,
+            )?;
+        }
+    }
+
+    // The last polls can have brought inputs that the host had predicted wrongly.
+    advance_host_and_note(&mut host, &mut host_game, &mut host_states, &mut played)?;
+
+    let joined_at = joined_at.unwrap_or_else(|| panic!("{case}: nobody joined"));
+    let confirmed = host
+        .confirmed_frame()
+        .min(joiner.confirmed_frame())
+        .as_i32();
+    let compared: Vec<_> = joiner_states
+        .iter()
+        .filter(|(frame, _)| **frame <= confirmed)
+        .collect();
+    assert!(compared.len() > 50, "{case}: compared {}", compared.len());
+    for (frame, state) in compared {
+        assert_eq!(host_states.get(frame), Some(state), "{case}: frame {frame}");
+    }
+    assert_eq!(read[10..12], last_inputs, "{case}");
+    let replay = host.take_replay()?;
+    let recorded: Vec<_> = replay.frames.iter().map(|inputs| inputs[1].inp).collect();
+    for (name, inputs) in [("read", &read), ("recorded", &recorded)] {
+        assert!(inputs.len() > 50, "{case}: {name} {}", inputs.len());
+        for (frame, input) in (0..).zip(inputs) {
+            assert_eq!(played.get(&frame), Some(input), "{case}: {name}, {frame}");
+        }
+    }
+    Ok(joined_at <= 200)
+}
+
+/// A host of two machines captured its state although it still had to simulate some frames again. It
+/// then corrected itself, but not the joiner (found in the review of #1338). If only the removal
+/// itself is left to simulate again, the joiner still gets in during the pause.
+#[test]
+fn a_paused_two_peer_host_hands_over_no_state_that_it_corrects_later() {
+    // The host predicts 2000. The game only sees whether the sum of the inputs is even.
+    for last_inputs in [
+        [2000, 2000],
+        [2000, 2001],
+        [2001, 2002],
+        [2001, 2003],
+        [2002, 2003],
+    ] {
+        for ahead in 0..4 {
+            let in_the_pause = join_a_host_that_pauses_after_a_removal(last_inputs, ahead).unwrap();
+            // Without a frame after the cut there is no state to hand over yet.
+            let expected = last_inputs == [2000, 2000] && ahead > 0;
+            assert_eq!(in_the_pause, expected, "{last_inputs:?}, {ahead} ahead");
+        }
+    }
+}

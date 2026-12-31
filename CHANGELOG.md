@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** with 4 or more players, one player can no longer stop the others by a false message while a player is removed. A few rare cases are left. No safe rule exists for 3, but fewer such messages stop the match. Removals on good links stay as fast (#1305, #1334).
 - **Pre-existing:** games on long links no longer lose more than half of their frames. The receiver threw away inputs that the sender still referred to. This hit windows below 8 from 100 ms, a window of 8 from 300 ms, and lockstep on every link (#1306).
 - **Pre-existing:** with 4 or more players, one player that alone has the last inputs of a crashed player can no longer split the match by giving each of the others different ones. If it leads the removal, it can still stop the match (#1317).
+- **Pre-existing:** a player can join while another one withholds its inputs, if enough others have them. A session often ended with an error, or the match stood still for 5 seconds and nobody joined. A player that never answers the host can still block joins (#1338, #1282).
+- **Pre-existing:** with 2 machines, a host that paused right after a removal could hand a wrong state to the next player, and the match then differed. It now serves the newest right one, or nobody while it has none after the last input of the player who left (#1338).
 
 ## [0.17.0] - 2026-12-27
 

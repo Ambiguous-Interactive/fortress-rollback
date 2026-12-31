@@ -7,12 +7,16 @@ use super::{
 use crate::frame_info::PlayerInput;
 use crate::network::messages::{ConnectionStatus, DropPrepare};
 use crate::sessions::coordinated_drop::DeferredDropPrepare;
+#[cfg(feature = "hot-join")]
+use crate::{network::messages::StateSnapshot, sessions::p2p_session::NPeerServe};
 use crate::{
     Config, Frame, Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType,
     SessionBuilder, SessionState,
 };
 use smallvec::smallvec;
 use std::collections::BTreeMap;
+#[cfg(feature = "hot-join")]
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use web_time::Instant;
@@ -466,4 +470,64 @@ fn a_long_pause_forgets_useless_requests() {
     };
     assert_eq!(requests_left(9), 1001);
     assert_eq!(requests_left(10), 1);
+}
+
+/// A host stands still while it waits for the frame of its snapshot. So it asks for a missing input
+/// up to that frame, although it is only two frames behind (#1338).
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_host_that_waits_for_its_snapshot_asks_at_once() {
+    let asks = |snapshot_frame: Option<i32>, sent: bool, late_inputs: bool| {
+        let mut session = session(8);
+        for _ in 0..9 {
+            session.sync_layer.advance_frame();
+        }
+        let now = Instant::now();
+        let ago = |millis| now.checked_sub(Duration::from_millis(millis)).unwrap();
+        let endpoint = session.endpoint_of_mut(AUTHOR).unwrap();
+        for player in 0..4 {
+            let status = ConnectionStatus {
+                last_frame: Frame::new(7),
+                ..ConnectionStatus::default()
+            };
+            endpoint.set_peer_connect_status_for_tests(PlayerHandle::new(player), status);
+        }
+        session.hot_join.npeer = snapshot_frame.map(|frame| NPeerServe {
+            handle: PlayerHandle::new(3),
+            joiner_addr: (Ipv4Addr::LOCALHOST, 7003).into(),
+            snapshot_frame: Frame::new(frame),
+            activation_frame: Frame::new(frame + 1),
+            snapshot: sent.then(|| StateSnapshot {
+                frame: Frame::new(frame),
+                num_players: 4,
+                state_bytes: Vec::new(),
+                bridge_inputs: Vec::new(),
+                bridge_statuses: Vec::new(),
+                checksum: None,
+                certified_dropped: Vec::new(),
+                checksum_basis: crate::network::messages::ChecksumBasis::none(),
+            }),
+            joiner_acked: false,
+            survivors: BTreeSet::new(),
+            pending_acks: BTreeSet::new(),
+            polls_since_serve: 0,
+        });
+        let late = |is_late: bool| Late(is_late.then(|| (ago(5000), Frame::new(8))));
+        let mut missing = Missing {
+            inputs: late(late_inputs),
+            reports: late(!late_inputs),
+            ..Missing::default()
+        };
+        session.recover_from(AUTHOR, &mut missing, now).unwrap();
+        missing.asked_at.is_some()
+    };
+    for late_inputs in [true, false] {
+        assert!(asks(Some(8), false, late_inputs), "it misses frame 8");
+        assert!(
+            !asks(Some(7), false, late_inputs),
+            "it has all up to frame 7"
+        );
+        assert!(!asks(Some(8), true, late_inputs), "the snapshot is sent");
+        assert!(!asks(None, false, late_inputs), "no join");
+    }
 }

@@ -44,4 +44,6 @@ mod simulation {
     #[cfg(feature = "trace-validation")]
     pub mod trace_validation;
     pub mod withheld_input;
+    #[cfg(feature = "hot-join")]
+    pub mod withheld_join;
 }

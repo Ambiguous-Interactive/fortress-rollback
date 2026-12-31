@@ -34,7 +34,7 @@ use smallvec::SmallVec;
 #[cfg(any(not(kani), feature = "hot-join"))]
 use crate::safe_frame_sub;
 #[cfg(feature = "hot-join")]
-use crate::InvalidRequestKind;
+use crate::{input_queue::frame_distance_usize, InvalidRequestKind};
 use crate::{
     Config, FortressError, FortressRequest, Frame, IndexOutOfBounds, InputStatus, InputVec,
     InternalErrorKind, InvalidFrameReason, PlayerHandle,
@@ -117,18 +117,16 @@ where
 
 /// What a reopened slot shows for the frames before its activation frame `F` (N-peer hot-join).
 ///
-/// [`InputQueue::reset_to_frame`] empties the ring, but a survivor may still need earlier
-/// frames, for a late misprediction, a slow spectator or a replay. They must look exactly as
-/// they did before the reopen, or the peers differ. So frames in `(frozen_bound, F)` show the
-/// frozen value as `Disconnected`. Frame `frozen_bound` itself is known only if that window is
-/// empty (#968).
+/// [`InputQueue::reset_to_frame`] empties the ring, but the session may still need earlier frames:
+/// for an input of another player that arrives late, for the game, a slow spectator or a replay.
+/// They must look exactly as they did before the reopen, or the peers differ. So frames in
+/// `(frozen_bound, F)` show the frozen value as `Disconnected`, and `history` keeps the ones up to
+/// `frozen_bound` (#1338). See "The rule for reopening a slot" in
+/// `docs/specs/hot-join-lifecycle.md`.
 ///
-/// Anything lower belonged to the previous player, whose inputs are gone, so the session fails
-/// closed. Plain packet loss can cause that: another player's input from before the removal is
-/// still missing when the slot reopens. To prevent it, reopen only once
-/// `confirmed >= frozen_bound` and no misprediction up to there is pending (#1282).
+/// Anything older was gone before the reopen too, so the session fails closed.
 #[cfg(feature = "hot-join")]
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 struct ReactivationFloor<I> {
     /// The activation frame `F`.
     activation_frame: Frame,
@@ -136,25 +134,33 @@ struct ReactivationFloor<I> {
     frozen_bound: Frame,
     /// The frozen value. Kept here, because the joiner's inputs replace the queue's own.
     frozen_input: Option<I>,
-    /// How frame `frozen_bound` looked, if the window `(frozen_bound, F)` is empty. A drop of
-    /// the slot then cuts at that frame and simulates it again (#968).
-    bound: Option<(I, InputStatus)>,
+    /// How the slot looked in the frames up to `frozen_bound`, newest first and without a gap. At
+    /// most as many as the ring holds.
+    history: Vec<(I, InputStatus)>,
 }
 
 #[cfg(feature = "hot-join")]
 impl<I: Copy + Default> ReactivationFloor<I> {
     /// What `frame` shows, or `None` if it cannot be known.
     fn presentation(&self, frame: Frame) -> Option<(I, InputStatus)> {
-        if self.frozen_bound < frame && frame < self.activation_frame {
-            Some((
+        if frame >= self.activation_frame {
+            return None;
+        }
+        if frame > self.frozen_bound {
+            return Some((
                 self.frozen_input.unwrap_or_default(),
                 InputStatus::Disconnected,
-            ))
-        } else if frame == self.frozen_bound {
-            self.bound
-        } else {
-            None
+            ));
         }
+        let age = frame_distance_usize(frame, self.frozen_bound)?;
+        self.history.get(age).copied()
+    }
+
+    /// The oldest frame that has a presentation, or `F` if there is none.
+    fn first(&self) -> Frame {
+        let kept = i32::try_from(self.history.len()).unwrap_or(i32::MAX);
+        let after = self.frozen_bound.saturating_add(1);
+        after.saturating_sub(kept).min(self.activation_frame)
     }
 }
 
@@ -347,12 +353,9 @@ impl<T: Config> SyncLayer<T> {
             }
             #[cfg(feature = "hot-join")]
             if let Some(floor) = self.reactivation_floors.get(index).and_then(Option::as_ref) {
-                if floor.frozen_bound < floor.activation_frame {
-                    first = first.min(floor.frozen_bound.saturating_add(1));
-                }
-                // With an empty window the floor serves this frame too (#968).
-                if floor.bound.is_some() {
-                    first = first.min(floor.frozen_bound);
+                // Once the ring has dropped the first live frame, there is a gap between the two.
+                if first <= floor.activation_frame {
+                    first = first.min(floor.first());
                 }
             }
             oldest = Some(oldest.map_or(first, |current| current.max(first)));

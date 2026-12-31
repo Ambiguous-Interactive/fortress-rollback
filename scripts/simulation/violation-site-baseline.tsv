@@ -246,7 +246,6 @@ bf4703899460f4d1	NetworkProtocol	"\"ChaosSocket in-flight queue reached cap of {
 bf99116a878ed4bd	NetworkProtocol	"\"Failed to serialize message: {}\""
 c014fd44674d35ad	NetworkProtocol	"\"Failed to apply hot-join snapshot at frame {}: {}\""
 c05fa01f779bad58	Invariant	"\"peer disconnected count {} disagrees with the cached view's {}\""
-c0fe47faf6cae293	InternalError	"\"Failed to arm the reactivation floor for N-peer slot {}: {}\""
 c13e5faf499b71a5	FrameSync	"\"Input frame {} doesn't match current frame {}\""
 c14a3f7e301dc954	NetworkProtocol	"\"User-initiated disconnect/removal targets the joiner at {:?} while the reopened reactivation for slot {} frame {} is pending; closing the attempt locally as {} first\""
 c1f9ef446f731b19	NetworkProtocol	"\"update_local_frame_advantage received invalid frame(s)\""

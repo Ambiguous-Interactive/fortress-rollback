@@ -62,6 +62,7 @@ runtime refinement link:
 | `participant-split-view` | modeled | `CoordinatorSplitView.tla`; 20 Rust tests | `src/sessions/p2p_session/coordinated_drop.rs`, `src/sessions/p2p_session.rs`, `src/sessions/p2p_session/removal_trust.rs` | none |
 | `removal-witness-quorum` | modeled | `MembershipEpochChain.tla`; 1 Kani; 4 Rust tests | `src/sessions/coordinated_drop.rs`, `src/sessions/p2p_session/coordinated_drop.rs` | none |
 | `double-failure-relay` | modeled | `DoubleFailureRelay.tla`, `RelayDisengage.tla`; 27 Rust tests | `src/sessions/p2p_session.rs`, `src/sessions/p2p_session/lifecycle.rs`, `src/network/protocol/mod.rs`, `src/network/messages.rs` | relay-topology (2027-06-01); relay-disengage-hot-join (2027-03-01); p2p-session-driver (2027-06-01) |
+| `slot-reopen` | modeled | `ReopenHistory.tla`; 11 Rust tests | `src/sync_layer/freeze.rs`, `src/sync_layer/mod.rs`, `src/sessions/p2p_session/hot_join.rs`, `src/sessions/p2p_session/lifecycle.rs`, `src/sessions/p2p_session/input_relay.rs`, `src/sessions/p2p_session.rs` | silent-survivor (2027-06-01) |
 | `spectator-reactivation` | modeled | `SpectatorFailover.tla`, `SpectatorReactivationEpoch.tla`; 2 Rust tests | `src/sessions/p2p_spectator_session.rs`, `src/sessions/p2p_spectator_session/convergence.rs` | cross-cycle-high-water (2027-06-01) |
 <!-- END GENERATED: verification-alignment -->
 

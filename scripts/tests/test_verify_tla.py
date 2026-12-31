@@ -9,6 +9,8 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 FETCH = ROOT / "scripts" / "verification" / "fetch-tla-tools.sh"
 VERIFY_TLA = ROOT / "scripts" / "verification" / "verify-tla.sh"
@@ -421,3 +423,66 @@ def test_dotted_relative_managed_path_still_verifies_the_digest(
     assert result.returncode == 1
     assert "digest mismatch" in result.stderr
     assert not java_calls.exists()
+
+
+TEMPORAL = (
+    "Error: Temporal property TheJoinerGetsIn was violated.\n"
+    "Error: The following behavior constitutes a counter-example:\n"
+    "9 states generated, 5 distinct states found, 0 states left on queue.\n"
+)
+INVARIANT = (
+    "Error: Invariant NothingIsMissing is violated.\n"
+    "Error: The behavior up to this point is:\n"
+    "9 states generated, 5 distinct states found, 3 states left on queue.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("config", "output", "code", "accepted"),
+    [
+        ("EarlyServe", TEMPORAL, 13, True),
+        ("EarlyServe", TEMPORAL.replace("TheJoinerGetsIn", "Other"), 13, False),
+        ("EarlyServe", TEMPORAL.replace(" 0 states left", " 4 states left"), 13, False),
+        ("EarlyServe", TEMPORAL, 12, False),
+        ("EarlyServe", TEMPORAL, 0, False),
+        ("Forget", INVARIANT, 12, True),
+        ("Forget", INVARIANT.replace("NothingIsMissing", "TypeOK"), 12, False),
+        ("Forget", INVARIANT, 13, False),
+        ("Forget", TEMPORAL, 13, False),
+    ],
+)
+def test_an_expected_failure_must_break_the_named_property(
+    tmp_path: Path, config: str, output: str, code: int, accepted: bool
+) -> None:
+    """TLC reports invariants and temporal properties in different words and exit codes."""
+    script, _, _, env = _verify_tla_workspace(tmp_path)
+    for source in TLA_DIR.glob("ReopenHistory*.*"):
+        if source.suffix in {".tla", ".cfg"}:
+            shutil.copyfile(source, tmp_path / "specs" / "tla" / source.name)
+    canned = tmp_path / "canned.txt"
+    canned.write_text(output, encoding="utf-8")
+    java = tmp_path / "bin" / "java"
+    source = java.read_text(encoding="utf-8")
+    marker = 'printf "%s\\n" "$*" >> "$JAVA_CALLS"\n'
+    assert marker in source
+    _write_executable(
+        java,
+        source.replace(
+            marker,
+            marker
+            + f'if [[ "$*" == *"/ReopenHistory_{config}.cfg "* ]]; then\n'
+            + f'  cat "{canned}"; exit {code}\n'
+            + "fi\n",
+        ),
+    )
+
+    result = subprocess.run(
+        ["bash", str(script), "ReopenHistory"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    passed = f"ReopenHistory{config} produced the expected" in result.stdout
+    assert passed is accepted, result.stdout + result.stderr

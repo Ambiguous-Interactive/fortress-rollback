@@ -5,14 +5,17 @@
 
 # Fortress Rollback Formal Specification
 
-**Version:** 1.15
-**Date:** December 29, 2026
+**Version:** 1.17
+**Date:** December 31, 2026
 **Status:** Complete
 
 This document provides a formal specification of Fortress Rollback's core components, invariants, and correctness properties. It serves as the foundation for formal verification using TLA+, Z3, and Kani.
 
 ## Changelog
 
+- **v1.17 (2026-12-31):** Added `ReopenHistory.tla`: a survivor that reopens a
+  slot for a joiner keeps the slot's earlier inputs and every correction that is
+  still due (#1338).
 - **v1.16 (2026-12-31):** Added `RemovalHistoryAgreement.tla`: a Ready shows all
   inputs that a survivor may have handed over, so one liar cannot give two
   others different ones (SAFE-12c, #1317). With three or more survivors the cut
@@ -1271,6 +1274,7 @@ got all inputs up to it from the target.
 | Coordinated-drop terminal-epoch replay guard | Rust tests + Kani + exact-byte goldens | ✅ Implemented (`src/sessions/terminal_epoch.rs` five Kani kernels and table tests; integration tests in `src/sessions/p2p_session.rs`; `src/network/wire_golden_v3.rs`) |
 | Coordinated-drop provisional `Ready` digest gate | TLA+ + Kani + Rust tests | ✅ Bounded 3-participant/1-cut/2-digest model (`specs/tla/CoordinatedReadyDigest.tla`; `ProvisionalCounts` enforced expected-fail); `ReadyTranscripts` kernels in `src/sessions/ready_transcripts.rs` with three Kani proofs and module tests |
 | One certificate per removal | TLA+ + Rust tests | ✅ `specs/tla/RemovalCertificateAgreement.tla` (4 participants, 2 authorities; three weakened rules and the below-cut limit are enforced expected-fails); `specs/tla/RemovalHistoryAgreement.tla` (the inputs before the cut) |
+| Reopening a slot for a joiner | TLA+ + Rust tests | ✅ `specs/tla/ReopenHistory.tla` (3 honest machines and a liar; eleven weakened rules and limits are enforced expected-fails); `tests/simulation/withheld_join.rs` plays the matches |
 | Coordinated-drop state model and backfill plan | Kani + Rust tests | ✅ Extracted `src/sessions/coordinated_drop.rs`; three Kani kernels prove failover authority selection and inclusive chunk-grid coverage; session behavior stays pinned by the existing coordinated-drop tests |
 
 The complete Z3 classification, including the tautology and witness-only rows, is in the
@@ -1284,6 +1288,7 @@ and Kani harnesses named above are the production controls.
 
 | Version | Date       | Changes                                                      |
 | ------- | ---------- | ------------------------------------------------------------ |
+| 1.17    | 2026-12-31 | Added `ReopenHistory.tla`: reopening a slot for a joiner loses no earlier input (#1338) |
 | 1.16    | 2026-12-31 | Added `RemovalHistoryAgreement.tla`: a Ready shows all inputs that were handed over (#1317) |
 | 1.15    | 2026-12-29 | `RemovalCertificateAgreement.tla` checks participants that lie (#1305) |
 | 1.14    | 2026-12-25 | Added SAFE-12c and `RemovalCertificateAgreement.tla`: one certificate per removal with two authorities, retries and an equivocating target (#573); the digest covers the cut frame only |

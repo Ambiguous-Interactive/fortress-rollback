@@ -634,6 +634,26 @@ impl<T: Config> HotJoinState<T> {
             || self.pending_reactivation.is_some()
     }
 
+    /// The frame that this host must confirm before it can send its snapshot. The host stands still
+    /// until then. `Frame::NULL` if it waits for none.
+    fn awaited_snapshot_frame(&self) -> Frame {
+        self.npeer
+            .as_ref()
+            .filter(|serve| serve.snapshot.is_none())
+            .map_or(Frame::NULL, |serve| serve.snapshot_frame)
+    }
+
+    /// Whether a survivor may still need this session's report that a slot was removed, before it
+    /// can reopen the slot. See "The rule for reopening a slot" in
+    /// `docs/specs/hot-join-lifecycle.md`.
+    fn others_may_wait_for_a_report(&self) -> bool {
+        self.pending_reactivation.is_some()
+            || self
+                .npeer
+                .as_ref()
+                .is_some_and(|serve| !serve.pending_acks.is_empty())
+    }
+
     /// R3: the next N-peer serve must pick a snapshot frame strictly later than `snapshot_frame`.
     fn require_next_npeer_serve_past(&mut self, snapshot_frame: Frame) {
         self.npeer_next_serve_min_frame =
@@ -1387,8 +1407,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         // 2-peer host pause: holding the frame keeps the cached snapshot in the prediction window
-        // and stops the joiner endpoint's `pending_output` from growing. The slot is frozen for the
-        // whole serve, so no rollback can be pending.
+        // and stops the joiner endpoint's `pending_output` from growing. The state at `F` is right,
+        // and the slot is frozen meanwhile, so a rollback that is still due can wait for the join.
         #[cfg(feature = "hot-join")]
         if !self.hot_join.joining.is_empty() {
             return Ok(RequestVec::<T>::new());
@@ -2862,15 +2882,14 @@ impl<T: Config> P2PSession<T> {
     /// the earliest frame a 2-peer hot-join serve could still activate a reserved slot at (#1037,
     /// #1046). The players would re-simulate from there with the joiner's inputs.
     ///
-    /// A serve activates at `last_saved_frame`, and never at or below the slot's own freeze, so the
-    /// cap is the lowest `max(last_saved_frame - 1, freeze)` over the reserved slots. An N-peer
+    /// A serve activates at `two_peer_activation_frame`, and never at or below the slot's own freeze,
+    /// so the cap is the lowest `max(two_peer_activation_frame - 1, freeze)` over the reserved slots. An N-peer
     /// serve activates differently and is not capped. See "Frames a 2-peer serve can still
     /// re-simulate" in `docs/specs/hot-join-lifecycle.md`.
     #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn below_two_peer_activation(&self, frame: Frame) -> Frame {
         #[cfg(feature = "hot-join")]
         if !self.hot_join.reserved_slots.is_empty() && self.player_reg.remotes.len() <= 1 {
-            let before_last_save = self.sync_layer.last_saved_frame().saturating_prev();
             let earliest_activation_floor = self
                 .hot_join
                 .reserved_slots
@@ -2880,10 +2899,12 @@ impl<T: Config> P2PSession<T> {
                         .local_connect_status
                         .get(handle.as_usize())
                         .map_or(Frame::NULL, |status| status.last_frame);
-                    std::cmp::max(before_last_save, freeze)
+                    self.two_peer_activation_frame(*handle)
+                        .saturating_prev()
+                        .max(freeze)
                 })
                 .min()
-                .unwrap_or(before_last_save);
+                .unwrap_or(frame);
             return std::cmp::max(frame.min(earliest_activation_floor), Frame::NULL);
         }
         frame

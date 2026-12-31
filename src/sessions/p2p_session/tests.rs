@@ -4567,9 +4567,13 @@ fn a_started_spectator_stream_closes_at_a_skipped_frame() {
         .send_confirmed_inputs_to_spectators(Frame::new(1))
         .expect("frames 0 and 1 go out");
 
-    // Slot 1 reopened at 6 after freezing at 2: frame 2 is gone. A test
-    // seam: only the floor is armed, not a full reopen, which is enough to
-    // drive the stream's real skip branch.
+    // Slot 1 reopened at 6 after freezing at 2, and the ring had lost frame 2
+    // before. A test seam: the queue is emptied first, so that the floor finds
+    // nothing to keep. That is enough to drive the stream's real skip branch.
+    session
+        .sync_layer
+        .reactivate_player_at_frame(PlayerHandle::new(1), Frame::new(6))
+        .expect("empty the queue");
     session
         .sync_layer
         .set_reactivation_floor(PlayerHandle::new(1), Frame::new(6), Frame::new(2))
@@ -4629,9 +4633,13 @@ fn spectator_flush_skips_unservable_reactivation_gap_instead_of_wedging() {
             session.sync_layer.advance_frame();
         }
     }
-    // Slot 1 was hot-join reopened at frame 6 after freezing at frame 2:
-    // frames <= 2 belonged to its live era and are gone, frames (2, 6) are
-    // served from the captured frozen value.
+    // Slot 1 was hot-join reopened at frame 6 after freezing at frame 2. Its
+    // ring had lost the frames <= 2 before (the queue is emptied first here),
+    // and frames (2, 6) are served from the captured frozen value.
+    session
+        .sync_layer
+        .reactivate_player_at_frame(PlayerHandle::new(1), Frame::new(6))
+        .expect("empty the queue");
     session
         .sync_layer
         .set_reactivation_floor(PlayerHandle::new(1), Frame::new(6), Frame::new(2))
@@ -44963,26 +44971,17 @@ mod npeer_mesh {
         }
     }
 
-    /// S34 residual 1 / task N5(b) — the FROZEN-ABOVE-S deferral over
-    /// the wire (the wire-level twin of the unit gate
-    /// `capture_npeer_snapshot_rejects_slot_frozen_above_snapshot_frame`):
-    /// at JoinRequest time the coordinator's freeze for the dead slot 3
-    /// sits strictly ABOVE the snapshot frame `S` (A stopped advancing
-    /// while D ran ahead under the prediction cap, then A dropped D at
-    /// its high receipt — D's `(S, f0]` ring history cannot be carried
-    /// by a snapshot at `S` plus a one-frame bridge). The serve must
-    /// DEFER — stay open, never capture/serve the uncarryable snapshot,
-    /// never abort within its budget — and once the mesh's freeze
-    /// CONVERGENCE lowers the slot's agreed freeze to `<= S` (survivor
-    /// B's lower receipt claim arrives and the coordinator's reserved-
-    /// slot converge arm mines its freeze down), the SAME serve captures
-    /// and the join completes, byte-identically on all three live peers.
+    /// A host that is behind the cut of a removed player serves nobody
+    /// (#1338): the snapshot could not carry the inputs up to that cut, so
+    /// the serve would hold the match until its timeout. Here the host A
+    /// stopped while D ran ahead, and then A dropped D at its high receipt.
+    /// Once B's lower claim arrives, A lowers its freeze, the serve opens,
+    /// and all three live peers agree on every state.
     #[test]
-    fn npeer_quad_serve_defers_capture_for_slot_frozen_above_snapshot_frame_until_convergence() {
+    fn npeer_quad_host_behind_a_cut_opens_no_serve_until_the_freeze_converges() {
         let (mut duo, mut d, mut d_shadow) = quad_mesh_with_dropped_c_live_d(600, 6);
 
-        // A stops advancing forever: its last-saved frame is the pinned
-        // snapshot frame of every serve below.
+        // A stops advancing here, so this is the frame that it would serve.
         let stop_frame = duo.a.sync_layer.last_saved_frame();
         assert!(stop_frame.as_i32() > 0, "staging: the mesh advanced");
 
@@ -45074,60 +45073,25 @@ mod npeer_mesh {
                  ({b_freeze:?} vs {stop_frame})"
         );
 
-        // The joiner requests; the serve opens at S = A's pinned
-        // last-saved frame — with slot 3 frozen ABOVE it.
+        // The joiner requests, and A stays behind the cut of slot 3.
         let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
-        let mut serve = None;
+        let deferred = duo.a.metrics.hot_join_serves_deferred;
         for _ in 0..300 {
             poll_round_real(&mut duo, &mut c2);
-            if let Some(open) = duo.a.hot_join.npeer.as_ref() {
-                serve = Some((open.snapshot_frame, open.activation_frame));
-                break;
-            }
+            assert!(duo.a.hot_join.npeer.is_none(), "A cannot send this frame");
+            assert!(c2.buffered_frames().is_none(), "no snapshot for the joiner");
         }
-        let (serve_s, serve_f) = serve.expect("the serve opens");
-        assert_eq!(serve_s, stop_frame, "S is A's pinned last-saved frame");
         assert!(
-            a_freeze.last_frame > serve_s,
-            "staging: the frozen-above-S corner is live (freeze {} > S {serve_s})",
-            a_freeze.last_frame
+            duo.a.metrics.hot_join_serves_deferred > deferred,
+            "the joiner asked, and A put it off"
         );
+        // A serve that opens and ends in the same poll would leave its frame here.
+        assert_eq!(duo.a.hot_join.npeer_next_serve_min_frame, Frame::NULL);
 
-        // THE DEFERRAL WINDOW: the serve stays open but NEVER captures
-        // (the producer-side gate refuses a slot frozen above S), the
-        // joiner never receives a snapshot, and nothing aborts.
-        for i in 0..30_u32 {
-            poll_round_real(&mut duo, &mut c2);
-            if i % 3 == 2 {
-                // A's paused arm (repair-only; never advances).
-                let requests = duo.a.advance_frame().expect("A paused advance");
-                apply_requests_disconnect_folding(&requests, &mut duo.a_shadow);
-            }
-            assert!(
-                duo.a
-                    .hot_join
-                    .npeer
-                    .as_ref()
-                    .is_some_and(|open| open.snapshot.is_none()),
-                "the serve DEFERS while the slot is frozen above S \
-                     (open: {}, captured: {})",
-                duo.a.hot_join.npeer.is_some(),
-                duo.a
-                    .hot_join
-                    .npeer
-                    .as_ref()
-                    .is_some_and(|open| open.snapshot.is_some()),
-            );
-            assert!(
-                c2.buffered_frames().is_none(),
-                "no snapshot reaches the joiner during the deferral"
-            );
-        }
-
-        // CONVERGENCE: B's {disconnected, stop_frame} claim reaches A;
-        // the reserved-slot converge arm mines A's freeze down to <= S;
-        // the SAME serve captures and the join completes.
+        // B's {disconnected, stop_frame} claim reaches A, and A lowers its
+        // freeze when it advances.
         duo.bus.unblock(addr_b(), addr_a(), "Input");
+        let mut serve = None;
         for i in 0..300_u32 {
             poll_round_real(&mut duo, &mut c2);
             if i % 3 == 2 {
@@ -45138,6 +45102,9 @@ mod npeer_mesh {
                     100 + (i % 8) as u8,
                     101 + (i % 8) as u8,
                 );
+            }
+            if let Some(open) = duo.a.hot_join.npeer.as_ref() {
+                serve = Some((open.snapshot_frame, open.activation_frame));
             }
             if c2.session.current_state() == SessionState::Running {
                 break;
@@ -45165,8 +45132,9 @@ mod npeer_mesh {
             }),
             "A's freeze converged down to B's claim before serving"
         );
-        // The joiner carried the CONVERGED freeze — the f0' == S
-        // boundary shape (frozen exactly AT the snapshot frame).
+        let (serve_s, serve_f) = serve.expect("the serve opened");
+        assert!(serve_s >= stop_frame);
+        // The joiner got the lowered freeze.
         assert_eq!(
             c2.session.local_connect_status.get(3).copied(),
             Some(ConnectionStatus {
@@ -47275,8 +47243,9 @@ fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
     session.hot_join.npeer = Some(NPeerServe {
         handle: PlayerHandle::new(1),
         joiner_addr: majority_session_addr(1),
-        snapshot_frame: Frame::new(0),
-        activation_frame: Frame::new(1),
+        // Not before the cut of slot 1, or the serve would end first (#1338).
+        snapshot_frame: Frame::new(10),
+        activation_frame: Frame::new(11),
         snapshot: None,
         joiner_acked: false,
         survivors: std::collections::BTreeSet::new(),
@@ -47299,6 +47268,187 @@ fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
         "the capture gate's fold must run with the relay gate engaged"
     );
     assert!(!session.hot_join.serve_polling);
+}
+
+/// Slot 1 was removed with its cut at 10, and this host serves `frame` to a joiner there.
+#[cfg(feature = "hot-join")]
+fn host_serving(frame: i32, pending_acks: &[usize]) -> P2PSession<TestConfig> {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    let pending_acks: std::collections::BTreeSet<_> = pending_acks
+        .iter()
+        .map(|slot| majority_session_addr(*slot))
+        .collect();
+    session.hot_join.npeer = Some(NPeerServe {
+        handle: PlayerHandle::new(1),
+        joiner_addr: majority_session_addr(1),
+        snapshot_frame: Frame::new(frame),
+        activation_frame: Frame::new(frame + 1),
+        snapshot: None,
+        joiner_acked: false,
+        survivors: pending_acks.clone(),
+        pending_acks,
+        polls_since_serve: 0,
+    });
+    session
+}
+
+/// A player can be removed after a serve opened. If its last input is after the served frame, the
+/// host can never send that snapshot, so it does not wait for the timeout (#1338).
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_serve_ends_at_once_when_a_slot_is_frozen_after_its_frame() {
+    for (frame, goes_on) in [(9, false), (10, true), (11, true)] {
+        let mut session = host_serving(frame, &[2]);
+        session.poll_npeer_host_serve();
+        assert_eq!(session.hot_join.npeer.is_some(), goes_on, "frame {frame}");
+        assert_eq!(
+            session.hot_join.npeer_post.is_none(),
+            goes_on,
+            "frame {frame}"
+        );
+        if !goes_on {
+            assert!(!session.hot_join.npeer_post.unwrap().committed);
+            let next = session.hot_join.npeer_next_serve_min_frame;
+            assert_eq!(next, Frame::new(frame), "the next serve must be later");
+        }
+    }
+}
+
+/// The cut of a removed player is always due once more, although it may have been simulated with the
+/// right input. Then a joiner can play from the frame after it (#1338).
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_two_peer_host_activates_at_the_newest_frame_that_is_right() {
+    // The last input of the slot is for frame 2, and frame 5 is the last saved one.
+    let activates_at = |due: Frame, last_input: u8, joined_at: Option<i32>| {
+        let mut session = n_player_majority_session(PlayerHandle::new(0), 2);
+        let slot = PlayerHandle::new(1);
+        let input = |frame, inp| PlayerInput::new(Frame::new(frame), inp);
+        for frame in 0..=1 {
+            assert!(session.sync_layer.add_remote_input(slot, input(frame, 41)));
+        }
+        for _ in 0..6 {
+            let statuses = session.local_connect_status.clone();
+            session.sync_layer.synchronized_inputs(&statuses).unwrap();
+            let _ = session.sync_layer.save_current_state();
+            session.sync_layer.advance_frame();
+        }
+        assert!(session
+            .sync_layer
+            .add_remote_input(slot, input(2, last_input)));
+        let cut = Frame::new(2);
+        session.sync_layer.freeze_player(slot, cut).unwrap();
+        session.local_connect_status[1] = ConnectionStatus {
+            disconnected: true,
+            last_frame: cut,
+            epoch: 1,
+        };
+        if let Some(frame) = joined_at {
+            session
+                .sync_layer
+                .reopen_player(slot, Frame::new(frame), Frame::new(frame - 1))
+                .unwrap();
+            session.sync_layer.freeze_player(slot, cut).unwrap();
+        }
+        session.disconnect_frame = due;
+        session.two_peer_activation_frame(slot).as_i32()
+    };
+    assert_eq!(activates_at(Frame::NULL, 41, None), 5, "nothing is due");
+    assert_eq!(
+        activates_at(Frame::new(2), 41, None),
+        3,
+        "only the cut is due"
+    );
+    assert_eq!(
+        activates_at(Frame::new(4), 41, None),
+        4,
+        "a later frame is due"
+    );
+    assert_eq!(
+        activates_at(Frame::new(1), 41, None),
+        1,
+        "an earlier frame is due"
+    );
+    assert_eq!(
+        activates_at(Frame::new(2), 99, None),
+        2,
+        "the cut was predicted wrongly"
+    );
+    assert_eq!(
+        activates_at(Frame::new(2), 41, Some(2)),
+        2,
+        "nobody simulated its only input"
+    );
+    assert_eq!(
+        activates_at(Frame::new(2), 41, Some(1)),
+        3,
+        "it was simulated"
+    );
+}
+
+/// The queue of a slot knows from which frame its inputs were predicted wrongly, and a reopen empties
+/// it. The session takes that over, unless it already has to go back further (#1338).
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_reopened_slot_still_gets_its_due_correction() {
+    for (already_due, expected) in [(Frame::NULL, 1), (Frame::new(3), 1), (Frame::new(0), 0)] {
+        let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+        let slot = PlayerHandle::new(1);
+        let input = |frame, inp| PlayerInput::new(Frame::new(frame), inp);
+        assert!(session.sync_layer.add_remote_input(slot, input(0, 41)));
+        for _ in 0..5 {
+            let statuses = session.local_connect_status.clone();
+            session.sync_layer.synchronized_inputs(&statuses).unwrap();
+            session.sync_layer.advance_frame();
+        }
+        for frame in 1..=2 {
+            assert!(session.sync_layer.add_remote_input(slot, input(frame, 99)));
+        }
+        session
+            .sync_layer
+            .freeze_player(slot, Frame::new(2))
+            .unwrap();
+        session.disconnect_frame = already_due;
+
+        session
+            .reopen_slot(slot, Frame::new(5), Frame::new(2))
+            .unwrap();
+
+        assert_eq!(session.disconnect_frame, Frame::new(expected));
+    }
+}
+
+/// During a join the host sends no new inputs, and those carry its report that the player was
+/// removed. A survivor without that report would not reopen the slot (#1338).
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_session_in_a_join_keeps_reporting_while_others_may_wait() {
+    assert!(
+        host_serving(10, &[2]).connect_status_nudge_needed(),
+        "an ack is missing"
+    );
+    let mut session = host_serving(10, &[]);
+    assert!(
+        !session.connect_status_nudge_needed(),
+        "every survivor answered"
+    );
+
+    session.hot_join.npeer = None;
+    session.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: PlayerHandle::new(1),
+        frame: Frame::new(11),
+        coordinator_addr: majority_session_addr(2),
+        joiner_addr: majority_session_addr(1),
+        pre_freeze_status: session.local_connect_status[1],
+        pre_freeze_input: None,
+        reopened: false,
+        backfill_refused: false,
+    });
+    assert!(
+        session.connect_status_nudge_needed(),
+        "a survivor of a join"
+    );
 }
 
 /// #995 mutation follow-up: an endpoint that is not running is settled only

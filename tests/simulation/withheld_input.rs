@@ -7,9 +7,9 @@ use super::harness::{run, BadHelper, RunOptions, RunReport, Withheld, WithholdOp
 use fortress_rollback::{EventKind, MessageKind};
 use std::time::Duration;
 
-const STEPS: u32 = 700;
-const FROM_STEP: u32 = 150;
-const EVERY_WAY: [Withheld; 4] = [
+pub(super) const STEPS: u32 = 700;
+pub(super) const FROM_STEP: u32 = 150;
+pub(super) const EVERY_WAY: [Withheld; 4] = [
     Withheld::Inputs,
     Withheld::InputPackets,
     Withheld::MostInputPackets(40),
@@ -157,8 +157,7 @@ fn a_player_can_join_while_inputs_are_withheld() {
     }
 }
 
-/// During a join, the helper holds inputs that its reports do not show yet. With many other seeds
-/// such a match fails (#1338).
+/// During a join, the helper holds inputs that its reports do not show yet.
 #[cfg(feature = "hot-join")]
 #[test]
 fn a_join_right_after_the_withholding_begins_is_no_long_freeze() {

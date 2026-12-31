@@ -189,8 +189,8 @@ fn synchronized_inputs_reports_reactivation_floor_below_bound() {
         activation_frame: Frame::new(5),
         frozen_bound: Frame::new(2),
         frozen_input: Some(TestInput { inp: 7 }),
-        // A non-empty window records no bound presentation (#968).
-        bound: None,
+        // The slot knew nothing of its earlier frames when it was reopened.
+        history: Vec::new(),
     });
 
     let inputs = sync_layer.synchronized_inputs(&[ConnectionStatus::default()]);
@@ -1287,7 +1287,7 @@ fn oldest_servable_input_frame_accounts_for_disconnected_frozen_tails() {
 
 #[test]
 #[cfg(feature = "hot-join")]
-fn oldest_servable_input_frame_treats_an_empty_reactivation_window_as_no_floor() {
+fn oldest_servable_input_frame_ignores_a_floor_that_the_ring_has_left_behind() {
     let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
     for frame_index in 0..=12i32 {
         let frame = Frame::new(frame_index);
@@ -1309,17 +1309,15 @@ fn oldest_servable_input_frame_treats_an_empty_reactivation_window_as_no_floor()
         "the ring retains only the live tail"
     );
 
-    // A floor whose frozen bound equals its activation frame serves an
-    // empty `(frozen_bound, activation_frame)` window. It must not lower
-    // the servable floor to `frozen_bound + 1`; only the retained ring
-    // bounds the target.
+    // The floor serves the frames before 5, but nothing serves 5 to 8, so a
+    // rollback cannot start before 9.
     sync_layer
-        .set_reactivation_floor(PlayerHandle::new(0), Frame::new(5), Frame::new(5))
-        .expect("arm an empty reactivation floor");
+        .set_reactivation_floor(PlayerHandle::new(0), Frame::new(5), Frame::new(2))
+        .expect("arm a reactivation floor");
     assert_eq!(
         sync_layer.oldest_servable_input_frame(&[ConnectionStatus::default(); 2]),
         Frame::new(9),
-        "an empty reactivation window imposes no serving constraint"
+        "a gap between the floor and the ring ends what can be served"
     );
 }
 
