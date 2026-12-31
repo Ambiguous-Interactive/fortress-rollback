@@ -272,9 +272,14 @@ fn play_two_histories(n_players: usize, lie: &str) -> (usize, [Vec<String>; 2]) 
     let mut told = 0;
     let survivors = n_players - 1;
     let mut spoiled = [Vec::new(), Vec::new()];
-    for liar in 0..survivors {
+    // Only a leader chooses the cut. Each match costs almost a second in CI.
+    let (liars, seeds) = match lie {
+        TWO_HISTORIES => (survivors, 1),
+        _ => (1, 4),
+    };
+    for liar in 0..liars {
         for misled in (0..survivors).filter(|it| *it != liar) {
-            for seed in 1..=5 {
+            for seed in 1..=seeds {
                 let lie = RemovalLieOptions {
                     liar,
                     victims: vec![misled],

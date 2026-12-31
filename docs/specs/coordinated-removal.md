@@ -223,8 +223,8 @@ membership. A prepare's participant set must equal the receiver's own derivation
 (`coordinated_drop_prepare_matches_current_membership`), so a peer on the other side discards it. A
 certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`),
 and strict majorities of two epochs that differ by one slot always share two participants, so at least one
-honest one. Two votes of three are no strict majority. They count only if no player left or joined since
-the start ("Two votes of three"). If a session missed two joins, the majorities may share only a liar, which
+honest one. Two votes of three are no strict majority. They count only for a session that has been here
+since the start and knows of no player that left or joined ("Two votes of three"). If a session missed two joins, the majorities may share only a liar, which
 can then split the match (#1317). The coordinator of both joins would have to hide them from that session.
 
 A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
@@ -432,8 +432,8 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. All three must vote if a player left or joined since the start, or if
-a slot is still open. Then a liar that does not vote stops the match. Another session may not know of that
+did not vote for another possible cut. All three must vote if a player left or joined since the start, if this
+session joined itself, or if a slot is still open. Then a liar that does not vote stops the match. Another session may not know of that
 change yet and count other participants, so neither recognizes the vote of the other, and the two
 certificates could name different inputs (#1317). If two survivors lose each other, each may remove the other and
 find a helper, and both would succeed. So who sees both removals, and still hears the one to be removed,

@@ -36829,6 +36829,40 @@ mod npeer_mesh {
         assert!(c2.session.confirmed_frame() <= snapshot_frame);
     }
 
+    /// The snapshot comes from one player. It may name an epoch that becomes 0 for the joiner, as if
+    /// it had been here since the start (#1317).
+    #[test]
+    fn a_player_that_joined_never_removes_another_with_two_votes_of_three() {
+        for epoch in [1, u16::MAX] {
+            let (mut c2, _, activation_frame) = seam_staged_real_joiner();
+            let joiner = c2.session.hot_join.joiner.as_mut().unwrap();
+            let mut snapshot = joiner.buffered.take().unwrap().snapshot;
+            snapshot.bridge_statuses[2].epoch = epoch;
+            c2.session.buffer_npeer_snapshot(snapshot);
+            let mut stayed = Vec::new();
+            for handle in [None, Some(2)] {
+                if let Some(handle) = handle {
+                    let commit = JoinCommitted {
+                        handle,
+                        frame: activation_frame,
+                    };
+                    c2.coordinator_proto_mut()
+                        .set_received_join_committed_for_test(commit);
+                    c2.poll();
+                    assert_eq!(c2.session.current_state(), SessionState::Running);
+                    let own = c2.session.local_connect_status[2];
+                    assert_eq!(own.epoch, epoch.wrapping_add(1));
+                }
+                let removed = DropTarget {
+                    handle: 1,
+                    generation: 0,
+                };
+                stayed.push(c2.session.removal_all_stayed(&[removed]));
+            }
+            assert_eq!(stayed, [false, false], "epoch {epoch}");
+        }
+    }
+
     /// N4 buffer-then-apply, lifecycle-discrimination half (seam-staged):
     /// the joiner BUFFERS a received snapshot (stays HotJoining, emits no
     /// LoadGameState), ignores stale `JoinCommitted`/`JoinAborted`

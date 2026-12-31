@@ -318,7 +318,7 @@ impl<T: Config> P2PSession<T> {
         if (voted && committed.count() > 1) || count >= active.quorum {
             return true;
         }
-        if !self.removal_all_stayed(active) {
+        if !self.removal_all_stayed(&active.targets) {
             return false;
         }
         let now = self.coordinated_drop_now();
@@ -339,13 +339,18 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether all players but the removed ones have been here since the start. If one left or joined
     /// since, another session may not know it yet and count other participants. Then it overlooks the
-    /// vote of this one, and two votes of three could contradict its certificate (#1317).
-    fn removal_all_stayed(&self, active: &CoordinatedDropAttempt<T::Address>) -> bool {
+    /// vote of this one, and two votes of three could contradict its certificate (#1317). A session
+    /// that joined itself does not ask the epochs, because one player told it all of them.
+    pub(super) fn removal_all_stayed(&self, removed: &[DropTarget]) -> bool {
+        #[cfg(feature = "hot-join")]
+        if self.hot_join.joiner.is_some() {
+            return false;
+        }
         let mut players = self.local_connect_status.iter().enumerate();
         players.all(|(player, status)| {
-            let mut targets = active.targets.iter();
+            let mut removed = removed.iter();
             (status.epoch == 0 && !status.disconnected)
-                || targets.any(|it| usize::from(it.handle) == player)
+                || removed.any(|it| usize::from(it.handle) == player)
         })
     }
 
