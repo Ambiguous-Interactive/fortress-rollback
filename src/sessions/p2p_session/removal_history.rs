@@ -303,10 +303,7 @@ impl<T: Config> P2PSession<T> {
     pub(super) fn removal_shared_cut(active: &CoordinatedDropAttempt<T::Address>) -> Option<Frame> {
         let reports = active.reports.values();
         let trusted = reports.filter(|it| !active.trust.distrusted.contains(&it.participant));
-        let claims = trusted.map(|report| {
-            let receipts = report.receipts.iter().map(|it| it.contiguous_through);
-            receipts.fold(report.exposed_confirmed, std::cmp::max)
-        });
+        let claims = trusted.map(|it| Self::removal_receipt(it).max(it.exposed_confirmed));
         let mut claims: Vec<_> = claims.collect();
         claims.sort_unstable_by(|a, b| b.cmp(a));
         let two_claim_it = claims.len() > 2 && claims.len() == active.participants.len();

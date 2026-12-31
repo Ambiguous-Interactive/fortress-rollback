@@ -569,8 +569,18 @@ fn every_vote_and_certificate_that_is_passed_on_shows_its_inputs() {
 fn a_leader_chooses_the_last_frame_that_two_claim() {
     type Change = fn(&mut Removal);
     // The four survivors have the inputs up to frames 8, 6, 5 and 7.
-    let rows: [(&str, Change, i32); 8] = [
+    let rows: [(&str, Change, i32); 9] = [
         ("all reports are here", |_| {}, 7),
+        (
+            "player 0 lacks inputs of a second player on that machine",
+            |game| {
+                let report = game.active().reports.get_mut(&0).unwrap();
+                let mut second = report.receipts[0];
+                second.contiguous_through = frame(4);
+                report.receipts.push(second);
+            },
+            6,
+        ),
         ("player 1 has as many", |game| game.has(1, 8, 0), 8),
         ("player 1 alone claims more", |game| game.has(1, 20, 20), 8),
         ("player 3 says less", |game| game.has(3, 1, 0), 6),
