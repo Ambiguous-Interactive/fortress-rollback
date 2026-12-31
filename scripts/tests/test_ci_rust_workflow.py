@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 import subprocess
@@ -409,9 +410,9 @@ def test_windows_miri_misc_lane_is_split_without_coverage_gaps() -> None:
 
 @pytest.mark.parametrize("platform", ["Linux", "Windows", "macOS"])
 def test_miri_sessions_lane_is_split_without_coverage_gaps(platform: str) -> None:
-    """One sessions job hit the 30-minute limit on every platform.
+    """One sessions job hit the 30-minute limit on every platform, and later one of two.
 
-    Job B must skip exactly the tests that job A runs.
+    Job B must skip exactly the tests that jobs A and C run.
     """
     workflow = _load_ci_rust_workflow()
     lanes = {
@@ -419,19 +420,22 @@ def test_miri_sessions_lane_is_split_without_coverage_gaps(platform: str) -> Non
         for entry in workflow["jobs"]["miri"]["strategy"]["matrix"]["include"]
         if entry["name"].startswith(f"{platform} - sessions")
     }
-    assert set(lanes) == {f"{platform} - sessions A", f"{platform} - sessions B"}
-    lane_a = lanes[f"{platform} - sessions A"]
-    lane_b = lanes[f"{platform} - sessions B"]
-    assert (lane_a["os"], lane_a["seeds"]) == (lane_b["os"], lane_b["seeds"])
-
+    lane_a, lane_b, lane_c = (lanes.pop(f"{platform} - sessions {job}") for job in "ABC")
+    assert not lanes
     slow = ["--skip", "property_tests", "--skip", "concurrent"]
-    only_a = lane_a["test_filter"].split()
-    assert only_a
-    assert all(name.startswith("sessions::") for name in only_a)
-    assert lane_a["skip_filter"].split() == slow
+    dedicated = []
+    for lane in (lane_a, lane_c):
+        assert (lane["os"], lane["seeds"]) == (lane_b["os"], lane_b["seeds"])
+        names = lane["test_filter"].split()
+        assert names
+        assert all(name.startswith("sessions::") for name in names)
+        assert lane["skip_filter"].split() == slow
+        dedicated += names
+    # The filters are substrings, so no name may be in another one, or be there twice.
+    assert not [(a, b) for a, b in itertools.permutations(dedicated, 2) if a in b]
     assert lane_b["test_filter"] == "sessions::"
     assert lane_b["skip_filter"].split() == slow + [
-        word for name in only_a for word in ("--skip", name)
+        word for name in dedicated for word in ("--skip", name)
     ]
 
 
@@ -448,6 +452,7 @@ def test_macos_miri_core_lane_is_split_without_coverage_gaps() -> None:
     assert set(lanes) == {
         "macOS - sessions A",
         "macOS - sessions B",
+        "macOS - sessions C",
         "macOS - network",
         "macOS - misc",
     }

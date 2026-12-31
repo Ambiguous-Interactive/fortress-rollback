@@ -5563,6 +5563,7 @@ fn malformed_report_from_one_peer_does_not_halt_the_session() {
         cut: Frame::new(3),
         cut_digest: 0,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     assert_eq!(
         session.coordinated_drop_accept_report_from(bad, Some(1)),
@@ -5582,6 +5583,7 @@ fn malformed_report_from_one_peer_does_not_halt_the_session() {
             available_from: Frame::new(0),
             contiguous_through: Frame::new(2),
         }],
+        history: DropHistory::NONE,
     };
     session
         .coordinated_drop_accept_report_from(valid, Some(1))
@@ -9010,6 +9012,7 @@ fn bounded_relay_fixture(
             available_from: cut,
             contiguous_through: cut,
         }],
+        history: DropHistory::NONE,
     };
     let mut reports = BTreeMap::new();
     reports.insert(LOCAL, local_report.clone());
@@ -9071,6 +9074,7 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
             cut,
             cut_digest: 0,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         })
     };
     // Bounded-branch order: local inventory, local Ready, then the relay
@@ -9127,6 +9131,7 @@ fn bounded_relay_slice_clamps_a_stale_cursor_and_rebases_it() {
             cut,
             cut_digest: 0,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         })
     };
     // Clamped start 6 of [1, 2, 3, 4, 5, 6, 7], then wrap through 0..=5.
@@ -9249,6 +9254,7 @@ fn n16_removal_bounds_relayed_drop_control_journal_per_poll() {
                     available_from: cut,
                     contiguous_through: cut,
                 }],
+                history: DropHistory::NONE,
             },
         );
         if participant != LOCAL {
@@ -9394,6 +9400,7 @@ fn bounded_relay_slice_pins_inventory_ready_and_backfill_content() {
             available_from: cut,
             contiguous_through: cut,
         }],
+        history: DropHistory::NONE,
     };
     let ready = |participant: u16| DropReport {
         operation,
@@ -9403,6 +9410,7 @@ fn bounded_relay_slice_pins_inventory_ready_and_backfill_content() {
         cut,
         cut_digest: 0,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     let backfill = |chunk_index: u16| DropBackfill {
         operation,
@@ -9547,6 +9555,7 @@ fn full_journal_at_the_relay_budget_keeps_canonical_order() {
             available_from: cut,
             contiguous_through: cut,
         }],
+        history: DropHistory::NONE,
     };
     let ready = |participant: u16| DropReport {
         operation,
@@ -9556,6 +9565,7 @@ fn full_journal_at_the_relay_budget_keeps_canonical_order() {
         cut,
         cut_digest: 0,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     let backfill = DropBackfill {
         operation,
@@ -9745,8 +9755,15 @@ fn closed_commit_answers_a_ready_retry_with_the_certificate() {
         cut_digest: 7,
     };
     session.coordinated_drop_close_operation(operation);
-    session.coordinated_drop_record_closed_commit(commit);
-    session.coordinated_drop_record_closed_commit(commit);
+    let closed = ClosedCommit {
+        commit,
+        targets,
+        history: DropHistory::NONE,
+        proof: None,
+        committed: std::collections::BTreeSet::new(),
+    };
+    session.coordinated_drop_record_closed_commit(closed.clone());
+    session.coordinated_drop_record_closed_commit(closed);
     assert_eq!(
         session.coordinated_drop.closed_commits.len(),
         1,
@@ -9773,6 +9790,7 @@ fn closed_commit_answers_a_ready_retry_with_the_certificate() {
         cut,
         cut_digest: commit.cut_digest,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     assert_eq!(
         session.coordinated_drop_accept_report_from(ready_retry.clone(), Some(1)),
@@ -9805,8 +9823,11 @@ fn closed_commit_answers_a_ready_retry_with_the_certificate() {
         "recovering an older certificate must not disturb the active operation"
     );
 
-    let mismatched = DropReport {
-        cut_digest: commit.cut_digest.wrapping_add(1),
+    let another_removal = DropReport {
+        operation: DropOperationId {
+            target_set_digest: operation.target_set_digest.wrapping_add(1),
+            ..operation
+        },
         ..ready_retry
     };
     let before = sent_message_count_to(
@@ -9815,7 +9836,7 @@ fn closed_commit_answers_a_ready_retry_with_the_certificate() {
         crate::metrics::MessageKind::DropCommit,
     );
     assert_eq!(
-        session.coordinated_drop_accept_report_from(mismatched, Some(1)),
+        session.coordinated_drop_accept_report_from(another_removal, Some(1)),
         Ok(())
     );
     assert_eq!(
@@ -9825,7 +9846,7 @@ fn closed_commit_answers_a_ready_retry_with_the_certificate() {
             crate::metrics::MessageKind::DropCommit
         ),
         before,
-        "a retry naming a different certificate must not replay the stored commit"
+        "a vote for another removal must not replay the stored commit"
     );
 }
 
@@ -9890,6 +9911,7 @@ fn coordinator_commit_waits_for_a_reachable_missing_witness() {
         started_at: now,
         trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
+    all_show_the_history_of(&mut session);
 
     // E=4 is still reachable, so a bare Ready quorum must not commit yet.
     pin_active_drop_attempt_start(&mut session);
@@ -9964,6 +9986,7 @@ fn staged_post_inventory_backfill_attempt(
                     available_from: Frame::new(0),
                     contiguous_through: Frame::new(2),
                 }],
+                history: DropHistory::NONE,
             },
         );
     }
@@ -10016,6 +10039,7 @@ fn donor_report(operation: DropOperationId, participant: u16, start_frame: Frame
         cut: start_frame,
         cut_digest: staged_donor_cut_digest(),
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     }
 }
 
@@ -10440,6 +10464,7 @@ fn late_inventory_donor_replaces_an_announced_grid() {
                     available_from: Frame::new(5),
                     contiguous_through: Frame::new(5),
                 }],
+                history: DropHistory::NONE,
             },
         );
         // Simulate a grid locked from an earlier announcement (start 3)
@@ -10985,24 +11010,25 @@ fn hear_everybody(session: &mut P2PSession<TestConfig>) {
     }
 }
 
-/// Somebody may have committed at that cut already, so a lower one would split the match.
+/// Somebody may have committed at that cut already, so a lower one would split the match. With four
+/// survivors that takes two honest votes, so what one alone shows may be a lie.
 #[test]
-fn a_new_leader_keeps_a_higher_cut_only_if_its_voter_shows_the_inputs() {
-    for (shows, expected) in [(false, 2), (true, 5)] {
+fn a_new_leader_keeps_a_higher_cut_only_if_two_voters_show_the_inputs() {
+    for (show, expected) in [(&[][..], 2), (&[2], 2), (&[1, 2], 5)] {
         let mut session = five_player_majority_session(PlayerHandle::new(0));
         staged_post_inventory_backfill_attempt(&mut session);
         let active = session.coordinated_drop.active.as_mut().expect("active");
         active.cut = None;
         active.phase = CoordinatedDropPhase::Inventory;
         active.held_at = Frame::new(2);
-        let chunk = vote_for(&mut session, 2, &[3, 4, 5]);
-        if shows {
-            session.removal_note_proof(2, &chunk);
+        for &voter in show {
+            let chunk = vote_for(&mut session, voter, &[3, 4, 5]);
+            session.removal_note_proof(voter, &chunk);
         }
         hear_everybody(&mut session);
         session.drive_coordinated_drop();
         let active = session.coordinated_drop.active.as_ref().expect("active");
-        assert_eq!(active.cut, Some(Frame::new(expected)), "shows: {shows}");
+        assert_eq!(active.cut, Some(Frame::new(expected)), "{show:?} show them");
     }
 }
 
@@ -11014,7 +11040,7 @@ fn a_vote_for_unknown_inputs_counts_for_a_second_or_with_proof() {
     let chunk = vote_for(&mut session, 2, &[3, 4, 5, 6]);
     let counts = |session: &P2PSession<TestConfig>| {
         let active = session.coordinated_drop.active.as_ref().expect("active");
-        session.removal_vote_could_be_honest(active, 2)
+        session.removal_vote_may_win(active, 2)
     };
     assert!(counts(&session));
     let long_ago = session.coordinated_drop_now() - Duration::from_secs(2);
@@ -11452,6 +11478,7 @@ fn committed_report_before_local_cut_stages_the_certificate() {
             cut: commit.cut,
             cut_digest: commit.cut_digest,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         })
         .expect("a committed report before the local cut must stage the certificate");
     let active = session.coordinated_drop.active.as_ref().expect("active");
@@ -12396,6 +12423,7 @@ fn multi_chunk_backfill_uses_each_chunks_grid_position() {
                 cut: Frame::NULL,
                 cut_digest: 0,
                 receipts,
+                history: DropHistory::NONE,
             },
         )]),
         ready: ReadyTranscripts::default(),
@@ -12519,6 +12547,7 @@ fn announced_donor_must_cover_the_required_start() {
                     cut: Frame::NULL,
                     cut_digest: 0,
                     receipts: receipts.clone(),
+                    history: DropHistory::NONE,
                 },
             )
         })
@@ -12702,6 +12731,7 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
                     cut: Frame::NULL,
                     cut_digest: 0,
                     receipts: receipts.clone(),
+                    history: DropHistory::NONE,
                 },
             )
         })
@@ -12902,6 +12932,7 @@ fn inventory_donor_multi_chunk_reordered_installs() {
                     cut: Frame::NULL,
                     cut_digest: 0,
                     receipts: covering,
+                    history: DropHistory::NONE,
                 },
             ),
             (
@@ -12914,6 +12945,7 @@ fn inventory_donor_multi_chunk_reordered_installs() {
                     cut: Frame::NULL,
                     cut_digest: 0,
                     receipts: lagging,
+                    history: DropHistory::NONE,
                 },
             ),
         ]),
@@ -13018,6 +13050,7 @@ fn unattributed_target_ack_does_not_clear_the_fence() {
         cut: commit.cut,
         cut_digest: commit.cut_digest,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     assert_eq!(
         session.coordinated_drop_accept_report_from(ack.clone(), None),
@@ -13234,6 +13267,7 @@ fn target_ack_clears_the_fence_of_a_rejected_operation() {
                 cut: commit.cut,
                 cut_digest: commit.cut_digest,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             },
             Some(1),
         ),
@@ -13310,6 +13344,7 @@ fn target_ack_clears_every_handle_of_the_removed_endpoint() {
                 cut: commit.cut,
                 cut_digest: commit.cut_digest,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             },
             Some(1),
         ),
@@ -13380,6 +13415,7 @@ fn target_ack_matches_a_multi_handle_endpoint_by_address() {
                 cut: commit.cut,
                 cut_digest: commit.cut_digest,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             },
             Some(1),
         ),
@@ -13454,6 +13490,7 @@ fn announced_donor_defers_missing_history_until_the_operation_deadline() {
                         available_from: Frame::new(0),
                         contiguous_through: Frame::new(2),
                     }],
+                    history: DropHistory::NONE,
                 },
             );
         }
@@ -13518,6 +13555,7 @@ fn omitted_peer_target_ack_is_advisory() {
                 cut,
                 cut_digest: 0,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             },
             Some(5),
         ),
@@ -13743,6 +13781,7 @@ fn duplicate_target_ack_after_the_retry_fence_cleared_is_ignored() {
                 cut,
                 cut_digest: 0,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             },
             Some(3),
         ),
@@ -13905,6 +13944,7 @@ fn malformed_inventory_reports_are_discarded_without_mutation() {
         cut: Frame::NULL,
         cut_digest: 0,
         receipts: vec![valid_receipt],
+        history: DropHistory::NONE,
     };
 
     seed_inventory_attempt(&mut session, operation, &targets);
@@ -14015,6 +14055,7 @@ fn late_inventory_above_the_locked_cut_is_rejected() {
             available_from: Frame::new(0),
             contiguous_through: Frame::new(exposed_confirmed),
         }],
+        history: DropHistory::NONE,
     };
     let before = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
 
@@ -14315,6 +14356,7 @@ fn coordinator_cut_announcement_requires_exact_shape_and_authority() {
                 cut,
                 cut_digest: digest,
                 receipts,
+                history: DropHistory::NONE,
             }
         };
 
@@ -14487,6 +14529,7 @@ fn asymmetric_timeout_witness_omission_commits_majority_and_fails_omitted_closed
         started_at: now,
         trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
+    all_show_the_history_of(&mut majority);
 
     majority
         .coordinated_drop_apply_commit(commit)
@@ -14885,6 +14928,7 @@ fn disconnected_target_commit_closes_reactivation_and_installs_the_fence() {
         started_at: now,
         trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
+    all_show_the_history_of(&mut session);
     // The target timed out while the removal was in flight: it is already
     // disconnected at the exact committed generation.
     assert!(
@@ -16047,6 +16091,7 @@ fn insert_report_without_donor_coverage(
                 available_from: Frame::new(0),
                 contiguous_through: Frame::new(0),
             }],
+            history: DropHistory::NONE,
         },
     );
 }
@@ -16531,6 +16576,7 @@ fn rejected_prepare_is_remembered_and_cannot_reopen() {
             cut: Frame::NULL,
             cut_digest: 0,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         })
         .expect("the losing report is rejected");
     assert!(
@@ -16862,6 +16908,7 @@ fn coordinator_report_before_prepare_delays_fallback_until_silence() {
             available_from: Frame::new(0),
             contiguous_through: Frame::new(0),
         }],
+        history: DropHistory::NONE,
     };
 
     let mut session = five_player_majority_session(PlayerHandle::new(2));
@@ -17063,6 +17110,7 @@ fn fallback_cut_is_adopted_if_a_heard_coordinator_does_not_decide() {
                 cut: Frame::NULL,
                 cut_digest: 0,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             },
             Some(0),
         )
@@ -17085,6 +17133,7 @@ fn fallback_cut_is_adopted_if_a_heard_coordinator_does_not_decide() {
             cut: Frame::new(10),
             cut_digest: 0,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         },
         Some(1),
     );
@@ -17144,6 +17193,7 @@ fn inventory_cut_report(operation: DropOperationId, participant: u16, cut: i32) 
         cut: Frame::new(cut),
         cut_digest: 0,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     }
 }
 
@@ -17156,6 +17206,7 @@ fn ready_report(operation: DropOperationId, participant: u16, cut: i32, digest: 
         cut: Frame::new(cut),
         cut_digest: digest,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     }
 }
 
@@ -18512,6 +18563,7 @@ fn staged_unheld_cut_zero_attempt(
                     available_from: Frame::NULL,
                     contiguous_through: Frame::NULL,
                 }],
+                history: DropHistory::NONE,
             },
         );
     }
@@ -18700,6 +18752,7 @@ fn inventory_accepts_an_empty_receipt_only_while_nothing_is_exposed() {
                 contiguous_through: through,
             })
             .collect(),
+        history: DropHistory::NONE,
     };
 
     for rejected in [
@@ -19067,12 +19120,31 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
 /// reaches the commit path; `target_generation` lets a test force a
 /// non-hold `apply_commit` failure (the session's local generation is 0, so
 /// generations 0 and 1 are acceptable and 2 is not).
+/// All participants of the removal in progress voted for the inputs that `session` has.
+fn all_show_the_history_of(session: &mut P2PSession<TestConfig>) {
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    let cut = active.cut.expect("a cut");
+    let shown = Shown {
+        cut,
+        history: session.removal_own_history(active, cut),
+        direct: true,
+    };
+    let active = session.coordinated_drop.active.as_mut().expect("active");
+    let all = active.participants.iter().map(|it| (*it, shown));
+    active.trust.shown.extend(all);
+}
+
 fn ready_commit_attempt_for_relay_tests(
     session: &mut P2PSession<TestConfig>,
     cut: Frame,
     held_at: Frame,
     target_generation: u16,
 ) -> DropCommit {
+    for frame in 0..=cut.as_i32() {
+        let input = PlayerInput::new(Frame::new(frame), 7_u8);
+        let target = PlayerHandle::new(3);
+        session.sync_layer.add_remote_input(target, input);
+    }
     let targets = vec![DropTarget {
         handle: 3,
         generation: target_generation,
@@ -19123,6 +19195,7 @@ fn ready_commit_attempt_for_relay_tests(
         started_at: now,
         trust: crate::sessions::coordinated_drop::RemovalTrust::default(),
     });
+    all_show_the_history_of(session);
     commit
 }
 
@@ -20045,6 +20118,7 @@ fn committed_report_conflicts_are_authority_scoped() {
         cut: Frame::new(11),
         cut_digest: 7,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     assert_eq!(
         session.coordinated_drop_accept_report_from(conflicting, Some(3)),
@@ -20060,6 +20134,7 @@ fn committed_report_conflicts_are_authority_scoped() {
         cut: Frame::new(10),
         cut_digest: 7,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     let before = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
     session
@@ -20086,6 +20161,7 @@ fn committed_report_conflicts_are_authority_scoped() {
         cut: Frame::new(11),
         cut_digest: 7,
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     };
     assert_eq!(
         session.coordinated_drop_accept_report_from(authority_conflict, Some(0)),
@@ -20551,6 +20627,7 @@ fn retried_removal_after_supersede_collects_reports_and_commits() {
                 cut: Frame::NULL,
                 cut_digest: 0,
                 receipts: receipts.clone(),
+                history: DropHistory::NONE,
             })
             .expect("retry inventory is accepted");
     }
@@ -20562,6 +20639,8 @@ fn retried_removal_after_supersede_collects_reports_and_commits() {
         .and_then(|active| Some((active.cut?, active.ready.digest()?)))
         .expect("the coordinator certifies a cut for the retry");
 
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    let history = active.trust.shown[&0].history;
     for participant in participants.iter().copied().filter(|peer| *peer != 0) {
         session
             .coordinated_drop_accept_report(DropReport {
@@ -20572,6 +20651,7 @@ fn retried_removal_after_supersede_collects_reports_and_commits() {
                 cut,
                 cut_digest,
                 receipts: Vec::new(),
+                history,
             })
             .expect("retry ready is accepted");
     }
@@ -20586,6 +20666,7 @@ fn retried_removal_after_supersede_collects_reports_and_commits() {
                 cut,
                 cut_digest,
                 receipts: Vec::new(),
+                history,
             })
             .expect("retry commit acknowledgement is accepted");
     }
@@ -30368,11 +30449,6 @@ mod npeer_mesh {
         /// Each survivor's applied cut for the removed player, if it applied one.
         cuts: Vec<Option<Frame>>,
         halted: Vec<bool>,
-        /// Whether each survivor reported a desync against another survivor
-        /// after the removal.
-        desynced: Vec<bool>,
-        /// Each survivor's state after the cut frame.
-        states: Vec<Option<u8>>,
     }
 
     /// Five real sessions. E sends `lied_to` another input than the others at
@@ -30466,13 +30542,9 @@ mod npeer_mesh {
             .0
             .remove_player(PlayerHandle::new(E))
             .expect("remove E");
-        let mut desynced = vec![false; E];
         for _ in 0..400 {
             for (index, peer) in peers.iter_mut().enumerate() {
                 advance(peer, index, 1);
-                desynced[index] |= peer.0.events().any(|event| {
-                    matches!(event, FortressEvent::DesyncDetected { addr, .. } if addr != addrs[E])
-                });
             }
             clock.advance(POLL_INTERVAL);
         }
@@ -30487,68 +30559,44 @@ mod npeer_mesh {
             })
             .collect();
         EquivocationOutcome {
-            states: peers
-                .iter()
-                .map(|(_, shadow)| shadow.states.get(&(LAST + 1)).copied())
-                .collect(),
             halted: peers
                 .iter()
                 .map(|(session, _)| session.halt_confirmed_ceiling.is_some())
                 .collect(),
             cuts,
-            desynced,
         }
     }
 
-    /// #573: survivors that hold different inputs of the removed player at the
-    /// cut must not all commit. A lone survivor with another input than the
-    /// coordinator (0) stops, and the majority plays on without it (#1255). All
-    /// stop if neither side has a majority, or if the lone one is the coordinator.
+    /// #573: survivors that hold different inputs of the removed player must not all commit, also if
+    /// only an input before the cut (12) differs (#1317). A lone survivor with another input stops,
+    /// and the majority plays on without it (#1255). After an even split, all stop.
     #[test]
-    fn survivors_with_different_inputs_at_the_cut_never_commit_both() {
-        for (lied_to, alone) in [
-            (&[0][..], Some(0)),
-            (&[1], Some(1)),
-            (&[3], Some(3)),
-            (&[0, 1], None),
-            (&[1, 3], None),
-            (&[2, 3], None),
-        ] {
-            let outcome = remove_an_equivocating_player(lied_to, 12);
-            for survivor in 0..4 {
-                let plays_on = alone.is_some_and(|alone| survivor != alone);
-                let cut = plays_on.then_some(Frame::new(12));
-                assert_eq!(outcome.cuts[survivor], cut, "lied to {lied_to:?}");
-                assert_eq!(outcome.halted[survivor], !plays_on, "lied to {lied_to:?}");
-            }
-        }
-    }
-
-    /// The certificate digest covers the cut frame only, so a lie below the cut
-    /// passes it. The checksum exchange between the survivors reports it (#573).
-    #[test]
-    fn survivors_with_different_inputs_below_the_cut_report_a_desync() {
-        for lied_to in [&[][..], &[0], &[3], &[2, 3]] {
-            let outcome = remove_an_equivocating_player(lied_to, 11);
-            assert_eq!(
-                outcome.cuts,
-                [Some(Frame::new(12)); 4],
-                "lied to {lied_to:?}"
-            );
-            assert_eq!(outcome.halted, [false; 4], "lied to {lied_to:?}");
-            assert!(
-                outcome.states.iter().all(Option::is_some),
-                "a survivor did not play past the cut, lied to {lied_to:?}"
-            );
-            let split = !lied_to.is_empty();
-            assert_eq!(outcome.desynced, [split; 4], "lied to {lied_to:?}");
-            for (survivor, state) in outcome.states.iter().enumerate() {
-                // Survivor 1 always hears the truth here.
-                assert_eq!(
-                    *state != outcome.states[1],
-                    lied_to.contains(&survivor),
-                    "survivor {survivor}, lied to {lied_to:?}"
-                );
+    fn survivors_with_different_inputs_never_commit_both() {
+        for lie_frame in [11, 12] {
+            for (lied_to, alone) in [
+                (&[0][..], Some(0)),
+                (&[1], Some(1)),
+                (&[3], Some(3)),
+                (&[0, 1], None),
+                (&[1, 3], None),
+                (&[2, 3], None),
+            ] {
+                let outcome = remove_an_equivocating_player(lied_to, lie_frame);
+                let text = format!("frame {lie_frame}, lied to {lied_to:?}: {:?}", outcome.cuts);
+                let plays_on = |survivor: &usize| outcome.cuts[*survivor].is_some();
+                if let Some(alone) = alone {
+                    let players: Vec<_> = (0..4).filter(plays_on).collect();
+                    let others: Vec<_> = (0..4).filter(|it| *it != alone).collect();
+                    assert_eq!(players, others, "{text}");
+                }
+                let (lied, others): (Vec<_>, Vec<_>) =
+                    (0..4).filter(plays_on).partition(|it| lied_to.contains(it));
+                assert!(lied.is_empty() || others.is_empty(), "{text}");
+                for (survivor, cut) in outcome.cuts.iter().enumerate() {
+                    assert!(cut.is_none_or(|cut| cut == Frame::new(12)), "{text}");
+                    let plays_on = alone.is_some_and(|alone| survivor != alone);
+                    assert_eq!(outcome.halted[survivor], !plays_on, "{text}");
+                }
             }
         }
     }
@@ -36779,6 +36827,40 @@ mod npeer_mesh {
             "a halted joiner must not expose snapshot-load requests"
         );
         assert!(c2.session.confirmed_frame() <= snapshot_frame);
+    }
+
+    /// The snapshot comes from one player. It may name an epoch that becomes 0 for the joiner, as if
+    /// it had been here since the start (#1317).
+    #[test]
+    fn a_player_that_joined_never_removes_another_with_two_votes_of_three() {
+        for epoch in [1, u16::MAX] {
+            let (mut c2, _, activation_frame) = seam_staged_real_joiner();
+            let joiner = c2.session.hot_join.joiner.as_mut().unwrap();
+            let mut snapshot = joiner.buffered.take().unwrap().snapshot;
+            snapshot.bridge_statuses[2].epoch = epoch;
+            c2.session.buffer_npeer_snapshot(snapshot);
+            let mut stayed = Vec::new();
+            for handle in [None, Some(2)] {
+                if let Some(handle) = handle {
+                    let commit = JoinCommitted {
+                        handle,
+                        frame: activation_frame,
+                    };
+                    c2.coordinator_proto_mut()
+                        .set_received_join_committed_for_test(commit);
+                    c2.poll();
+                    assert_eq!(c2.session.current_state(), SessionState::Running);
+                    let own = c2.session.local_connect_status[2];
+                    assert_eq!(own.epoch, epoch.wrapping_add(1));
+                }
+                let removed = DropTarget {
+                    handle: 1,
+                    generation: 0,
+                };
+                stayed.push(c2.session.removal_all_stayed(&[removed]));
+            }
+            assert_eq!(stayed, [false, false], "epoch {epoch}");
+        }
     }
 
     /// N4 buffer-then-apply, lifecycle-discrimination half (seam-staged):

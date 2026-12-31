@@ -365,6 +365,7 @@ fn message_body_kind_maps_every_variant() {
                 cut: Frame::NULL,
                 cut_digest: 0,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             }),
             MessageKind::DropReport,
         ),

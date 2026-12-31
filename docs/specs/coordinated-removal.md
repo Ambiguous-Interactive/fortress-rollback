@@ -27,15 +27,19 @@ conflicting announcements or chunks without mixing donors. Announcements
 and chunks are retransmitted every poll, and a no-donor attempt waits
 until the operation timeout for a late announcement before failing
 closed. The value installed at the cut is still verified against the certified
-cut digest before any participant reports ready. The digest does not cover
-earlier frames; survivors that hold different earlier inputs, because the target
-sent different ones, can find out through the checksum exchange. That needs
-`DesyncDetection::On` and an application that saves checksums (SAFE-12c in the
-[formal spec](formal-spec.md)). A Ready report observed before
+cut digest before any participant reports ready. A Ready report observed before
 that digest is established is provisional: it does not count toward the
 quorum until the operation authority or the receiver's independently
 verified local history locks the digest, after which only matching
 transcripts count.
+
+A Ready report also shows the inputs before the cut: a first frame, and one
+digest of all inputs from there to the cut. It counts only for a session that has
+the same ones, and only if it starts no later than the first frame that another
+survivor handed over to this session (#1317). Earlier inputs came from the target
+itself. If it sent different ones to different players, survivors can find
+that out through the checksum exchange. That needs `DesyncDetection::On` and an
+application that saves checksums (SAFE-12c in the [formal spec](formal-spec.md)).
 
 The operation commits only on matching Ready transcripts from a strict
 majority of the pre-removal membership, target included (three of
@@ -63,12 +67,30 @@ followed by exactly one address-level `FortressEvent::Disconnected`
 event in the same batch. A one-survivor certificate may commit during
 this call because it needs no network round trip.
 
-The certified cut is the maximum target receipt across participants, so
-a survivor whose own receipt trailed the cut may already have simulated
+The cut can be later than the last input that a survivor received (see "The cut"),
+so that one may already have simulated
 that frame from a prediction. The commit therefore arms a rollback of the
 cut frame itself; the next `P2PSession::advance_frame` returns the
 load/re-simulation requests that apply the certified value. Callers must
 keep advancing and processing requests after draining the drop events.
+
+## The cut
+
+Source: `removal_shared_cut` in `src/sessions/p2p_session/removal_history.rs`.
+
+With three or more survivors, the leader takes the last frame that two of them claim to have (#1317).
+One of the two is honest, so everybody can get true inputs up to there. A frame that only one claims is
+left out: it may lie, and nobody could tell.
+
+If a report is missing, one claim is enough. The missing player may have the frame too, and may have
+confirmed it. Confirmed frames never change. All others had reported them as received, so such a frame
+has two claims as soon as all reports are here. One liar cannot hide it by reporting less than it has.
+
+With two survivors, the leader takes the last frame that one of them has.
+
+The coordinator and its fallback can choose at the same time, and two cuts would split the votes. With the
+same reports they choose the same cut. With different ones they may not. That was so before, and honest
+matches end no more often than then.
 
 ## Concurrent removals
 
@@ -196,11 +218,16 @@ own reopen: until the commit, the reopened slot is no voter (#1238). Two peers c
 different epochs, normally for a few round trips. A survivor that finds no commit evidence keeps the
 smaller epoch even if the coordinator committed.
 
-When both views have at least three members, that window cannot split the membership. A prepare's
-participant set must equal the receiver's own derivation
+When both views have at least three members and differ by one slot, that window cannot split the
+membership. A prepare's participant set must equal the receiver's own derivation
 (`coordinated_drop_prepare_matches_current_membership`), so a peer on the other side discards it. A
-certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`),
-and strict majorities of two epochs that differ by one slot always share a member.
+certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`).
+The removed player does not vote. So if the two epochs differ by one slot, two such majorities for the same
+removal share two participants, and one of them is honest. Two votes of three are no strict majority. They count only for a session that has been here
+since the start and knows of no player that left or joined ("Two votes of three"). If a session missed two joins, the majorities may share only a liar, which
+can then split the match (#1317). The coordinator of both joins would have to hide them from that session.
+The same can happen to a connected player that was removed and does not know it yet, if another one crashes
+right after that. It then plays on alone with the liar.
 
 A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
 checks it. So a peer that may be in the window does not certify alone until the attempt closes
@@ -369,24 +396,37 @@ a word that does not fit is ignored:
    inputs sends them, also after its commit. The 0.5 s count only while the claimant is heard.
 6. **A leader that does not decide is replaced** after 1 s, also if it is heard. It gets no more time by
    starting again. Its number for the attempt does not matter: the certificate names the removal.
-7. **Inputs need a witness.** The digest of a vote covers only the last input, so it does not show a false
-   one before it. So everyone that has the inputs also sends each player that lacks some a digest of all
-   that it lacks. A player installs inputs only if a second participant vouches for them, or if nobody else
+7. **Inputs need a witness.** Everyone that has the inputs also sends each player that lacks some a digest
+   of all that it lacks. A player installs inputs only if a second participant vouches for them, or if nobody else
    claims to have them, or if such a claim brings no digest within 0.5 s. It waits for a claimant that it
    does not hear, until that one was silent for three quarters of the disconnect timeout (1.5 s). Who
    passes inputs on is no witness for them. If one word stands against another, both must show their
    inputs, and who cannot is not believed.
+8. **A vote stands for all inputs.** It counts only for a session that has the same ones (see Protocol).
+   So two honest players that got different inputs never count each other's vote. `Committed` is such a
+   vote too. A certificate also needs the matching inputs of two others.
+9. **Handed-over inputs stay foreign.** If an attempt fails after a hand-over, the next inventory does not
+   claim these inputs. An inventory that comes from the participant itself replaces a relayed one.
+10. **Two votes of three look at the third.** They are not enough if it voted for other inputs. Only if
+    it contradicts itself does its vote not matter: both sides say that they got all inputs from the
+    removed player, but its vote shows others. Who voted for another cut is shown the input there, so
+    that it can check the vote. A session that has already committed shows its input too.
+11. **The number of a removal does not hide a vote.** A leader can start the removal again under another
+    number, or name the next generation of the removed players. A vote still counts as one against
+    another under rule 10 if the players and the participants are the same. A request that names the
+    next generation of only some players of a machine is refused.
 
 What one liar can still do depends on the number of players in the match, counted before the removal:
 
 | Players | Votes needed | One liar |
 | ---: | ---: | --- |
 | 3 | both survivors | can always stop the match, but not split it |
-| 4 | 3, or 2 (see below) | can stop it if it leads, and names two possible cuts; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s; or, if a connected player is removed, by a second removal that it invents. It can split it if they do not hear each other for 1.2 s or more |
-| 5 or more | a strict majority | can stop it if a player also cannot hear another one for about 0.7 s, or, if a connected player is removed, by a second removal that it invents while it leads. In one of 576 tests with 1.8 s it split the match |
+| 4 | 3, or 2 (see below) | can stop it if it votes for an earlier cut with the true input; or if it leads and names two possible cuts, or alone claims inputs before all reports are here; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s; or, if a connected player is removed, by a second removal that it invents. It could only split it if they do not hear each other and it votes in their names. The tests no longer find such a match |
+| 5 or more | a strict majority | can stop it if it leads and alone claims inputs; or if a player also cannot hear another one for about 1.8 s; or, if a connected player is removed, by a second removal that it invents while it leads |
 
-With any number of players it can also split the match if it alone has the last inputs (see "What is not
-covered").
+In 3,672 matches one liar gave two others different cuts or different inputs while two honest players did
+not hear each other for 0.7 to 1.8 s. In 1,296 of them it also voted in the names of others. None split.
+Before #1317, 6 of 216 matches with 4 players and votes in other names did.
 
 **Why nothing helps with 3 players.** Two survivors are left. If both must vote, one can refuse. If one
 vote were enough, two honest players could each decide for another cut. The model finds that match
@@ -394,7 +434,10 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. If two survivors lose each other, each may remove the other and
+did not vote for another possible cut. All three must vote if a player left or joined since the start, if this
+session joined itself, or if a slot is still open. Then a liar that does not vote stops the match. Another session may not know of that
+change yet and count other participants, so neither recognizes the vote of the other, and the two
+certificates could name different inputs (#1317). If two survivors lose each other, each may remove the other and
 find a helper, and both would succeed. So who sees both removals, and still hears the one to be removed,
 votes only after all three have reported. A cut is possible if this session has the inputs there, and they
 fit the vote. If it lacks them, the voter has 1 s to hand them over. A new leader takes over such a cut.
@@ -416,10 +459,23 @@ has after 1.5 s of silence. A liar can use that, but it needs an outage at the r
 players do not hear each other, the third can also pass on votes in their name. Only signed
 inputs would remove this choice (#1261).
 
-**What is not covered.** False inputs that nobody else has cannot be told from true ones. So a survivor
-that alone got the last inputs can make them up. It can also split the match: it gives different ones to
-different players, and vouches for each. If only the last input differs, the votes show it. An earlier one
-stays hidden, because a vote covers the last input only (#1317).
+**One that alone has the last inputs** (#1317). Nobody can tell its false inputs from true ones, and it can
+give each player something else. An honest leader that has all reports leaves these frames out, so nobody
+needs them. If the liar leads and chooses them, or a report is missing, the others vote for what they got,
+and nobody counts a vote for other inputs (rule 8). Before, this split 26 of 30 matches with 4 players,
+43 of 60 with 5, and 74 of 100 with 6. Now it splits none. If it leads, it can still stop the match:
+whoever it reached has voted, and nobody votes twice. That happened in 10 of 30, 12 of 60 and 19 of 100
+matches, always with the liar as leader. A liar that does not lead can stop some matches in other ways, but
+fewer than before: 21 instead of 49 of 552 random ones with 5 to 8 players, 20 ms RTT and no outage.
+
+`RemovalHistoryAgreement.tla` checks rules 8 to 10 and the cut: with 3 and 4 survivors, one liar, votes that
+arrive late, missing reports, and a second attempt. With the old rule it finds the split
+(`_LastInput.cfg`), and also if a second attempt claims inputs that were handed over
+(`_HeldInventory.cfg`).
+
+**What is not covered.** During an outage a liar can also vote in the name of a player that is not heard
+(`_Forged.cfg`). The digest of the inputs is not cryptographic: a liar with enough time could look for
+other inputs with the same digest. With two survivors nothing changes.
 
 ## A halted player
 

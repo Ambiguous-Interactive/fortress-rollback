@@ -4300,7 +4300,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let mut live_removal_seen_running = vec![false; n];
     // Request-time survivor receipt ceilings for live targets. Only a fallback:
     // the certified cut is observed from a survivor after the commit and can be
-    // higher (the cut is the maximum target receipt across survivors).
+    // higher (a cut can be later than what one survivor received).
     let mut live_removal_request_ceilings: Vec<Option<i32>> = vec![None; n];
     let mut differential_hot_join_control: Option<DifferentialHotJoinControl> = None;
     #[cfg(feature = "hot-join")]
@@ -4782,8 +4782,8 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                             // moves it out of `Running`.
                             if options.live_graceful_target {
                                 // The request-time minimum is below the
-                                // certified cut (the cut is the maximum target
-                                // receipt across survivors, and the target may
+                                // certified cut (which can be later than what
+                                // one survivor received, and the target may
                                 // have received more since). Capping here would
                                 // ignore exactly the shared history the live
                                 // mode exists to check, so defer the cap to

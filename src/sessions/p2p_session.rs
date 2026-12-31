@@ -6,9 +6,9 @@ use crate::metrics::{PeerMetrics, SessionMetrics};
 #[cfg(feature = "hot-join")]
 use crate::network::messages::StateSnapshot;
 use crate::network::messages::{
-    ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit, DropOperationId,
-    DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, Message, MessageBody,
-    MessageHeader,
+    ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit, DropHistory,
+    DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, Message,
+    MessageBody, MessageHeader,
 };
 use crate::network::network_stats::NetworkStats;
 use crate::network::protocol::{DropControlMessage, ReportedStatus, UdpProtocol};
@@ -22,11 +22,12 @@ use crate::sessions::config::ClockFn;
 use crate::sessions::config::{DisconnectBehavior, ProtocolConfig, SaveMode};
 use crate::sessions::coordinated_drop::{
     backfill_plan, fallback_coordinator, removal_certificate_quorum, reset_backfill_grid,
-    BackfillGridSource, CoordinatedDropAttempt, CoordinatedDropBackfillPlan, CoordinatedDropFence,
-    CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare, DonorAnnouncement,
-    FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, TerminalTargetWatermark,
-    UnseenCommitEvidence, COORDINATED_DROP_COMMIT_RETRY_WINDOW, COORDINATED_DROP_FALLBACK_GRACE,
-    COORDINATED_DROP_OPERATION_DEADLINE, COORDINATED_DROP_RELAY_BUDGET,
+    BackfillGridSource, ClosedCommit, CoordinatedDropAttempt, CoordinatedDropBackfillPlan,
+    CoordinatedDropFence, CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare,
+    DonorAnnouncement, FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, Shown,
+    TerminalTargetWatermark, UnseenCommitEvidence, COORDINATED_DROP_COMMIT_RETRY_WINDOW,
+    COORDINATED_DROP_FALLBACK_GRACE, COORDINATED_DROP_OPERATION_DEADLINE,
+    COORDINATED_DROP_RELAY_BUDGET,
 };
 #[cfg(feature = "trace-validation")]
 use crate::sessions::coordinated_drop_trace::{
@@ -931,6 +932,7 @@ enum FrameDriveMode {
 mod coordinated_drop;
 mod coordinated_drop_transfer;
 mod input_relay;
+mod removal_history;
 mod removal_reports;
 mod removal_trust;
 mod start;

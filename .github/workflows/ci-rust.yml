@@ -321,11 +321,11 @@ jobs:
       matrix:
         include:
           # ============================================================
-          # Linux jobs (2 seeds each, 5 jobs total)
+          # Linux jobs (2 seeds each, 6 jobs total)
           # Skip: property_tests (slow), concurrent (use loom instead)
           # ============================================================
 
-          # Linux Jobs 1 and 2: Sessions, split like Windows below. One job
+          # Linux Jobs 1 to 3: Sessions, split like Windows below. One job
           # hit the 30-minute limit in the merge queue.
           - name: Linux - sessions A
             os: ubuntu-latest
@@ -337,23 +337,29 @@ jobs:
             os: ubuntu-latest
             seeds: "0..2"
             test_filter: "sessions::"
-            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f"
+            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f --skip sessions::p2p_session::removal_trust --skip sessions::p2p_session::input_relay"
 
-          # Linux Job 3: Network module (~225 tests)
+          - name: Linux - sessions C
+            os: ubuntu-latest
+            seeds: "0..2"
+            test_filter: "sessions::p2p_session::removal_trust sessions::p2p_session::input_relay"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          # Linux Job 4: Network module (~225 tests)
           - name: Linux - network
             os: ubuntu-latest
             seeds: "0..2"
             test_filter: "network::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # Linux Job 4: Input queue + sync_layer (~154 tests)
+          # Linux Job 5: Input queue + sync_layer (~154 tests)
           - name: Linux - queues
             os: ubuntu-latest
             seeds: "0..2"
             test_filter: "input_queue:: sync_layer::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # Linux Job 5: Everything else (~319 tests)
+          # Linux Job 6: Everything else (~319 tests)
           # Covers: error::, hash::, rng::, checksum::, time_sync::,
           #         telemetry::, frame_info::, sync::, rle::, tests::
           - name: Linux - misc
@@ -363,13 +369,13 @@ jobs:
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip input_queue:: --skip sync_layer::"
 
           # ============================================================
-          # Windows jobs (1 seed each, 6 jobs total)
+          # Windows jobs (1 seed each, 7 jobs total)
           # ============================================================
 
-          # Windows Jobs 1 and 2: Sessions (~953 tests). One job took 23 to 29
-          # minutes and then hit the 30-minute limit. Job A runs the tests of
-          # p2p_session that begin with a to f, and job B skips exactly those,
-          # so every test runs once.
+          # Windows Jobs 1 to 3: Sessions. One job hit the 30-minute limit, and
+          # later one of two did (#1336). Job A runs the tests of p2p_session
+          # that begin with a to f, and job C two slow modules (12 of the 25
+          # minutes of job B). Job B skips exactly those, so every test runs once.
           - name: Windows - sessions A
             os: windows-latest
             seeds: "0..1"
@@ -380,16 +386,22 @@ jobs:
             os: windows-latest
             seeds: "0..1"
             test_filter: "sessions::"
-            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f"
+            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f --skip sessions::p2p_session::removal_trust --skip sessions::p2p_session::input_relay"
 
-          # Windows Job 3: Network + sync_layer (~321 tests)
+          - name: Windows - sessions C
+            os: windows-latest
+            seeds: "0..1"
+            test_filter: "sessions::p2p_session::removal_trust sessions::p2p_session::input_relay"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          # Windows Job 4: Network + sync_layer (~321 tests)
           - name: Windows - network
             os: windows-latest
             seeds: "0..1"
             test_filter: "network:: sync_layer::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # Windows Job 4: Input queue (~123 native tests). Isolated because
+          # Windows Job 5: Input queue (~123 native tests). Isolated because
           # the Miri input_queue tests dominate the old misc lane runtime.
           - name: Windows - misc A
             os: windows-latest
@@ -397,7 +409,7 @@ jobs:
             test_filter: "input_queue::"
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip sync_layer::"
 
-          # Windows Job 5: Error and misc unit tests (~222 native tests).
+          # Windows Job 6: Error and misc unit tests (~222 native tests).
           # Keep these together only while a cold-cache run completes.
           - name: Windows - misc B
             os: windows-latest
@@ -405,7 +417,7 @@ jobs:
             test_filter: "error:: tests::"
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip sync_layer:: --skip input_queue::"
 
-          # Windows Job 6: Remaining modules (~345 native tests). The skips
+          # Windows Job 7: Remaining modules (~345 native tests). The skips
           # above are repeated so every remaining test runs exactly once.
           - name: Windows - misc C
             os: windows-latest
@@ -414,10 +426,10 @@ jobs:
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip sync_layer:: --skip input_queue:: --skip error:: --skip tests::"
 
           # ============================================================
-          # macOS jobs (1 seed each, 4 jobs total)
+          # macOS jobs (1 seed each, 5 jobs total)
           # ============================================================
 
-          # macOS Jobs 1 and 2: Sessions, split like Windows. One job took 23
+          # macOS Jobs 1 to 3: Sessions, split like Windows. One job took 23
           # to 29 minutes and then hit the 30-minute limit on main.
           - name: macOS - sessions A
             os: macos-latest
@@ -429,16 +441,22 @@ jobs:
             os: macos-latest
             seeds: "0..1"
             test_filter: "sessions::"
-            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f"
+            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f --skip sessions::p2p_session::removal_trust --skip sessions::p2p_session::input_relay"
 
-          # macOS Job 3: Network + sync layer modules
+          - name: macOS - sessions C
+            os: macos-latest
+            seeds: "0..1"
+            test_filter: "sessions::p2p_session::removal_trust sessions::p2p_session::input_relay"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          # macOS Job 4: Network + sync layer modules
           - name: macOS - network
             os: macos-latest
             seeds: "0..1"
             test_filter: "network:: sync_layer::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # macOS Job 4: Everything else (~377 tests)
+          # macOS Job 5: Everything else (~377 tests)
           - name: macOS - misc
             os: macos-latest
             seeds: "0..1"

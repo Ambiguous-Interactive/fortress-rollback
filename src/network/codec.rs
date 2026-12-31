@@ -51,10 +51,10 @@ use crate::network::messages::{
 };
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit,
-    DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, FloorReply,
-    FloorRequest, Goodbye, Input, InputAck, InputRequest, Message, MessageBody, MessageHeader,
-    QualityReply, QualityReport, Ready, RelayedInput, SessionConfigBlock, SlotClaim, SyncReply,
-    SyncRequest,
+    DropHistory, DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage,
+    DropTarget, FloorReply, FloorRequest, Goodbye, Input, InputAck, InputRequest, Message,
+    MessageBody, MessageHeader, QualityReply, QualityReport, Ready, RelayedInput,
+    SessionConfigBlock, SlotClaim, SyncReply, SyncRequest,
 };
 use crate::Frame;
 
@@ -149,6 +149,7 @@ pub fn wire_codec_digest() -> u64 {
             cut: Frame::new(31),
             cut_digest: 0x0102_0304_0506_0708,
             receipts,
+            history: DropHistory::NONE,
         }),
         MessageBody::DropBackfill(DropBackfill {
             operation,
@@ -1070,6 +1071,10 @@ fn decode_drop_report(bytes: &[u8], cursor: &mut usize) -> CodecResult<DropRepor
     let exposed_confirmed = read_frame(bytes, cursor, "drop_report.exposed_confirmed", true)?;
     let cut = read_frame(bytes, cursor, "drop_report.cut", true)?;
     let cut_digest = read_u64(bytes, cursor, "drop_report.cut_digest")?;
+    let history = DropHistory {
+        start: read_frame(bytes, cursor, "drop_report.history.start", true)?,
+        digest: read_u64(bytes, cursor, "drop_report.history.digest")?,
+    };
     let receipt_len = read_usize(bytes, cursor, "drop_report.receipts.len")?;
     ensure_length_within_remaining(bytes, *cursor, receipt_len, 10, "drop_report.receipts")?;
     // alloc-bound: each peer-controlled entry has a checked fixed 10-byte footprint.
@@ -1096,6 +1101,7 @@ fn decode_drop_report(bytes: &[u8], cursor: &mut usize) -> CodecResult<DropRepor
         exposed_confirmed,
         cut,
         cut_digest,
+        history,
         receipts,
     })
 }
@@ -2229,11 +2235,11 @@ fn bounded_decode_config() -> impl bincode::config::Config {
 }
 
 #[cfg(test)]
-#[path = "wire_golden_v6.rs"]
-mod wire_golden_v6;
+#[path = "wire_golden_v7.rs"]
+mod wire_golden_v7;
 
-// The released v1-v5 suites are frozen bytes. Their Rust literals build the
-// current message structs, which v4, v5 and v6 changed, so they are checked as
+// The released v1-v6 suites are frozen bytes. Their Rust literals build the
+// current message structs, which v4 to v7 changed, so they are checked as
 // packet bytes rather than compiled. The immutable legacy-0.9 fixture module imports
 // the historical v1 name for its opposite-direction framing checks.
 #[cfg(test)]

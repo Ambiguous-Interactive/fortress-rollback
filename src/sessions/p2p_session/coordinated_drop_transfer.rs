@@ -41,10 +41,10 @@ impl<T: Config> P2PSession<T> {
     /// Whether this participant's CURRENT retained history can serve the
     /// backfill range. Inventory reports are start-of-attempt snapshots, so a
     /// fast participant can satisfy the full range after reporting even though
-    /// no report advertises it. The cut is the maximum reported target receipt
-    /// (possibly raised to an exposed-confirmed high-water), which can therefore
-    /// exceed every snapshot; treating that transient state as "no donor" turned
-    /// a recoverable certificate into a permanent MissingHistory fail-closed.
+    /// no report advertises it. The cut can exceed every snapshot, because it can
+    /// be a frame that somebody confirmed; treating that transient state as "no
+    /// donor" turned a recoverable certificate into a permanent MissingHistory
+    /// fail-closed.
     pub(super) fn coordinated_drop_local_can_donate(
         &self,
         targets: &[DropTarget],
@@ -742,7 +742,11 @@ impl<T: Config> P2PSession<T> {
                 }
                 let handle = PlayerHandle::new(usize::from(target.handle));
                 match self.sync_layer.install_missing_backfill(handle, &inputs) {
-                    Ok(_) => {},
+                    Ok(installed) => {
+                        if let Some(first) = Self::removal_first_new_frame(&chunk, installed) {
+                            self.removal_note_handed_over(handle, first);
+                        }
+                    },
                     // This session has other inputs from the player itself. Another donor may agree.
                     Err(crate::sync_layer::TransactionalHistoryError::Queue {
                         source: crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
@@ -896,12 +900,12 @@ impl<T: Config> P2PSession<T> {
     /// Retains an applied certificate so a participant that missed the initial
     /// commit burst can recover when it retries its Ready report after every
     /// survivor closed the operation.
-    pub(super) fn coordinated_drop_record_closed_commit(&mut self, commit: DropCommit) {
+    pub(super) fn coordinated_drop_record_closed_commit(&mut self, closed: ClosedCommit) {
         if self
             .coordinated_drop
             .closed_commits
             .iter()
-            .any(|existing| *existing == commit)
+            .any(|existing| existing.commit == closed.commit)
         {
             return;
         }
@@ -910,7 +914,7 @@ impl<T: Config> P2PSession<T> {
         }
         // alloc-bound: the commit journal is trimmed to `num_players` entries
         // immediately above.
-        self.coordinated_drop.closed_commits.push_back(commit);
+        self.coordinated_drop.closed_commits.push_back(closed);
     }
 
     /// Whether an operation identity has already committed at or above this

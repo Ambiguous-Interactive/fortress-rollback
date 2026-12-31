@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `P2PSession::paced_frame_time` returns the frame time to use, up to 5% longer while this player runs ahead. A game that uses it needs no `WaitRecommendation`, which freezes the game for 3 or more frames at once (#1247).
 
+### Changed
+
+- **Breaking:** the wire protocol is v7, so all players of a match need the same release. A vote about a removed player now also shows the earlier inputs that it stands for (#1317).
+
 ### Fixed
 
 - **Pre-existing:** under `ContinueWithout`, one player can no longer stop another one by reporting that somebody was removed. The report is ignored after 0.2 s if that player is still heard. Real removals take as long as before (#1283).
@@ -25,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** spectators play on when a player who is still connected is removed, or when their host halts. The stream often ended with `SpectatorDivergence`, or stood still. Spectators of a match of two, or of a far host, trail by about one more one-way trip (#1304).
 - **Pre-existing:** with 4 or more players, one player can no longer stop the others by a false message while a player is removed. A few rare cases are left. No safe rule exists for 3, but fewer such messages stop the match. Removals on good links stay as fast (#1305, #1334).
 - **Pre-existing:** games on long links no longer lose more than half of their frames. The receiver threw away inputs that the sender still referred to. This hit windows below 8 from 100 ms, a window of 8 from 300 ms, and lockstep on every link (#1306).
+- **Pre-existing:** with 4 or more players, one player that alone has the last inputs of a crashed player can no longer split the match by giving each of the others different ones. If it leads the removal, it can still stop the match (#1317).
 
 ## [0.17.0] - 2026-12-27
 

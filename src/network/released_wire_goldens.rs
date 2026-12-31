@@ -5,23 +5,22 @@
 //! their fixtures from the current message structs, so a later protocol that
 //! changes a struct they construct leaves them unable to compile: v4 added
 //! `SessionConfigBlock::queue_length`, v5
-//! `SessionConfigBlock::pending_output_limit`, and v6 `SyncRequest::slots`. They are read here as text
+//! `SessionConfigBlock::pending_output_limit`, v6 `SyncRequest::slots`, and v7
+//! `DropReport::history`. They are read here as text
 //! instead: every `const NAME: &[u8] = &[...];` packet must carry its
 //! release's header and be rejected at the version gate, before any body is
 //! decoded.
 
 use super::decode_message;
 
-/// Every message kind has one fixture in each released suite.
-const PACKETS_PER_SUITE: usize = 23;
-
-/// The released suites, oldest first: (protocol version, source text).
-const RELEASED: [(u8, &str); 5] = [
-    (1, include_str!("wire_golden_v1.rs")),
-    (2, include_str!("wire_golden_v2.rs")),
-    (3, include_str!("wire_golden_v3.rs")),
-    (4, include_str!("wire_golden_v4.rs")),
-    (5, include_str!("wire_golden_v5.rs")),
+/// The released suites, oldest first: (protocol version, number of packets, source text).
+const RELEASED: [(u8, usize, &str); 6] = [
+    (1, 23, include_str!("wire_golden_v1.rs")),
+    (2, 23, include_str!("wire_golden_v2.rs")),
+    (3, 23, include_str!("wire_golden_v3.rs")),
+    (4, 23, include_str!("wire_golden_v4.rs")),
+    (5, 23, include_str!("wire_golden_v5.rs")),
+    (6, 26, include_str!("wire_golden_v6.rs")),
 ];
 
 /// A frozen packet. `body` holds its exact bytes; the field name matches the
@@ -63,7 +62,7 @@ pub(crate) mod v1 {
     use super::FrozenPacket;
 
     pub(crate) fn fixtures() -> Vec<(&'static str, FrozenPacket)> {
-        super::packets(super::RELEASED[0].1)
+        super::packets(super::RELEASED[0].2)
             .into_iter()
             .map(|(name, body)| (name, FrozenPacket { body }))
             .collect()
@@ -82,7 +81,7 @@ fn every_released_suite_is_older_than_the_current_protocol() {
             "a released suite must be superseded before it is frozen"
         );
     }
-    for (index, (version, _)) in RELEASED.iter().enumerate() {
+    for (index, (version, ..)) in RELEASED.iter().enumerate() {
         assert_eq!(
             usize::from(*version),
             index + 1,
@@ -93,12 +92,12 @@ fn every_released_suite_is_older_than_the_current_protocol() {
 
 #[test]
 fn every_released_packet_is_rejected_at_the_version_gate() {
-    for (version, source) in RELEASED {
+    for (version, expected_packets, source) in RELEASED {
         let packets = packets(source);
         assert_eq!(
             packets.len(),
-            PACKETS_PER_SUITE,
-            "v{version} has one packet per message kind"
+            expected_packets,
+            "v{version} has all of its packets"
         );
         for (name, bytes) in &packets {
             assert_eq!(
@@ -121,7 +120,7 @@ fn every_released_packet_is_rejected_at_the_version_gate() {
 #[test]
 fn the_legacy_suite_sees_every_released_v1_packet() {
     let fixtures = v1::fixtures();
-    assert_eq!(fixtures.len(), PACKETS_PER_SUITE);
+    assert_eq!(fixtures.len(), RELEASED[0].1);
     for (name, packet) in &fixtures {
         assert_eq!(
             v1::expected(&packet.body).get(..3),
