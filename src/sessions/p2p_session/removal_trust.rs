@@ -318,6 +318,9 @@ impl<T: Config> P2PSession<T> {
         if (voted && committed.count() > 1) || count >= active.quorum {
             return true;
         }
+        if !self.removal_counts_all(active) {
+            return false;
+        }
         let now = self.coordinated_drop_now();
         // Time for the third to vote, and for each to see the vote of the other.
         let seen = active.participants.iter();
@@ -332,6 +335,18 @@ impl<T: Config> P2PSession<T> {
                     || (Self::removal_hears(&self.player_reg, participant, now)
                         && !self.removal_vote_may_win(active, participant))
             })
+    }
+
+    /// Whether every player takes part or is removed now. If not, one was removed before or joins again.
+    /// Another session may then count one participant more, and overlook a vote of this one (#1317).
+    fn removal_counts_all(&self, active: &CoordinatedDropAttempt<T::Address>) -> bool {
+        let counts = |handle: &PlayerHandle| {
+            let handle = u16::try_from(handle.as_usize()).unwrap_or(u16::MAX);
+            active.participants.contains(&handle)
+                || active.targets.iter().any(|it| it.handle == handle)
+        };
+        let mut players = self.player_reg.remotes.values();
+        players.all(|endpoint| endpoint.handles().iter().any(counts))
     }
 
     /// Forgets the cut, so that another one can take its place. `false` if this session voted for it

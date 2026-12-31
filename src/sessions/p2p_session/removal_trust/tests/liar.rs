@@ -28,6 +28,7 @@ enum Say {
     Commit,
     Committed,
     CommittedOf(u16),
+    VoteOf(u16),
     GiveUp(DropAbortReason),
 }
 
@@ -53,6 +54,8 @@ struct Plan {
     again: Option<u64>,
     /// Then it also names the next generation of the crashed player.
     next_generation: bool,
+    /// The first one does not count the second one ([`Net::does_not_count`]).
+    narrow: Option<(u16, u16)>,
     /// When the last packets of the crashed player get to this one.
     late_packets: Option<(u16, u64)>,
     dies: Option<(u16, u64)>,
@@ -73,6 +76,7 @@ impl Plan {
             lines: Vec::new(),
             again: None,
             next_generation: false,
+            narrow: None,
             late_packets: None,
             dies: None,
             blocks: Vec::new(),
@@ -182,6 +186,7 @@ impl Plan {
             }),
             Say::Committed => vote(me, DropReportStage::Committed),
             Say::CommittedOf(other) => vote(other, DropReportStage::Committed),
+            Say::VoteOf(other) => vote(other, DropReportStage::Ready),
             Say::GiveUp(reason) => MessageBody::DropAbort(DropAbort {
                 operation: prepare.operation,
                 reason,
@@ -192,10 +197,24 @@ impl Plan {
         vec![one]
     }
 
+    /// With the participants that this one counts.
+    fn prepare_for(&self, prepare: &DropPrepare, to: u16) -> DropPrepare {
+        let mut prepare = prepare.clone();
+        if let Some((_, player)) = self.narrow.filter(|(id, _)| *id == to) {
+            prepare.participants.retain(|it| *it != player);
+            prepare.operation.participant_set_digest =
+                Session::coordinated_drop_participant_digest(&prepare.participants);
+        }
+        prepare
+    }
+
     fn play(&self) -> Net {
         let mut net = Net::new(self.players, self.liar, &self.held, &self.confirmed);
         net.blocks.clone_from(&self.blocks);
-        net.latency = self.latency;
+        net.set_latency(self.latency);
+        if let Some((id, player)) = self.narrow {
+            net.does_not_count(id, player);
+        }
         for (&id, player) in &mut net.games {
             player.begins = self.begins[usize::from(id)];
         }
@@ -227,7 +246,7 @@ impl Plan {
                 let now = net.now;
                 let said = |it: &&Line| it.from <= now && now < it.until;
                 for line in self.lines.iter().filter(said) {
-                    for body in self.messages(&prepare, line) {
+                    for body in self.messages(&self.prepare_for(&prepare, line.to), line) {
                         net.send(liar, line.to, body);
                     }
                 }
@@ -240,7 +259,8 @@ impl Plan {
                             Session::coordinated_drop_target_digest(&prepare.targets);
                     }
                     for to in (0..survivors).filter(|it| *it != liar) {
-                        net.send(liar, to, MessageBody::DropPrepare(prepare.clone()));
+                        let prepare = self.prepare_for(&prepare, to);
+                        net.send(liar, to, MessageBody::DropPrepare(prepare));
                     }
                 }
             }
@@ -255,11 +275,11 @@ impl Plan {
         let histories = net.histories();
         assert!(histories.len() < 2, "{text}: {histories:?}\n{self:#?}");
         // Nobody takes back what it confirmed.
-        let kept = |it: &&Vec<u8>| it.len() > 2;
-        assert!(
-            histories.iter().all(kept),
-            "{text}: {histories:?}\n{self:#?}"
-        );
+        for (&id, player) in &net.games {
+            let confirmed = usize::try_from(self.confirmed[usize::from(id)]).unwrap();
+            let kept = player.result.as_ref().is_none_or(|it| it.len() > confirmed);
+            assert!(kept, "{text}, {id}: {histories:?}\n{self:#?}");
+        }
         net.stopped()
     }
 }
@@ -374,6 +394,33 @@ fn a_forged_inventory_makes_no_honest_vote_look_like_a_lie() {
     }
 }
 
+/// One counts only three participants, and two votes of three would be enough for it. The others count
+/// four, also player 3, and need three votes. The liar votes for true inputs here and false ones there.
+#[test]
+fn two_votes_of_three_need_a_session_that_counts_all() {
+    use Say::{Committed, Cut, Donate, Prepare, Vote, VoteOf};
+    // Player 3 joined again, or it crashed too and the liar votes in its name.
+    for plays in [true, false] {
+        for narrow in [1, 2] {
+            for narrow_is_right in [true, false] {
+                let mut plan = Plan::new(5);
+                plan.narrow = Some((narrow, 3));
+                plan.dies = (!plays).then_some((3, 0));
+                for to in 1..4 {
+                    if (to == narrow) != narrow_is_right {
+                        plan = plan.told(to, &FALSE);
+                    }
+                    plan = plan.tell(to, 0..ALWAYS, &[Prepare, Cut, Donate, Vote, Committed]);
+                    if !plays && to != narrow {
+                        plan = plan.tell(to, 0..ALWAYS, &[VoteOf(3)]);
+                    }
+                }
+                plan.stopped(&format!("{plays}, {narrow}, {narrow_is_right}"));
+            }
+        }
+    }
+}
+
 /// One stays in the first operation, the other one follows the liar to the second one. Each must know
 /// what the other one voted for.
 #[test]
@@ -476,7 +523,7 @@ fn a_low_inventory_does_not_cut_what_a_late_player_confirmed() {
 /// All are honest. The first leader lacks the report of the last one, and the second one does not hear
 /// the first one.
 #[test]
-fn two_honest_leaders_choose_the_same_cut() {
+fn a_second_honest_leader_stops_nobody() {
     for players in [4, 5, 6] {
         for reports in [0, 550, 700, 900] {
             for hears_leader in [0, 900, 1300, 1700] {
@@ -494,6 +541,32 @@ fn two_honest_leaders_choose_the_same_cut() {
                 let text = format!("{players} players, {reports}, {hears_leader}");
                 let stopped = plan.stopped(&text);
                 assert!(stopped.is_empty(), "{text}: {stopped:?}");
+            }
+        }
+    }
+}
+
+/// If all reports are here, the removal ends with the last frame that two have. If one is late, the
+/// leader does not know who has it, and takes the last frame of all.
+#[test]
+fn honest_players_leave_out_the_inputs_that_only_one_has() {
+    for players in [4, 5, 6, 8] {
+        for alone in 0..players - 2 {
+            for (late, last) in [(0, 3), (900, 5)] {
+                let slow = players - 2;
+                let mut plan = Plan::new(players);
+                plan.liar = None;
+                plan.held.fill(3);
+                plan.held[usize::from(alone)] = 5;
+                plan.begins[usize::from(slow)] = late;
+                for other in 0..slow {
+                    plan.blocks.push((other, slow, 0, late));
+                }
+                let text = format!("{players} players, {alone} has more, {late}");
+                assert_eq!(plan.stopped(&text), [0; 0], "{text}");
+                let net = plan.play();
+                let inputs: Vec<u8> = (0..=last).collect();
+                assert_eq!(net.histories(), [&inputs].into(), "{text}");
             }
         }
     }
@@ -607,6 +680,12 @@ impl Random {
         plan.dies = self
             .chance(8)
             .then(|| (self.player(survivors), self.moment()));
+        if players > 4 && self.chance(20) {
+            let (one, other) = (self.player(survivors), self.player(survivors));
+            if one != other && one != liar && other != liar {
+                plan.narrow = Some((one, other));
+            }
+        }
         plan
     }
 }

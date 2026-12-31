@@ -222,7 +222,8 @@ When both views have at least three members, that window cannot split the member
 participant set must equal the receiver's own derivation
 (`coordinated_drop_prepare_matches_current_membership`), so a peer on the other side discards it. A
 certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`),
-and strict majorities of two epochs that differ by one slot always share a member.
+and strict majorities of two epochs that differ by one slot always share a member. Two votes of three
+are no strict majority. They count only for a session that counts every player ("Two votes of three").
 
 A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
 checks it. So a peer that may be in the window does not certify alone until the attempt closes
@@ -416,7 +417,7 @@ What one liar can still do depends on the number of players in the match, counte
 | Players | Votes needed | One liar |
 | ---: | ---: | --- |
 | 3 | both survivors | can always stop the match, but not split it |
-| 4 | 3, or 2 (see below) | can stop it if it leads and names two possible cuts, or alone claims inputs before all reports are here; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s; or, if a connected player is removed, by a second removal that it invents. It could only split it if they do not hear each other and it votes in their names. The tests no longer find such a match |
+| 4 | 3, or 2 (see below) | can stop it if it votes for an earlier cut with the true input; or if it leads and names two possible cuts, or alone claims inputs before all reports are here; or if one player lacks inputs, and it hands over false ones and vouches for them; or if the two others do not hear each other for about 0.7 s; or, if a connected player is removed, by a second removal that it invents. It could only split it if they do not hear each other and it votes in their names. The tests no longer find such a match |
 | 5 or more | a strict majority | can stop it if it leads and alone claims inputs; or if a player also cannot hear another one for about 1.8 s; or, if a connected player is removed, by a second removal that it invents while it leads |
 
 In 3,672 matches one liar gave two others different cuts or different inputs while two honest players did
@@ -429,7 +430,10 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. If two survivors lose each other, each may remove the other and
+did not vote for another possible cut. If more players started the match and only 3 participants are left,
+all three must vote, so a liar that does not vote stops the match. Another session may count a fourth one,
+which was removed before or joins again. Then its certificate and that of two of three could name different
+inputs (#1317). If two survivors lose each other, each may remove the other and
 find a helper, and both would succeed. So who sees both removals, and still hears the one to be removed,
 votes only after all three have reported. A cut is possible if this session has the inputs there, and they
 fit the vote. If it lacks them, the voter has 1 s to hand them over. A new leader takes over such a cut.
@@ -455,9 +459,10 @@ inputs would remove this choice (#1261).
 give each player something else. An honest leader that has all reports leaves these frames out, so nobody
 needs them. If the liar leads and chooses them, or a report is missing, the others vote for what they got,
 and nobody counts a vote for other inputs (rule 8). Before, this split 26 of 30 matches with 4 players,
-43 of 60 with 5, and 74 of 100 with 6. Now it splits none. If the liar does not lead, all others play on.
-If it leads, it can still stop the match: whoever it reached has voted, and nobody votes twice. That
-happened in 10 of 30, 12 of 60 and 19 of 100 matches, always with the liar as leader.
+43 of 60 with 5, and 74 of 100 with 6. Now it splits none. If it leads, it can still stop the match:
+whoever it reached has voted, and nobody votes twice. That happened in 10 of 30, 12 of 60 and 19 of 100
+matches, always with the liar as leader. A liar that does not lead can stop some matches in other ways, but
+fewer than before: 21 instead of 49 of 552 random ones with 5 to 8 players and no outage.
 
 `RemovalHistoryAgreement.tla` checks rules 8 to 10 and the cut: with 3 and 4 survivors, one liar, votes that
 arrive late, missing reports, and a second attempt. With the old rule it finds the split

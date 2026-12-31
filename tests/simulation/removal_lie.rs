@@ -51,14 +51,16 @@ fn play_with_outage(
             }
         }
     }
-    let kill = ScheduleEvent::PeerKill { peer: crashed };
-    schedule.events.push((200, kill));
-    if let Some(liar) = lie.as_ref().filter(|it| it.lie == OWN_CUT_LATE) {
-        // Long before the others notice the crash.
-        let (by, target) = (liar.liar, crashed);
-        let remove = ScheduleEvent::GracefulRemove { by, target };
-        schedule.events.push((201, remove));
-    }
+    let early = lie.as_ref().filter(|it| it.lie == OWN_CUT_LATE);
+    let ends = match early {
+        // The liar removes it, long before the others notice that it is gone.
+        Some(liar) => ScheduleEvent::GracefulRemove {
+            by: liar.liar,
+            target: crashed,
+        },
+        None => ScheduleEvent::PeerKill { peer: crashed },
+    };
+    schedule.events.push((200, ends));
     schedule.events.sort_by_key(|(step, _)| *step);
     let liar = lie.as_ref().map(|lie| lie.liar);
     // A liar may tell itself another history. If only one player has the last inputs of the crashed
@@ -300,7 +302,10 @@ fn one_that_alone_has_the_last_inputs_splits_nobody(n_players: usize, lies: &[&s
         // An honest leader asks nobody for what only one has. So a liar must choose the cut.
         assert_eq!(told > 0, lie != TWO_HISTORIES, "{text}");
         // One that chooses the cut can stop the match: each one that it reached has voted.
-        let may_stop = |it: &&String| lie != TWO_HISTORIES && it.starts_with("0 lies");
+        let may_stop = |it: &&String| {
+            let leads = lie != TWO_HISTORIES && it.starts_with("0 lies");
+            leads && it.contains("stopped at") && !it.contains("unexpected")
+        };
         let unexpected = other.iter().find(|it| !may_stop(it));
         assert_eq!(unexpected, None, "{text}");
     }

@@ -10577,6 +10577,10 @@ impl<T: Config> UdpProtocol<T> {
         self.last_recv_time = self.now();
     }
 
+    pub(crate) fn set_round_trip_time_for_tests(&mut self, millis: u64) {
+        self.round_trip_time = millis.into();
+    }
+
     /// Seeds the acknowledged frame that a connect-status nudge needs.
     pub(crate) fn seed_last_acked_input_frame_for_tests(&mut self, frame: Frame) {
         self.last_acked_input.frame = frame;

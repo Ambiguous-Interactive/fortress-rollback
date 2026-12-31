@@ -72,11 +72,11 @@ impl RemovalLieSocket {
         self.options.lie.contains("own cut")
     }
 
-    /// Whose inventory a liar that chooses the cut changes for itself: of the first other player that
-    /// it does not mislead.
+    /// Whose inventory a liar that chooses the cut changes for itself: of the first other survivor that
+    /// it does not mislead. The last player is the removed one.
     fn has_more(&self) -> u16 {
         let honest = |it: &usize| *it != self.options.liar && !self.options.victims.contains(it);
-        let other = (0..usize::from(self.n_players)).find(honest);
+        let other = (0..usize::from(self.n_players) - 1).find(honest);
         u16::try_from(other.expect("not all are misled")).expect("small")
     }
 }

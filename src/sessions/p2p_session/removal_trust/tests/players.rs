@@ -32,7 +32,7 @@ pub(super) struct Net {
     pub(super) games: BTreeMap<u16, Player>,
     pub(super) players: u16,
     pub(super) now: u64,
-    pub(super) latency: u64,
+    latency: u64,
     /// Nothing gets from the first to the second one between these times.
     pub(super) blocks: Vec<(u16, u16, u64, u64)>,
     flying: Vec<Packet>,
@@ -136,6 +136,9 @@ impl Net {
         let mut games = BTreeMap::new();
         for id in (0..players - 1).filter(|it| Some(*it) != liar) {
             let mut game = Removal::connected(players, id);
+            for other in (0..players).filter(|it| *it != id) {
+                game.endpoint(other).set_round_trip_time_for_tests(2 * STEP);
+            }
             let last = held[usize::from(id)];
             game.install(0, &(0..=last).collect::<Vec<_>>());
             game.session.local_connect_status[usize::from(players - 1)].last_frame =
@@ -158,6 +161,16 @@ impl Net {
             latency: STEP,
             blocks: Vec::new(),
             flying: Vec::new(),
+        }
+    }
+
+    pub(super) fn set_latency(&mut self, latency: u64) {
+        self.latency = latency;
+        for (&id, player) in &mut self.games {
+            for other in (0..self.players).filter(|it| *it != id) {
+                let endpoint = player.game.endpoint(other);
+                endpoint.set_round_trip_time_for_tests(2 * latency);
+            }
         }
     }
 
@@ -211,6 +224,14 @@ impl Net {
         }
         let flying = self.flying.len();
         assert!(flying < MANY_PACKETS, "{flying} packets at {now} ms");
+    }
+
+    /// This one does not count that player: it removed it, or did not hear that it joined again.
+    pub(super) fn does_not_count(&mut self, id: u16, player: u16) {
+        let session = &mut self.games.get_mut(&id).unwrap().game.session;
+        let handle = PlayerHandle::new(usize::from(player));
+        session.coordinated_drop.certified_dropped.insert(handle);
+        session.local_connect_status[handle.as_usize()].disconnected = true;
     }
 
     /// The different inputs of the crashed player that somebody plays on with.

@@ -861,10 +861,10 @@ The protocol-v7 graceful-removal implementation under review is a distributed
 barrier, not an immediate local freeze. Each survivor first holds its
 exposed-confirmed high-water and reports that value plus every target's receipt
 and retained input range. The certified cut is no lower than any reported
-exposed frame. It is the maximum over every reported exposed frame and target
-receipt. With three or more survivors that all reported, it is the last frame
-that two of them claim (#1317, "The cut" in
-[Coordinated Removal](coordinated-removal.md)). Bounded, value-bearing
+exposed frame. If three or more survivors are left and all reported, it is the
+last frame that two of them claim (#1317, "The cut" in
+[Coordinated Removal](coordinated-removal.md)). Otherwise it is the maximum over
+every reported exposed frame and target receipt. Bounded, value-bearing
 backfill closes each receipt-to-cut gap before a survivor becomes ready. A
 commit is applied atomically at each survivor and is idempotent, relayed, and
 fenced by the exact target generation and operation ID.
