@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798699835776,
+  "lastUpdate": 1798701988408,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3167eaf7254fe4faa703f746bd1c1762eee2472c",
-          "message": "fix(session): fail closed when a rollback cannot reach the first wrong frame (#1176) (#1181)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1176. A session kept running after a rollback that could only\npartly correct its past. If the first wrong frame was below everything\nit could still re-simulate, it fixed the frames it could reach, logged a\nwarning, and went on with a state it knew was wrong. It also reported\nthose frames as confirmed.\n\nIt now fails closed at the first wrong frame:\n\n- `advance_frame` returns `NotSynchronized`, and one `Error` violation\nnames the frame.\n- `confirmed_frame()` and replay checksums stop at that frame.\n- The check runs before the spectator flush, so spectators get no\nfurther frames.\n- `poll_remote_clients` runs the same check, so a poll that learns of\nthe problem halts at once.\n\n**Can honest peers reach it?** Not through drops, for any player count.\nOne hot-join corner (4 or more players and a second failure during a\njoin) cannot be ruled out, but no run reached it. The measurements are\n[on the\nissue](https://github.com/Ambiguous-Interactive/fortress-rollback/issues/1176#issuecomment-8020666401).\n\n**Not changed:** if the application never fills the save a rollback\nneeds, the advance still returns an error and retries. Until the save\narrives, `confirmed_frame()` and the replay are not capped. \"Rollback\nreach\" in `docs/specs/confirmed-frame-fold.md` says so.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: docs/specs/verification-manifest.toml` — two new tests\nare mapped to the six components this touches\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: 17 hand mutants of the new logic are all caught\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- New tests cover the halt in the advance, in the poll, in a paused\nhot-join coordinator and before the spectator flush. Controls show that\na correction at the window floor, and lockstep, keep running. The first\nset failed on main; the table is on the issue.\n- Eight older unit tests expected the session to run on after a partial\ncorrection. They now expect the halt and keep their other checks.\n- Review found that the first version wrongly halted a healthy session:\nsparse saving, a one-frame window, and `recover_confirmed_inputs()`\nbefore the first advance. That is fixed, and\n`recover_confirmed_inputs_before_the_first_advance_keeps_the_session_running`\ncovers it.\n\n**Manual testing performed:**\n\n- Full suite with `tokio,json,hot-join`: 4,169 passed, 78 skipped.\n\n## Related Issues\n\nFixes #1176\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-24T05:32:57Z",
-          "tree_id": "dedbfc52683bda5c46ddb86899cb33918d5129c4",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3167eaf7254fe4faa703f746bd1c1762eee2472c"
-        },
-        "date": 1798091175210,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25429,
-            "range": "± 761",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13578,
-            "range": "± 392",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 470,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 587,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5385,
-            "range": "± 206",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2799,
             "range": "± 240",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "88381bea5b1f332039a7f7d656def56c9da8eeb4",
+          "message": "test(simulation): no lie simulation near the limit of 60 s (#1340)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n\"CI - Mutation Testing\" is red on main at 8bdb2fd3 (run 52917564065).\nIts baseline stopped at `five_players_play_on_whatever_one_says`, which\ntook more than 60 s. Nothing else failed.\n\n#1339 did not slow that test down. In the merge queue it took 36.5 s,\nand 39.3 s before. The runner was 1.8 times slower than usual (median\nover 124 tests). On another slow runner the test had already taken 58.5\ns.\n\nThree tests now share their matches with a second test, and both run at\nthe same time. The limit and the matches stay the same.\n\n| Test | On the slow runner | Share that the larger half keeps |\n| --- | ---: | --- |\n| `five_players_play_on_whatever_one_says` | over 60 s | half: nobody\nmisses inputs, or one player does |\n| `one_that_alone_has_the_last_inputs_splits_no_match_of_five` | 42.6 s\n| two of three lies |\n| `four_players_play_on_whatever_one_says` | 39.7 s | half, as with five\nplayers |\n\n## Root cause\n\n- **Class:** a simulation that needs more than half of the default limit\non a usual runner fails on a slow one. Pull requests do not show it,\nbecause their limit is 180 s.\n- **Other places:** on two slow runners (52917564065 and 52858469952) no\nother test with the 60 s limit took more than 47.2 s\n(`checked_in_extended_ring_schedule_recycles_rings_and_replays_identically`,\none single match). The red run stopped after 4,241 of 4,597 tests, but\nthe other 356 all ran in the earlier slow run. The three slower tests\nhave a limit of 180 s.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `updated` — the manifest names the new tests next to the old ones.\nNo model changes.\n\n## Testing\n\n- The 15 simulations in `removal_lie.rs` pass locally, each in at most\n12 s.\n- Clippy with `--all-targets --features tokio,json,hot-join`: no\nwarnings.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-31T07:06:23Z",
+          "tree_id": "7575bb9026196410dc25e790bae161579d402f38",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/88381bea5b1f332039a7f7d656def56c9da8eeb4"
+        },
+        "date": 1798701986260,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61542,
+            "range": "± 3214",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30586,
+            "range": "± 348",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1861,
+            "range": "± 98",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 51",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2861,
+            "range": "± 260",
             "unit": "ns/iter"
           }
         ]
