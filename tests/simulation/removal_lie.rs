@@ -246,8 +246,13 @@ fn one_that_hides_the_later_cut_from_one_player_splits_nobody() {
         let survivors = n_players - 1;
         for liar in 0..survivors {
             for misled in (0..survivors).filter(|it| *it != liar) {
-                for lie in [TWO_CUTS, TWO_CUTS_FORGED, TWO_CUTS_OWN, TWO_CUTS_FORGED_OWN] {
-                    let may_stop = n_players == 4 && liar == 0 && lie.contains("own cut");
+                let mut lies = vec![TWO_CUTS, TWO_CUTS_FORGED];
+                if liar == 0 {
+                    // Only a leader chooses the cut.
+                    lies.extend([TWO_CUTS_OWN, TWO_CUTS_FORGED_OWN]);
+                }
+                for lie in lies {
+                    let may_stop = n_players == 4 && lie.contains("own cut");
                     let lie = RemovalLieOptions {
                         liar,
                         victims: vec![misled],
