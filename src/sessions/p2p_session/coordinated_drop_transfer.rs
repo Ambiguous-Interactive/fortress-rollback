@@ -233,6 +233,9 @@ impl<T: Config> P2PSession<T> {
     /// whose stand-in digest equals the authority's locked digest, which at a
     /// cut of 0 covers exactly the targets' frame 0. Otherwise the node keeps
     /// waiting for a report or chunk from a holder.
+    ///
+    /// The coordinator also writes it if it believes no holder any more. The
+    /// others may still wait for that holder, so they get frame 0 as backfill.
     pub(super) fn coordinated_drop_install_pristine_stand_ins(
         &mut self,
         targets: &[DropTarget],
@@ -240,7 +243,8 @@ impl<T: Config> P2PSession<T> {
         let Some(active) = self.coordinated_drop.active.as_ref() else {
             return Ok(());
         };
-        let decided = active.effective_coordinator() == Some(active.local_participant)
+        let leads = active.effective_coordinator() == Some(active.local_participant);
+        let decided = leads
             || active
                 .participants
                 .iter()
@@ -262,7 +266,9 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         }
         for target in targets {
-            if !Self::coordinated_drop_target_unheld(active, target) {
+            let unheld = Self::coordinated_drop_target_unheld(active, target)
+                || (leads && Self::removal_only_liars_hold(active, target));
+            if !unheld {
                 continue;
             }
             let handle = PlayerHandle::new(usize::from(target.handle));

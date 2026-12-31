@@ -230,7 +230,9 @@ Source: `P2PSession::coordinated_drop_inventory` in
 
 A participant may hold no input of the target. If it has confirmed nothing, it reports an empty
 receipt, and the backfill installs the real history from frame 0. Only when nobody holds an input does
-everyone write a default frame 0 after the cut (#947). If it has confirmed frame 0, it writes that
+everyone write a default frame 0 after the cut (#947). If only participants that are not believed claim
+one, and nobody else voted, the coordinator writes the default and sends it to the others as backfill, or
+one false claim would stop the removal (#1334). If it has confirmed frame 0, it writes that
 default at once. Under a later cut, frame 0 is sent again, so the overlap check fails the attempt closed
 if the two differ (#945).
 

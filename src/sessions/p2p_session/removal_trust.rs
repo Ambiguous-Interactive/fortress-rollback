@@ -284,13 +284,9 @@ impl<T: Config> P2PSession<T> {
         };
         if !acceptable
             || active.operation == prepare.operation
-            || active.targets != prepare.targets
             || Self::coordinated_drop_operation_identity(active.operation)
                 != Self::coordinated_drop_operation_identity(prepare.operation)
-            || active.phase == CoordinatedDropPhase::Committed
-            || active.participants.len() < 3
             || active.participants.first() == Some(&active.local_participant)
-            || source.is_none()
             || fallback_coordinator(&active.participants) != source
             || !Self::removal_coordinator_failed(active, now)
             || active.ready.is_counted(active.local_participant)
@@ -651,6 +647,22 @@ impl<T: Config> P2PSession<T> {
         Ok(waited)
     }
 
+    /// Whether only participants that are not believed claim an input of `target`, and nobody else
+    /// voted. At a cut of 0 the leader then writes the default input, as if nobody had claimed one,
+    /// and hands it over. Without that, one false claim stops the removal.
+    pub(super) fn removal_only_liars_hold(
+        active: &CoordinatedDropAttempt<T::Address>,
+        target: &DropTarget,
+    ) -> bool {
+        let believed = |it: &u16| !active.trust.distrusted.contains(it);
+        let holds = |report: &DropReport| {
+            let mut receipts = report.receipts.iter();
+            receipts.any(|it| it.target == target.handle && !it.contiguous_through.is_null())
+        };
+        let mut claims = active.reports.values().filter(|it| holds(it));
+        !claims.any(|it| believed(&it.participant)) && !active.trust.votes.keys().any(believed)
+    }
+
     /// Whether this session sends the missing inputs too, although it is not the chosen donor.
     pub(super) fn removal_must_help(
         &self,
@@ -833,12 +845,13 @@ impl<T: Config> P2PSession<T> {
         {
             return;
         }
+        // Not `exposed_confirmed`: it is 0 also for one that confirmed nothing and claims nothing.
         let reaches = |receipt: &DropReceipt| receipt.contiguous_through >= cut;
         let empty: Vec<_> = active
             .reports
             .values()
             .filter(|it| it.participant != active.local_participant)
-            .filter(|it| it.exposed_confirmed >= cut || it.receipts.iter().any(reaches))
+            .filter(|it| it.receipts.iter().any(reaches))
             .map(|it| it.participant)
             .collect();
         // One that is not heard may have voted for this cut already.
@@ -871,3 +884,6 @@ impl<T: Config> P2PSession<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
