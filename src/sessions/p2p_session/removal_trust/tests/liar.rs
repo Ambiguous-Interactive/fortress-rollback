@@ -213,7 +213,8 @@ impl Plan {
         net.blocks.clone_from(&self.blocks);
         net.set_latency(self.latency);
         if let Some((id, player)) = self.narrow {
-            net.does_not_count(id, player);
+            let crashed = self.dies.is_some_and(|(it, _)| it == player);
+            net.does_not_count(id, player, !crashed);
         }
         for (&id, player) in &mut net.games {
             player.begins = self.begins[usize::from(id)];
@@ -394,28 +395,29 @@ fn a_forged_inventory_makes_no_honest_vote_look_like_a_lie() {
     }
 }
 
-/// One counts only three participants, and two votes of three would be enough for it. The others count
-/// four, also player 3, and need three votes. The liar votes for true inputs here and false ones there.
+/// One does not count another player, and the rest do. Neither sees the vote of the other. The liar votes
+/// for true inputs here and false ones there, so two votes of three must not be enough for either.
 #[test]
-fn two_votes_of_three_need_a_session_that_counts_all() {
+fn two_votes_of_three_need_players_that_never_left() {
     use Say::{Committed, Cut, Donate, Prepare, Vote, VoteOf};
-    // Player 3 joined again, or it crashed too and the liar votes in its name.
-    for plays in [true, false] {
-        for narrow in [1, 2] {
+    // The other one joined again, or it crashed too and the liar votes in its name.
+    for (players, plays) in [(4, true), (5, true), (5, false)] {
+        let other = players - 2;
+        for narrow in 1..other {
             for narrow_is_right in [true, false] {
-                let mut plan = Plan::new(5);
-                plan.narrow = Some((narrow, 3));
-                plan.dies = (!plays).then_some((3, 0));
-                for to in 1..4 {
+                let mut plan = Plan::new(players);
+                plan.narrow = Some((narrow, other));
+                plan.dies = (!plays).then_some((other, 0));
+                for to in 1..=other {
                     if (to == narrow) != narrow_is_right {
                         plan = plan.told(to, &FALSE);
                     }
                     plan = plan.tell(to, 0..ALWAYS, &[Prepare, Cut, Donate, Vote, Committed]);
                     if !plays && to != narrow {
-                        plan = plan.tell(to, 0..ALWAYS, &[VoteOf(3)]);
+                        plan = plan.tell(to, 0..ALWAYS, &[VoteOf(other)]);
                     }
                 }
-                plan.stopped(&format!("{plays}, {narrow}, {narrow_is_right}"));
+                plan.stopped(&format!("{players}, {plays}, {narrow}, {narrow_is_right}"));
             }
         }
     }
@@ -680,7 +682,7 @@ impl Random {
         plan.dies = self
             .chance(8)
             .then(|| (self.player(survivors), self.moment()));
-        if players > 4 && self.chance(20) {
+        if self.chance(20) {
             let (one, other) = (self.player(survivors), self.player(survivors));
             if one != other && one != liar && other != liar {
                 plan.narrow = Some((one, other));

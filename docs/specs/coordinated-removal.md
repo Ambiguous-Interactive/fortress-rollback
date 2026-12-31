@@ -218,12 +218,14 @@ own reopen: until the commit, the reopened slot is no voter (#1238). Two peers c
 different epochs, normally for a few round trips. A survivor that finds no commit evidence keeps the
 smaller epoch even if the coordinator committed.
 
-When both views have at least three members, that window cannot split the membership. A prepare's
-participant set must equal the receiver's own derivation
+When both views have at least three members and differ by one slot, that window cannot split the
+membership. A prepare's participant set must equal the receiver's own derivation
 (`coordinated_drop_prepare_matches_current_membership`), so a peer on the other side discards it. A
 certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`),
-and strict majorities of two epochs that differ by one slot always share a member. Two votes of three
-are no strict majority. They count only for a session that counts every player ("Two votes of three").
+and strict majorities of two epochs that differ by one slot always share two participants, so at least one
+honest one. Two votes of three are no strict majority. They count only if no player left or joined since
+the start ("Two votes of three"). If a session missed two joins, the majorities may share only a liar, which
+can then split the match (#1317). The coordinator of both joins would have to hide them from that session.
 
 A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
 checks it. So a peer that may be in the window does not certify alone until the attempt closes
@@ -430,10 +432,10 @@ vote were enough, two honest players could each decide for another cut. The mode
 
 **Two votes of three.** With 4 players, 3 survivors are left, and all must vote. If one refuses, two are
 enough only if all of this is true: the third is heard, so the match did not split; 0.5 s passed; and it
-did not vote for another possible cut. If more players started the match and only 3 participants are left,
-all three must vote, so a liar that does not vote stops the match. Another session may count a fourth one,
-which was removed before or joins again. Then its certificate and that of two of three could name different
-inputs (#1317). If two survivors lose each other, each may remove the other and
+did not vote for another possible cut. All three must vote if a player left or joined since the start, or if
+a slot is still open. Then a liar that does not vote stops the match. Another session may not know of that
+change yet and count other participants, so neither recognizes the vote of the other, and the two
+certificates could name different inputs (#1317). If two survivors lose each other, each may remove the other and
 find a helper, and both would succeed. So who sees both removals, and still hears the one to be removed,
 votes only after all three have reported. A cut is possible if this session has the inputs there, and they
 fit the vote. If it lacks them, the voter has 1 s to hand them over. A new leader takes over such a cut.
@@ -462,7 +464,7 @@ and nobody counts a vote for other inputs (rule 8). Before, this split 26 of 30 
 43 of 60 with 5, and 74 of 100 with 6. Now it splits none. If it leads, it can still stop the match:
 whoever it reached has voted, and nobody votes twice. That happened in 10 of 30, 12 of 60 and 19 of 100
 matches, always with the liar as leader. A liar that does not lead can stop some matches in other ways, but
-fewer than before: 21 instead of 49 of 552 random ones with 5 to 8 players and no outage.
+fewer than before: 21 instead of 49 of 552 random ones with 5 to 8 players, 20 ms RTT and no outage.
 
 `RemovalHistoryAgreement.tla` checks rules 8 to 10 and the cut: with 3 and 4 survivors, one liar, votes that
 arrive late, missing reports, and a second attempt. With the old rule it finds the split

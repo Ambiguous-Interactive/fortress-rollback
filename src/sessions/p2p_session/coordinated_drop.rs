@@ -267,8 +267,8 @@ impl<T: Config> P2PSession<T> {
     /// An unreachable slot still counts, or the two sides of a partition would derive
     /// different quorums (#504). All inputs are shared by all peers, except, normally for a
     /// few round trips, during an N-peer reactivation (#1006). That cannot split the
-    /// membership while both views have three members or more; a smaller view waits
-    /// ([`Self::coordinated_drop_rejoin_may_widen_epoch`], #1022).
+    /// membership while both views have three members or more and differ by one slot; a
+    /// smaller view waits ([`Self::coordinated_drop_rejoin_may_widen_epoch`], #1022).
     pub(super) fn coordinated_drop_membership_epoch(&self) -> Vec<u16> {
         // alloc-bound: at most one entry per configured player slot.
         let mut epoch = Vec::new();

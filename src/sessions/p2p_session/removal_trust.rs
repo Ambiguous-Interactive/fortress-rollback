@@ -318,7 +318,7 @@ impl<T: Config> P2PSession<T> {
         if (voted && committed.count() > 1) || count >= active.quorum {
             return true;
         }
-        if !self.removal_counts_all(active) {
+        if !self.removal_all_stayed(active) {
             return false;
         }
         let now = self.coordinated_drop_now();
@@ -337,16 +337,16 @@ impl<T: Config> P2PSession<T> {
             })
     }
 
-    /// Whether every player takes part or is removed now. If not, one was removed before or joins again.
-    /// Another session may then count one participant more, and overlook a vote of this one (#1317).
-    fn removal_counts_all(&self, active: &CoordinatedDropAttempt<T::Address>) -> bool {
-        let counts = |handle: &PlayerHandle| {
-            let handle = u16::try_from(handle.as_usize()).unwrap_or(u16::MAX);
-            active.participants.contains(&handle)
-                || active.targets.iter().any(|it| it.handle == handle)
-        };
-        let mut players = self.player_reg.remotes.values();
-        players.all(|endpoint| endpoint.handles().iter().any(counts))
+    /// Whether all players but the removed ones have been here since the start. If one left or joined
+    /// since, another session may not know it yet and count other participants. Then it overlooks the
+    /// vote of this one, and two votes of three could contradict its certificate (#1317).
+    fn removal_all_stayed(&self, active: &CoordinatedDropAttempt<T::Address>) -> bool {
+        let mut players = self.local_connect_status.iter().enumerate();
+        players.all(|(player, status)| {
+            let mut targets = active.targets.iter();
+            (status.epoch == 0 && !status.disconnected)
+                || targets.any(|it| usize::from(it.handle) == player)
+        })
     }
 
     /// Forgets the cut, so that another one can take its place. `false` if this session voted for it

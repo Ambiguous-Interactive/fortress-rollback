@@ -226,12 +226,21 @@ impl Net {
         assert!(flying < MANY_PACKETS, "{flying} packets at {now} ms");
     }
 
-    /// This one does not count that player: it removed it, or did not hear that it joined again.
-    pub(super) fn does_not_count(&mut self, id: u16, player: u16) {
-        let session = &mut self.games.get_mut(&id).unwrap().game.session;
+    /// This one does not count that player: it removed it, and the others know that it joined again, or
+    /// have not removed it yet.
+    pub(super) fn does_not_count(&mut self, id: u16, player: u16, joined: bool) {
         let handle = PlayerHandle::new(usize::from(player));
-        session.coordinated_drop.certified_dropped.insert(handle);
-        session.local_connect_status[handle.as_usize()].disconnected = true;
+        for (&other, it) in &mut self.games {
+            let session = &mut it.game.session;
+            let status = &mut session.local_connect_status[handle.as_usize()];
+            if other == id {
+                Session::arm_status_epoch(status, true);
+                session.coordinated_drop.certified_dropped.insert(handle);
+            } else if joined {
+                Session::arm_status_epoch(status, true);
+                Session::arm_status_epoch(status, false);
+            }
+        }
     }
 
     /// The different inputs of the crashed player that somebody plays on with.
