@@ -5,7 +5,8 @@
 //! their fixtures from the current message structs, so a later protocol that
 //! changes a struct they construct leaves them unable to compile: v4 added
 //! `SessionConfigBlock::queue_length`, v5
-//! `SessionConfigBlock::pending_output_limit`, and v6 `SyncRequest::slots`. They are read here as text
+//! `SessionConfigBlock::pending_output_limit`, v6 `SyncRequest::slots`, and v7
+//! `DropReport::history`. They are read here as text
 //! instead: every `const NAME: &[u8] = &[...];` packet must carry its
 //! release's header and be rejected at the version gate, before any body is
 //! decoded.
@@ -13,15 +14,16 @@
 use super::decode_message;
 
 /// Every message kind has one fixture in each released suite.
-const PACKETS_PER_SUITE: usize = 23;
+const PACKETS_PER_SUITE: [usize; 6] = [23, 23, 23, 23, 23, 26];
 
 /// The released suites, oldest first: (protocol version, source text).
-const RELEASED: [(u8, &str); 5] = [
+const RELEASED: [(u8, &str); 6] = [
     (1, include_str!("wire_golden_v1.rs")),
     (2, include_str!("wire_golden_v2.rs")),
     (3, include_str!("wire_golden_v3.rs")),
     (4, include_str!("wire_golden_v4.rs")),
     (5, include_str!("wire_golden_v5.rs")),
+    (6, include_str!("wire_golden_v6.rs")),
 ];
 
 /// A frozen packet. `body` holds its exact bytes; the field name matches the
@@ -93,11 +95,11 @@ fn every_released_suite_is_older_than_the_current_protocol() {
 
 #[test]
 fn every_released_packet_is_rejected_at_the_version_gate() {
-    for (version, source) in RELEASED {
+    for ((version, source), expected_packets) in RELEASED.into_iter().zip(PACKETS_PER_SUITE) {
         let packets = packets(source);
         assert_eq!(
             packets.len(),
-            PACKETS_PER_SUITE,
+            expected_packets,
             "v{version} has one packet per message kind"
         );
         for (name, bytes) in &packets {
@@ -121,7 +123,7 @@ fn every_released_packet_is_rejected_at_the_version_gate() {
 #[test]
 fn the_legacy_suite_sees_every_released_v1_packet() {
     let fixtures = v1::fixtures();
-    assert_eq!(fixtures.len(), PACKETS_PER_SUITE);
+    assert_eq!(fixtures.len(), PACKETS_PER_SUITE[0]);
     for (name, packet) in &fixtures {
         assert_eq!(
             v1::expected(&packet.body).get(..3),

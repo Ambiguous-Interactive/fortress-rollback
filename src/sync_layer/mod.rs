@@ -533,6 +533,13 @@ impl<T: Config> SyncLayer<T> {
             .map(InputQueue::retained_input_range)
     }
 
+    /// How many frames of a player this layer holds at most.
+    pub(crate) fn input_ring_slots(&self) -> usize {
+        self.input_queues
+            .first()
+            .map_or(0, InputQueue::queue_length)
+    }
+
     /// Whether any ring ever held one input less than the configured length.
     pub(crate) fn input_ring_within_one_slot_of_capacity_seen(&self) -> bool {
         self.input_queues

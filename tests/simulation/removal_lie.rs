@@ -2,7 +2,10 @@
 
 use super::census::peer_dropped_key;
 use super::harness::oracle::OracleFailure;
-use super::harness::removal_lie::{TWO_CUTS, TWO_CUTS_FORGED};
+use super::harness::removal_lie::{
+    take_false_inputs_told, OWN_CUT, OWN_CUT_LATE, TWO_CUTS, TWO_CUTS_FORGED, TWO_CUTS_FORGED_OWN,
+    TWO_CUTS_OWN, TWO_HISTORIES,
+};
 use super::harness::schedule::ScheduleEvent;
 use super::harness::{run, RemovalLieOptions, RunOptions};
 use super::withheld_input::schedule;
@@ -33,6 +36,7 @@ fn play_with_outage(
     outage: Option<(&[[usize; 2]], std::ops::Range<u32>)>,
 ) -> Outcome {
     let mut schedule = schedule(n_players, 60, 1.0, seed);
+    let late_report = outage.is_some();
     let crashed = n_players - 1;
     for &to in misses {
         let (from, blocked) = (crashed, true);
@@ -49,15 +53,18 @@ fn play_with_outage(
     }
     let kill = ScheduleEvent::PeerKill { peer: crashed };
     schedule.events.push((200, kill));
+    if let Some(liar) = lie.as_ref().filter(|it| it.lie == OWN_CUT_LATE) {
+        // Long before the others notice the crash.
+        let (by, target) = (liar.liar, crashed);
+        let remove = ScheduleEvent::GracefulRemove { by, target };
+        schedule.events.push((201, remove));
+    }
     schedule.events.sort_by_key(|(step, _)| *step);
     let liar = lie.as_ref().map(|lie| lie.liar);
-    // A liar may tell itself another history. If the only one with the last inputs of the crashed
-    // player hides them, the others play on without them.
+    // A liar may tell itself another history. If only one player has the last inputs of the crashed
+    // one, the others play on without them, but the crashed one used them. The survivors must agree.
     let mut ignored_history: Vec<_> = liar.into_iter().collect();
-    if lie
-        .as_ref()
-        .is_some_and(|lie| lie.lie.starts_with(TWO_CUTS))
-    {
+    if liar.is_some() || late_report {
         ignored_history.push(crashed);
     }
     let options = RunOptions {
@@ -158,6 +165,39 @@ fn five_players_play_on_whatever_one_says() {
     assert_eq!(play_lies(5, SAMPLE), [""; 0]);
 }
 
+/// Nobody lies. The leader alone has the last inputs, and does not hear player 2 until it has chosen
+/// a cut. Player 2 must accept that cut although all reports are here by then.
+#[test]
+fn four_players_play_on_if_an_honest_report_comes_late() {
+    for start in [290, 295, 300] {
+        for length in [60, 70, 80] {
+            let outage = (&[[0, 2]][..], start..start + length);
+            let outcome = play_with_outage(4, 1, None, &[1, 2], Some(outage));
+            assert_eq!(outcome.trouble, None, "{length} steps from {start} on");
+        }
+    }
+}
+
+/// One tells a single other player nothing about the removal, so that one lacks a vote.
+#[test]
+fn four_players_play_on_if_one_is_silent_to_another_one() {
+    for liar in 0..3 {
+        for victim in (0..3).filter(|it| *it != liar) {
+            for misses in [&[][..], &[victim]] {
+                let lie = RemovalLieOptions {
+                    liar,
+                    victims: vec![victim],
+                    lie: "DropReport".to_owned(),
+                    truth_too: false,
+                };
+                let outcome = play(4, 1, Some(lie), misses);
+                let text = format!("{liar} is silent to {victim}, {misses:?} miss inputs");
+                assert_eq!(outcome.trouble, None, "{text}");
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "every lie; run nightly"]
 fn nightly_four_players_play_on_whatever_one_says() {
@@ -204,7 +244,8 @@ fn one_that_hides_the_later_cut_from_one_player_splits_nobody() {
         let survivors = n_players - 1;
         for liar in 0..survivors {
             for misled in (0..survivors).filter(|it| *it != liar) {
-                for lie in [TWO_CUTS, TWO_CUTS_FORGED] {
+                for lie in [TWO_CUTS, TWO_CUTS_FORGED, TWO_CUTS_OWN, TWO_CUTS_FORGED_OWN] {
+                    let may_stop = n_players == 4 && liar == 0 && lie.contains("own cut");
                     let lie = RemovalLieOptions {
                         liar,
                         victims: vec![misled],
@@ -215,11 +256,76 @@ fn one_that_hides_the_later_cut_from_one_player_splits_nobody() {
                     let text = format!("{n_players} players, {lie:?}");
                     let outcome = play(n_players, 1, Some(lie), &honest);
                     let trouble = outcome.trouble.unwrap_or_default();
-                    assert_eq!(trouble, "", "{text}");
+                    assert!(!trouble.contains("SPLIT"), "{text}: {trouble}");
+                    assert!(trouble.is_empty() || may_stop, "{text}: {trouble}");
                 }
             }
         }
     }
+}
+
+/// Only the liar has the last inputs. It hands over a false one to one player, and the true ones to
+/// the others (#1317). Returns the matches that split, and those that are spoiled in another way.
+fn play_two_histories(n_players: usize, lie: &str) -> (usize, [Vec<String>; 2]) {
+    let mut told = 0;
+    let survivors = n_players - 1;
+    let mut spoiled = [Vec::new(), Vec::new()];
+    for liar in 0..survivors {
+        for misled in (0..survivors).filter(|it| *it != liar) {
+            for seed in 1..=5 {
+                let lie = RemovalLieOptions {
+                    liar,
+                    victims: vec![misled],
+                    lie: lie.to_owned(),
+                    truth_too: false,
+                };
+                let honest: Vec<_> = (0..survivors).filter(|it| *it != liar).collect();
+                let outcome = play(n_players, seed, Some(lie), &honest);
+                told += usize::from(take_false_inputs_told());
+                if let Some(trouble) = outcome.trouble {
+                    let text = format!("{liar} lies to {misled}, seed {seed}: {trouble}");
+                    spoiled[usize::from(!trouble.contains("SPLIT"))].push(text);
+                }
+            }
+        }
+    }
+    (told, spoiled)
+}
+
+fn one_that_alone_has_the_last_inputs_splits_nobody(n_players: usize, lies: &[&str]) {
+    for &lie in lies {
+        let (told, [split, other]) = play_two_histories(n_players, lie);
+        let text = format!("{n_players} players, {lie}: told {told}, {split:?}, {other:?}");
+        assert!(split.is_empty(), "{text}");
+        // An honest leader asks nobody for what only one has. So a liar must choose the cut.
+        assert_eq!(told > 0, lie != TWO_HISTORIES, "{text}");
+        // One that chooses the cut can stop the match: each one that it reached has voted.
+        let may_stop = |it: &&String| lie != TWO_HISTORIES && it.starts_with("0 lies");
+        let unexpected = other.iter().find(|it| !may_stop(it));
+        assert_eq!(unexpected, None, "{text}");
+    }
+}
+
+#[test]
+fn one_that_alone_has_the_last_inputs_splits_no_match_of_four() {
+    let lies = [TWO_HISTORIES, OWN_CUT, OWN_CUT_LATE];
+    one_that_alone_has_the_last_inputs_splits_nobody(4, &lies);
+}
+
+#[test]
+fn one_that_alone_has_the_last_inputs_splits_no_match_of_five() {
+    let lies = [TWO_HISTORIES, OWN_CUT, OWN_CUT_LATE];
+    one_that_alone_has_the_last_inputs_splits_nobody(5, &lies);
+}
+
+#[test]
+fn one_that_alone_has_the_last_inputs_splits_no_match_of_six() {
+    one_that_alone_has_the_last_inputs_splits_nobody(6, &[OWN_CUT]);
+}
+
+#[test]
+fn one_that_alone_has_the_last_inputs_and_misleads_one_first_splits_no_match_of_six() {
+    one_that_alone_has_the_last_inputs_splits_nobody(6, &[OWN_CUT_LATE]);
 }
 
 #[test]

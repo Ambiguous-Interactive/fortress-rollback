@@ -316,7 +316,10 @@ pub mod __internal {
         HandshakeReplyDisposition, HandshakeRequestDisposition, HandshakeRequestIdDisposition,
         HandshakeTraceAction, HandshakeTraceConfig, HandshakeTraceEvent, HandshakeTraceOverflow,
     };
-    pub use crate::network::removal_lies::{forge_vote, removal_lie_names, removal_lies, TwoCuts};
+    pub use crate::network::removal_lies::{
+        forge_vote, is_about_a_removal, removal_lie_names, removal_lies, with_more_inputs, TwoCuts,
+        TwoHistories,
+    };
     #[cfg(feature = "trace-validation")]
     pub use crate::sessions::coordinated_drop_trace::{
         CoordinatedDropTraceAction, CoordinatedDropTraceEvent, CoordinatedDropTraceOperation,
@@ -473,10 +476,11 @@ pub mod __internal {
 /// variant may reuse a version only if it is optional for correctness and is sent only when an
 /// explicitly negotiated feature allows it.
 ///
-/// Protocol v6 adds the player slots to both sync messages (#1195). It is the only unreleased
-/// protocol version. Peers with an older one cannot decode it and fail closed at the header check.
+/// Protocol v7 lets the reports of a removal show all inputs that they stand for (#1317). It is the
+/// only unreleased protocol version. Peers with an older one cannot decode it and fail closed at the
+/// header check.
 /// `docs/migration.md` describes the versions.
-pub const PROTOCOL_VERSION: u8 = 6;
+pub const PROTOCOL_VERSION: u8 = 7;
 
 /// The number of [`Frame::NULL`], which means "no frame".
 ///

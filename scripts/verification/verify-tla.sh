@@ -90,6 +90,7 @@ SPECS=(
     "DoubleFailureRelay"
     "MembershipEpochChain"
     "RemovalCertificateAgreement"
+    "RemovalHistoryAgreement"
     "RelayDisengage"
 )
 
@@ -110,6 +111,10 @@ EXPECTED_FAILURE_CHECKS=(
     "RemovalCertificateAgreementWitness"
     "RemovalCertificateAgreementTwoSurvivorsOneVote"
     "RemovalCertificateAgreementThreeSurvivorsTwoVotesLiar"
+    "RemovalHistoryAgreementLastInput"
+    "RemovalHistoryAgreementHeldInventory"
+    "RemovalHistoryAgreementForged"
+    "RemovalHistoryAgreementWitness"
     "RelayDisengageWitness"
     "RelayDisengageWitnessReengage"
     "RelayDisengageUncertifiedFreeze"
@@ -127,6 +132,9 @@ ADDITIONAL_CHECKS=(
     "RemovalCertificateAgreementLyingCoordinator"
     "RemovalCertificateAgreementTwoSurvivors"
     "RemovalCertificateAgreementThreeSurvivorsTwoVotes"
+    "RemovalHistoryAgreementThreeSurvivors"
+    "RemovalHistoryAgreementHonest"
+    "RemovalHistoryAgreementHonestMissingReports"
     "RelayDisengageOff"
     "RelayDisengageMeshAgreedOnly"
 )
@@ -1030,6 +1038,59 @@ main() {
         if ! verify_expected_violation "RemovalCertificateAgreementThreeSurvivorsTwoVotesLiar" \
             "RemovalCertificateAgreement" "RemovalCertificateAgreement_ThreeSurvivorsTwoVotesLiar.cfg" \
             "OneCertificate" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    # The #1317 gate: inputs before the cut agree although one participant hands over
+    # false ones. The rule before #1317, inventories that claim handed-over inputs,
+    # and forged votes split the survivors. Everybody can finish (non-vacuity).
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "RemovalHistoryAgreement" ]]; then
+        if ! verify_companion "RemovalHistoryAgreementThreeSurvivors" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_ThreeSurvivors.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RemovalHistoryAgreementHonest" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_Honest.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RemovalHistoryAgreementHonestMissingReports" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_HonestMissingReports.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalHistoryAgreementLastInput" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_LastInput.cfg" \
+            "SameHistory" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalHistoryAgreementHeldInventory" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_HeldInventory.cfg" \
+            "SameHistory" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalHistoryAgreementForged" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_Forged.cfg" \
+            "SameHistory" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalHistoryAgreementWitness" \
+            "RemovalHistoryAgreement" "RemovalHistoryAgreement_Witness.cfg" \
+            "NobodyFinishes" "$verbose"; then
             any_failed=true
         fi
         echo ""

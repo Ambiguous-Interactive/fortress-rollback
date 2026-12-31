@@ -157,17 +157,20 @@ fn a_player_can_join_while_inputs_are_withheld() {
     }
 }
 
-/// During a join, the helper holds inputs that its reports do not show yet.
+/// During a join, the helper holds inputs that its reports do not show yet. With many other seeds
+/// such a match fails (#1338).
 #[cfg(feature = "hot-join")]
 #[test]
 fn a_join_right_after_the_withholding_begins_is_no_long_freeze() {
-    let mut schedule = schedule(4, 60, 0.0, 1);
-    schedule.config.input_delay = 0;
-    let join = ScheduleEvent::HotJoin { slot: 2 };
-    schedule.events.push((FROM_STEP + 12, join));
-    let report = withhold(&schedule, 3, &[1], Withheld::Inputs, None);
-    let freeze = longest_freeze(&report);
-    assert!(freeze < 60, "froze for {freeze} steps");
+    for (seed, steps) in [(1, 13), (3, 11), (9, 10), (10, 10), (12, 11)] {
+        let mut schedule = schedule(4, 60, 0.0, seed);
+        schedule.config.input_delay = 0;
+        let join = ScheduleEvent::HotJoin { slot: 2 };
+        schedule.events.push((FROM_STEP + steps, join));
+        let report = withhold(&schedule, 3, &[1], Withheld::Inputs, None);
+        let freeze = longest_freeze(&report);
+        assert!(freeze < 60, "seed {seed}: froze for {freeze} steps");
+    }
 }
 
 /// Two other players still have the inputs.

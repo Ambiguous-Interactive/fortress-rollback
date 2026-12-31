@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::network::messages::{
-    DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare, DropReceipt,
-    DropReport, DropReportStage, DropTarget,
+    DropAbortReason, DropBackfill, DropCommit, DropHistory, DropOperationId, DropPrepare,
+    DropReceipt, DropReport, DropReportStage, DropTarget,
 };
 use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::sessions::terminal_epoch::TerminalEpochTable;
@@ -150,6 +150,19 @@ pub(crate) struct RemovalTrust {
     /// One other word stands against their inputs, so that one has to show its own.
     pub(crate) disputed: BTreeSet<u16>,
     pub(crate) disputed_at: Option<web_time::Instant>,
+    /// All inputs that the vote or the certificate of each participant stands for.
+    pub(crate) shown: BTreeMap<u16, Shown>,
+    /// Whose inventory in `reports` came from itself.
+    pub(crate) own_inventory: BTreeSet<u16>,
+}
+
+/// Which inputs somebody has up to a cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) cut: Frame,
+    pub(crate) history: DropHistory,
+    /// It came from that participant itself.
+    pub(crate) direct: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +191,17 @@ pub(crate) struct CoordinatedDropFence {
     pub(crate) operation: DropOperationId,
     pub(crate) target_generation: u16,
     pub(crate) cut: Frame,
+}
+
+/// A certificate that this session applied, and what it shows to those that missed it.
+#[derive(Clone, Debug)]
+pub(crate) struct ClosedCommit {
+    pub(crate) commit: DropCommit,
+    pub(crate) history: DropHistory,
+    /// The input of the cut. One that lacks it cannot check the certificate (#1317).
+    pub(crate) proof: Option<DropBackfill>,
+    /// Who said itself that it has committed too, and needs no answer.
+    pub(crate) committed: BTreeSet<u16>,
 }
 
 /// A committed drop whose target endpoint may still be running.
@@ -410,7 +434,10 @@ pub(crate) struct CoordinatedDropState<A> {
     /// closed participant answers that retry with the stored certificate so
     /// quorum completion cannot strand the last witness. Bounded by
     /// `num_players`.
-    pub(crate) closed_commits: VecDeque<DropCommit>,
+    pub(crate) closed_commits: VecDeque<ClosedCommit>,
+    /// For each player: the first of its inputs that came from another survivor, not from the player
+    /// itself. Bounded by the player count.
+    pub(crate) handed_over: BTreeMap<PlayerHandle, Frame>,
     /// Rotating cursor for bounded relay of journal entries a peer owns.
     /// Local phase artifacts are retransmitted every poll; entries learned
     /// from other participants are relayed in bounded slices so one poll
@@ -446,6 +473,7 @@ impl<A> Default for CoordinatedDropState<A> {
             unseen_commits: VecDeque::new(),
             closed_commit_cuts: VecDeque::new(),
             closed_commits: VecDeque::new(),
+            handed_over: BTreeMap::new(),
             journal_cursor: 0,
             deadline_latch: None,
         }
@@ -453,8 +481,8 @@ impl<A> Default for CoordinatedDropState<A> {
 }
 
 impl<A> CoordinatedDropState<A> {
-    /// The receipts that this session reported for the removal in progress. The cut is the highest
-    /// receipt that any survivor reported.
+    /// The receipts that this session reported for the removal in progress. The cut comes from the
+    /// receipts that the survivors reported.
     pub(crate) fn promised_receipts(&self) -> &[DropReceipt] {
         self.active
             .as_ref()

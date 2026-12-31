@@ -3,16 +3,18 @@
 
 use super::{CoordinatedDropAttempt, P2PSession, PlayerHandle};
 use crate::__internal::PlayerInput;
+use crate::hash::DeterministicHasher;
 use crate::network::messages::{
-    DropBackfill, DropCommit, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget,
-    MessageBody,
+    DropBackfill, DropCommit, DropHistory, DropPrepare, DropReceipt, DropReport, DropReportStage,
+    DropTarget, MessageBody,
 };
 use crate::network::protocol::UdpProtocol;
 use crate::sessions::config::{ClockFn, ProtocolConfig};
-use crate::sessions::coordinated_drop::{BackfillGridSource, CoordinatedDropPhase};
+use crate::sessions::coordinated_drop::{BackfillGridSource, CoordinatedDropPhase, Shown};
 use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::sessions::terminal_epoch::MAX_ADOPTED_EPOCH;
 use crate::{Config, Frame, Message, NonBlockingSocket, PlayerType, SessionBuilder};
+use std::hash::Hasher;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -183,7 +185,7 @@ impl Removal {
         self.pass_without(&[], time);
     }
 
-    /// `player` reports that it has the inputs up to `through`.
+    /// `player` itself reports that it has the inputs up to `through`.
     fn claims(&mut self, player: u16, through: Frame) {
         let target = self.target();
         let active = self.active();
@@ -204,8 +206,10 @@ impl Removal {
                 available_from: from,
                 contiguous_through: through,
             }],
+            history: DropHistory::NONE,
         };
         active.reports.insert(player, report);
+        active.trust.own_inventory.insert(player);
     }
 
     fn digest(&mut self, values: &[u8]) -> u64 {
@@ -221,21 +225,59 @@ impl Removal {
             cut,
             cut_digest: self.digest(&[value]),
             receipts: Vec::new(),
+            history: if stage == DropReportStage::Donor {
+                DropHistory::NONE
+            } else {
+                self.history(cut, &[value])
+            },
         }
+    }
+
+    /// What a vote shows of somebody that has `values` from `start` on.
+    fn history(&self, start: Frame, values: &[u8]) -> DropHistory {
+        let mut hasher = DeterministicHasher::new();
+        for value in values {
+            hasher.write(&self.target().to_le_bytes());
+            hasher.write(&[*value]);
+        }
+        let digest = hasher.finish();
+        DropHistory { start, digest }
+    }
+
+    /// `voter` shows that it has `values` from `start` on. The last one is that of the cut.
+    fn shows(&mut self, voter: u16, start: Frame, values: &[u8]) {
+        let shown = Shown {
+            cut: start + i32::try_from(values.len()).unwrap() - 1,
+            history: self.history(start, values),
+            direct: true,
+        };
+        self.active().trust.shown.insert(voter, shown);
+    }
+
+    fn may_win(&self, voter: u16) -> bool {
+        let active = self.session.coordinated_drop.active.as_ref().unwrap();
+        self.session.removal_vote_may_win(active, voter)
+    }
+
+    fn proved_cut(&self) -> Frame {
+        let active = self.session.coordinated_drop.active.as_ref().unwrap();
+        self.session.removal_proved_cut(active)
     }
 
     /// `from` says that `voter` votes for `value` as the input at `cut`.
     fn vote_from(&mut self, from: u16, voter: u16, cut: Frame, value: u8) {
         let report = self.report(voter, DropReportStage::Ready, cut, value);
         self.session.removal_note_vote(&report, Some(from));
+        self.session.removal_note_history(&report, Some(from));
     }
 
     fn vote(&mut self, voter: u16, cut: Frame, value: u8) {
         self.vote_from(voter, voter, cut, value);
     }
 
-    /// The vote of `voter` for the cut counts here.
+    /// The vote of `voter` for the cut arrived here, and shows the true inputs.
     fn count(&mut self, voter: u16) {
+        self.shows(voter, HAVE + 1, &TRUE);
         let digest = self.digest(&[5]);
         let ready = &mut self.active().ready;
         ready.admit(voter, CUT, digest, true).unwrap();
@@ -340,6 +382,11 @@ impl Removal {
         result.unwrap();
     }
 }
+
+/// Which inputs a vote stands for, and which cut a leader chooses (#1317).
+mod history;
+mod liar;
+mod players;
 
 #[test]
 fn a_participant_is_heard_for_200_ms_and_almost_lost_after_three_quarters_of_the_timeout() {
@@ -824,7 +871,7 @@ fn two_votes_of_three() -> Removal {
 #[test]
 fn two_votes_of_three_suffice_only_if_the_third_is_heard_and_has_no_reason() {
     type Change = fn(&mut Removal);
-    let rows: [(&str, Change, bool); 8] = [
+    let rows: [(&str, Change, bool); 9] = [
         ("all fits", |_| {}, true),
         (
             "the cut is known for 499 ms",
@@ -858,8 +905,16 @@ fn two_votes_of_three_suffice_only_if_the_third_is_heard_and_has_no_reason() {
             false,
         ),
         (
-            "player 2 voted for something impossible",
+            "player 2 may have got a false input from another one",
             |game| game.vote(2, CUT - 1, 9),
+            false,
+        ),
+        (
+            "player 2 claims all inputs, and votes for false ones",
+            |game| {
+                game.claims(2, CUT);
+                game.vote(2, CUT - 1, 9);
+            },
             true,
         ),
         ("player 2 voted too", |game| game.count(2), true),
@@ -879,6 +934,7 @@ fn one_vote_of_three_never_suffices_and_a_majority_does_at_once() {
     assert!(!game.session.removal_votes_suffice());
 
     let mut game = Removal::at_cut(5, 0);
+    game.install(3, &TRUE);
     for (voter, suffice) in [(0, false), (1, false), (2, true)] {
         game.count(voter);
         assert_eq!(game.session.removal_votes_suffice(), suffice, "{voter}");
@@ -887,56 +943,41 @@ fn one_vote_of_three_never_suffices_and_a_majority_does_at_once() {
     assert!(!game.session.removal_votes_suffice());
 }
 
-/// Two members hold the certificate, so only the check of this session is missing.
+/// One of two others that committed is honest, and it shows the same inputs.
 #[test]
-fn a_certified_cut_needs_only_the_own_vote() {
-    for (voter, certified_cut, suffice) in [(2, CUT, true), (1, CUT, false), (2, CUT + 1, false)] {
-        let mut game = Removal::at_cut(5, 2);
-        let digest = game.digest(&[5]);
-        game.count(voter);
-        game.active().trust.certified = Some((certified_cut, digest));
-        let text = format!("{voter} {certified_cut:?}");
-        assert_eq!(game.session.removal_votes_suffice(), suffice, "{text}");
-    }
-}
-
-#[test]
-fn a_vote_for_another_cut_counts_if_it_fits_the_own_inputs() {
-    for (from, cut, value, honest) in [
-        (2, CUT - 1, 4, true),
-        (2, CUT - 1, 9, false),
-        (2, CUT, 9, false),
-        (1, CUT - 1, 4, false),
+fn two_others_that_committed_the_same_inputs_suffice_with_the_own_vote() {
+    for (voters, committed, suffice) in [
+        (&[0, 1, 2][..], &[0, 1][..], true),
+        (&[0, 1, 2], &[0], false),
+        (&[0, 1, 2], &[0, 2], false),
+        (&[0, 1, 3], &[0, 1], false),
+        (&[0, 2], &[0, 1], false),
     ] {
-        let mut game = Removal::at_cut(4, 0);
+        // Four of six votes are needed otherwise.
+        let mut game = Removal::at_cut(7, 2);
         game.install(3, &TRUE);
-        game.vote_from(from, 2, cut, value);
-        game.pass(ms(5000));
-        let active = game.session.coordinated_drop.active.as_ref().unwrap();
-        assert_eq!(
-            game.session.removal_vote_could_be_honest(active, 2),
-            honest,
-            "{from} says {cut:?} {value}"
+        for &voter in voters {
+            game.count(voter);
+        }
+        game.active().committed_acks.extend(committed);
+        let text = format!("{voters:?} {committed:?}");
+        assert_eq!(game.session.removal_votes_suffice(), suffice, "{text}");
+        game.shows(1, HAVE + 1, &FALSE);
+        assert!(
+            !game.session.removal_votes_suffice(),
+            "{text}, false inputs"
         );
-        assert!(!game.session.removal_vote_could_be_honest(active, 1));
     }
 }
 
-/// This session lacks the inputs for it, so it cannot check. An honest voter hands them over.
 #[test]
-fn a_vote_that_cannot_be_checked_counts_for_a_second() {
-    let mut game = Removal::at_cut(4, 0);
-    game.vote(2, CUT + 1, 6);
-    let honest = |game: &Removal| {
-        let active = game.session.coordinated_drop.active.as_ref().unwrap();
-        game.session.removal_vote_could_be_honest(active, 2)
-    };
-    game.wait(ms(999));
-    assert!(honest(&game));
-    game.wait(ms(1));
-    assert!(!honest(&game));
-    game.active().trust.proved.insert(2);
-    assert!(honest(&game));
+fn a_certificate_takes_no_other_way_to_commit_away() {
+    let mut game = two_votes_of_three();
+    let digest = game.digest(&[5]);
+    game.active().trust.certified = Some((CUT, digest));
+    assert!(game.session.removal_votes_suffice());
+    game.vote(2, CUT - 1, 4);
+    assert!(!game.session.removal_votes_suffice(), "it may win");
 }
 
 #[test]
@@ -1069,7 +1110,7 @@ fn two_equal_votes_prove_their_inputs_if_nobody_may_have_forged_one() {
 fn inputs_prove_only_the_own_vote_for_exactly_them() {
     type Change = fn(&mut Removal, &mut DropBackfill);
     let next = CUT + 1;
-    let rows: [(&str, u16, Frame, Change, bool); 7] = [
+    let rows: [(&str, u16, Frame, Change, bool); 8] = [
         ("all fits", 2, next, |_, _| {}, true),
         (
             "somebody else says that it voted",
@@ -1094,10 +1135,17 @@ fn inputs_prove_only_the_own_vote_for_exactly_them() {
             false,
         ),
         (
-            "another removal",
+            "the same removal under another number",
             2,
             next,
             |_, chunk| chunk.operation.sequence += 1,
+            true,
+        ),
+        (
+            "another removal",
+            2,
+            next,
+            |_, chunk| chunk.operation.target_set_digest += 1,
             false,
         ),
         (
@@ -1121,15 +1169,35 @@ fn inputs_prove_only_the_own_vote_for_exactly_them() {
 
 #[test]
 fn a_new_leader_takes_the_highest_proved_cut_and_one_that_only_lacks_its_vote() {
-    let mut game = Removal::at_cut(5, 0);
+    // With four players, one proof is enough. With more, this session checks it, or two agree.
+    for (players, own, highest) in [
+        (4, &TRUE[..], CUT + 1),
+        (5, &[], Frame::NULL),
+        (5, &TRUE, CUT),
+        (5, &FALSE, CUT),
+        (5, &[3, 4, 5, 6], CUT + 1),
+        (5, &[3, 4, 5, 7], CUT),
+    ] {
+        let mut game = Removal::at_cut(players, 0);
+        game.install(3, own);
+        game.vote(1, CUT, 5);
+        game.vote(2, CUT + 1, 6);
+        let text = format!("{players} players, {own:?}");
+        assert_eq!(game.proved_cut(), Frame::NULL, "{text}");
+        game.active().trust.proved.extend([1, 2]);
+        assert_eq!(game.proved_cut(), highest, "{text}");
+    }
+
+    let mut game = Removal::at_cut(6, 0);
     game.vote(1, CUT, 5);
     game.vote(2, CUT + 1, 6);
-    game.vote(3, CUT + 2, 7);
-    assert_eq!(Session::removal_proved_cut(game.active()), Frame::NULL);
-    game.active().trust.proved.extend([1, 2]);
-    assert_eq!(Session::removal_proved_cut(game.active()), CUT + 1);
+    game.vote(3, CUT + 1, 7);
+    game.active().trust.proved.extend([1, 2, 3]);
+    assert_eq!(game.proved_cut(), Frame::NULL, "no two agree");
+    game.vote(3, CUT + 1, 6);
+    assert_eq!(game.proved_cut(), CUT + 1);
     game.active().trust.distrusted.insert(2);
-    assert_eq!(Session::removal_proved_cut(game.active()), CUT);
+    assert_eq!(game.proved_cut(), Frame::NULL);
     assert_eq!(Session::removal_agreed_cut(game.active()), None);
 
     // Three votes are needed. The own one is missing.
@@ -1190,6 +1258,7 @@ fn everybody_that_lacks_inputs_gets_a_digest_of_all_of_them() {
         cut: HAVE + 1,
         cut_digest: game.digest(&TRUE),
         receipts: Vec::new(),
+        history: DropHistory::NONE,
     });
     assert_eq!(game.sent(), [(3, voucher.clone()), (4, voucher)]);
 }

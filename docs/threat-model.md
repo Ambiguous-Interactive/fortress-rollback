@@ -23,7 +23,7 @@ spoofing or on-path attackers are in scope.
 
 ## In-Scope Defenses
 
-- Protocol-v6 framing rejects legacy packets, released v1-v5 packets, unsupported versions, unknown
+- Protocol-v7 framing rejects legacy packets, released v1-v6 packets, unsupported versions, unknown
   flags, bad sentinels, unknown tags, and malformed fixed-width bodies.
 - Decoding checks lengths against remaining bytes before allocation and applies
   a 64 MiB decoded-byte ceiling, configured frame/depth limits, and fallible
@@ -63,7 +63,7 @@ spoofing or on-path attackers are in scope.
   this non-blocking contract.
 - A validated 32-bit connection ID filters stale and cross-session traffic
   after synchronization; sync replies must echo an outstanding random token.
-- The v6 handshake compares the protocol floor, player count, fixed input
+- The v7 handshake compares the protocol floor, player count, fixed input
 width, FPS, prediction window, checksum interval, player-link input-queue
   length and pending-output limit, feature bits, canonical configuration
   digest, and player slots before an endpoint can run.
@@ -111,7 +111,7 @@ disagree, not a peer that lies.
 `DisconnectBehavior` is intentionally excluded because it is local policy
 after a disconnect, not deterministic simulation configuration. Feature bit 0
 describes compile-time hot-join wire capability. Floor-round messages are part
-of every v6 build. V6 accepts exactly version 6; `min_compat_version` reserves a
+of every v7 build. V7 accepts exactly version 7; `min_compat_version` reserves a
 future speak-down policy but does not make current versions interoperable.
 
 Any change to bytes a message can produce or accept requires a protocol-version
@@ -133,7 +133,7 @@ sequence numbers in a bounded replay window, and bind the configured peer
 identity as associated data. Do not add address migration to raw UDP without
 packet authentication.
 
-Packet authentication remains deferred in protocol v6. Its reserved flag bit
+Packet authentication remains deferred in protocol v7. Its reserved flag bit
 remains available, while requiring crypto in the core would expand the unsafe,
 SIMD, dependency-vetting, and portability surface. Dominant browser
 deployments already carry authenticated DTLS, and applications can wrap the
@@ -166,7 +166,7 @@ authenticated transport reduces it to a configured participant identity.
 
 Checksum reports are evidence of disagreement, not proof of which endpoint is
 faulty. Preserve replays and input logs for investigation. A future signed-input
-scheme could provide transferable equivocation evidence, but is not part of v6.
+scheme could provide transferable equivocation evidence, but is not part of v7.
 
 ### B1: Equivocation is detected, not prevented
 
@@ -204,7 +204,7 @@ boundary. Preserve the replay, build and configuration identity, per-peer input
 logs, and authenticated transport packet logs when available. Do not present
 one peer's accusation as transferable proof. Applications that require
 attribution must add authenticated, frame-bound input evidence or a stronger
-agreement protocol outside Fortress; neither is implemented by protocol v6.
+agreement protocol outside Fortress; neither is implemented by protocol v7.
 Commit-reveal remains deliberately unadopted because its extra rounds add
 slowest-peer latency and cryptographic work to the live input path.
 

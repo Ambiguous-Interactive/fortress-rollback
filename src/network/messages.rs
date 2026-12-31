@@ -838,8 +838,25 @@ pub(crate) struct DropReport {
     pub cut: Frame,
     /// Digest of every target input at `cut` for ready/committed reports.
     pub cut_digest: u64,
+    /// All inputs up to `cut` that a ready/committed report stands for.
+    pub history: DropHistory,
     /// Per-target retained ranges for inventory reports.
     pub receipts: Vec<DropReceipt>,
+}
+
+/// The inputs of all targets from `start` to the cut, as one digest (#1317).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DropHistory {
+    pub start: Frame,
+    pub digest: u64,
+}
+
+impl DropHistory {
+    /// For the reports that are no vote.
+    pub(crate) const NONE: Self = Self {
+        start: Frame::NULL,
+        digest: 0,
+    };
 }
 
 /// One bounded chunk of target input history used to close receipt gaps.
@@ -1095,6 +1112,8 @@ impl MessageBody {
                     + FRAME // exposed_confirmed
                     + FRAME // cut
                     + 8 // cut_digest
+                    + FRAME // history.start
+                    + 8 // history.digest
                     + LEN_PREFIX
                     + report.receipts.len() * (2 + FRAME + FRAME)
             },

@@ -6,8 +6,8 @@
 
 use super::{CoordinatedDropAttempt, P2PSession, PlayerHandle, UdpProtocol};
 use crate::network::messages::{
-    DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare, DropReceipt,
-    DropReport, DropReportStage, DropTarget,
+    DropAbortReason, DropBackfill, DropCommit, DropHistory, DropOperationId, DropPrepare,
+    DropReceipt, DropReport, DropReportStage, DropTarget,
 };
 use crate::network::protocol::DropControlMessage;
 use crate::sessions::coordinated_drop::{
@@ -23,7 +23,7 @@ use web_time::Instant;
 
 /// How long a removal waits for a participant that is heard, but does not do its part. Every
 /// message is sent again on every poll, so an honest one has answered by then.
-const PATIENCE: Duration = Duration::from_millis(500);
+pub(super) const PATIENCE: Duration = Duration::from_millis(500);
 /// A later request to remove the same player is a new removal.
 const FORGET_TRY_AFTER: Duration = Duration::from_secs(5);
 /// Who was heard within this time speaks for itself.
@@ -305,12 +305,17 @@ impl<T: Config> P2PSession<T> {
         let Some(active) = self.coordinated_drop.active.as_ref() else {
             return false;
         };
-        let count = active.ready.count();
-        let lock = active.cut.zip(active.ready.digest());
-        if active.trust.certified.is_some() && active.trust.certified == lock {
-            return active.ready.is_counted(active.local_participant);
-        }
-        if count >= active.quorum {
+        let voters = active.participants.iter();
+        let count = voters
+            .filter(|it| self.removal_vote_counts(active, **it))
+            .count();
+        // Of two that committed one is honest. A certificate names only the last input, so both must
+        // show that they have the same ones as this session (#1317).
+        let voted = active.ready.is_counted(active.local_participant);
+        let others = active.committed_acks.iter();
+        let others = others.filter(|it| **it != active.local_participant);
+        let committed = others.filter(|it| self.removal_vote_counts(active, **it));
+        if (voted && committed.count() > 1) || count >= active.quorum {
             return true;
         }
         let now = self.coordinated_drop_now();
@@ -323,33 +328,10 @@ impl<T: Config> P2PSession<T> {
             && Self::removal_waited(active.trust.cut_at, now)
             && voted_at.is_some_and(|it| now.saturating_duration_since(it) >= seen)
             && active.participants.iter().all(|&participant| {
-                active.ready.is_counted(participant)
+                self.removal_vote_counts(active, participant)
                     || (Self::removal_hears(&self.player_reg, participant, now)
-                        && !self.removal_vote_could_be_honest(active, participant))
+                        && !self.removal_vote_may_win(active, participant))
             })
-    }
-
-    /// Whether `participant` voted for another cut, and has the inputs for it. Then the coordinator
-    /// may have told each of the two something else. If this session lacks these inputs, an honest
-    /// voter hands them over in time.
-    pub(super) fn removal_vote_could_be_honest(
-        &self,
-        active: &CoordinatedDropAttempt<T::Address>,
-        participant: u16,
-    ) -> bool {
-        let now = self.coordinated_drop_now();
-        active.trust.votes.get(&participant).is_some_and(|vote| {
-            let since = now.saturating_duration_since(vote.since);
-            vote.direct
-                && active.cut != Some(vote.cut)
-                && match self.coordinated_drop_cut_digest(&active.targets, vote.cut) {
-                    Ok(digest) => digest == vote.digest,
-                    Err(_unknown) => {
-                        active.trust.proved.contains(&participant)
-                            || since < PATIENCE.saturating_mul(2)
-                    },
-                }
-        })
     }
 
     /// Forgets the cut, so that another one can take its place. `false` if this session voted for it
@@ -427,7 +409,7 @@ impl<T: Config> P2PSession<T> {
         });
         let proved = vote.is_some_and(|vote| {
             backfill.donor == source
-                && backfill.operation == active.operation
+                && Self::removal_is_same(backfill.operation, active.operation)
                 && Self::removal_digest(&active.targets, &backfill.bytes, 1) == Some(vote.digest)
         });
         if let (true, Some(active)) = (proved, self.coordinated_drop.active.as_mut()) {
@@ -435,15 +417,20 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// The highest cut that somebody voted for and has the inputs for.
-    pub(super) fn removal_proved_cut(active: &CoordinatedDropAttempt<T::Address>) -> Frame {
-        let votes = active.trust.votes.iter();
-        votes
-            .filter(|(voter, _)| {
-                active.trust.proved.contains(voter) && !active.trust.distrusted.contains(voter)
-            })
-            .map(|(_, vote)| vote.cut)
-            .fold(Frame::NULL, std::cmp::max)
+    /// The highest cut that somebody voted for and has the inputs for. With four participants or
+    /// more, one alone cannot have committed, so what it claims alone does not count.
+    pub(super) fn removal_proved_cut(&self, active: &CoordinatedDropAttempt<T::Address>) -> Frame {
+        let votes = active.trust.votes.iter().filter(|(voter, _)| {
+            active.trust.proved.contains(voter) && !active.trust.distrusted.contains(voter)
+        });
+        let votes: Vec<_> = votes.map(|(_, it)| (it.cut, it.digest)).collect();
+        let counts = |it: &&(Frame, u64)| {
+            let own = self.coordinated_drop_cut_digest(&active.targets, it.0);
+            let same = votes.iter().filter(|other| other == it).count();
+            own.map_or(same > 1 || active.participants.len() < 4, |own| own == it.1)
+        };
+        let cuts = votes.iter().filter(counts).map(|it| it.0);
+        cuts.fold(Frame::NULL, std::cmp::max)
     }
 
     /// The cut that so many others voted for that only the vote of this session is missing. Nobody
@@ -476,7 +463,7 @@ impl<T: Config> P2PSession<T> {
         Some(hasher.finish())
     }
 
-    /// Tells each participant that lacks inputs the digest of all that it lacks. The digest of a vote
+    /// Tells each participant that lacks inputs the digest of all that it lacks. The digest of the cut
     /// covers only the last of them.
     pub(super) fn removal_vouch(&mut self) {
         let Some(active) = self.coordinated_drop.active.as_ref() else {
@@ -507,6 +494,7 @@ impl<T: Config> P2PSession<T> {
                     cut: start,
                     cut_digest: digest,
                     receipts: Vec::new(),
+                    history: DropHistory::NONE,
                 };
                 vouchers.push((participant, report));
             }
@@ -715,6 +703,7 @@ impl<T: Config> P2PSession<T> {
                 cut: start,
                 cut_digest: self.coordinated_drop_cut_digest(targets, cut)?,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             };
             self.coordinated_drop_broadcast(DropControlMessage::Report(report), targets);
         }

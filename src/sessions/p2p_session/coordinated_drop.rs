@@ -1190,6 +1190,7 @@ impl<T: Config> P2PSession<T> {
                 cut: commit.cut,
                 cut_digest: commit.cut_digest,
                 receipts: Vec::new(),
+                history: DropHistory::NONE,
             }),
             &[],
         );
@@ -1265,6 +1266,13 @@ impl<T: Config> P2PSession<T> {
                 (None, Some(last)) => (last, last),
                 (None, None) => (Frame::NULL, Frame::NULL),
             };
+            // What another survivor handed over in an earlier attempt may be false, so this session
+            // does not claim to have it (#1317).
+            let handed_over = self.removal_handed_over_from(std::slice::from_ref(target));
+            let contiguous_through = handed_over.map_or(contiguous_through, |from| {
+                contiguous_through.min(from.saturating_sub(1))
+            });
+            let available_from = available_from.min(contiguous_through);
             receipts.push(DropReceipt {
                 target: target.handle,
                 available_from,
@@ -1279,6 +1287,7 @@ impl<T: Config> P2PSession<T> {
             cut: Frame::NULL,
             cut_digest: 0,
             receipts,
+            history: DropHistory::NONE,
         })
     }
 
@@ -2395,6 +2404,8 @@ impl<T: Config> P2PSession<T> {
             let _ = self.coordinated_drop_accept_target_ack(&report, source);
             return Ok(());
         }
+        self.removal_note_vote_elsewhere(&report, source);
+        self.removal_answer_other_vote(&report, source);
         if self.coordinated_drop_reject_retransmission(report.operation) {
             return Ok(());
         }
@@ -2427,18 +2438,55 @@ impl<T: Config> P2PSession<T> {
                 .coordinated_drop
                 .closed_commits
                 .iter()
-                .find(|commit| {
-                    commit.operation == report.operation
-                        && commit.cut == report.cut
-                        && commit.cut_digest == report.cut_digest
-                })
-                .copied();
-            if let Some(commit) = commit {
+                // The operation number, the cut or the inputs may be others: a dishonest coordinator
+                // can tell each survivor something else (#1317).
+                .find(|it| Self::removal_is_same(it.commit.operation, report.operation))
+                .cloned();
+            if let Some(ClosedCommit {
+                commit,
+                history,
+                proof,
+                committed,
+            }) = commit
+            {
                 let recipient = source.unwrap_or(report.participant);
+                // An answer would make it close the removal too early: a late one would find nobody
+                // that still hands over inputs.
+                if committed.contains(&recipient) {
+                    return Ok(());
+                }
+                // It only commits if it sees that this session has the same inputs.
+                let local = self.player_reg.local_player_handles_iter();
+                let local = local
+                    .filter_map(|it| u16::try_from(it.as_usize()).ok())
+                    .min();
+                if let Some(participant) = local {
+                    let committed = DropReport {
+                        operation: commit.operation,
+                        participant,
+                        stage: DropReportStage::Committed,
+                        exposed_confirmed: Frame::NULL,
+                        cut: commit.cut,
+                        cut_digest: commit.cut_digest,
+                        history,
+                        receipts: Vec::new(),
+                    };
+                    self.coordinated_drop_send_control_to(
+                        recipient,
+                        DropControlMessage::Report(committed),
+                    );
+                }
                 self.coordinated_drop_send_control_to(
                     recipient,
                     DropControlMessage::Commit(commit),
                 );
+                let other_vote = source == Some(report.participant) && report.cut != commit.cut;
+                if let Some(proof) = proof.filter(|_| other_vote) {
+                    self.coordinated_drop_send_control_to(
+                        recipient,
+                        DropControlMessage::Backfill(proof),
+                    );
+                }
                 return Ok(());
             }
         }
@@ -2461,6 +2509,7 @@ impl<T: Config> P2PSession<T> {
         }
         if report.stage == DropReportStage::Ready {
             self.removal_note_vote(&report, source);
+            self.removal_note_history(&report, source);
         }
         if report.stage == DropReportStage::Donor && report.exposed_confirmed.is_valid() {
             self.removal_note_voucher(&report, source);
@@ -2578,14 +2627,19 @@ impl<T: Config> P2PSession<T> {
                             return Ok(());
                         }
                     }
-                    if let Some(existing) = active.reports.get(&report.participant) {
-                        if existing != &report {
-                            Self::coordinated_drop_discard_artifact(
-                                "report",
-                                DropAbortReason::ConflictingHistory,
-                            );
-                            return Ok(());
-                        }
+                    // The first copy from the participant itself replaces one from a relay, which may
+                    // be forged (#1317).
+                    let first_own = source.is_none_or(|it| it == report.participant)
+                        && active.trust.own_inventory.insert(report.participant);
+                    let existing = active.reports.get(&report.participant);
+                    if existing == Some(&report) {
+                        // Nothing new.
+                    } else if existing.is_some() && !first_own {
+                        Self::coordinated_drop_discard_artifact(
+                            "report",
+                            DropAbortReason::ConflictingHistory,
+                        );
+                        return Ok(());
                     } else {
                         active.reports.insert(report.participant, report);
                         relay = true;
@@ -2795,6 +2849,8 @@ impl<T: Config> P2PSession<T> {
             cut: report.cut,
             cut_digest: report.cut_digest,
         };
+        self.removal_note_vote(&report, source);
+        self.removal_note_history(&report, source);
         let author = source.map(|_| report.participant);
         self.coordinated_drop_accept_commit(commit, author)?;
         let Some(active) = self.coordinated_drop.active.as_mut() else {
@@ -2994,14 +3050,13 @@ impl<T: Config> P2PSession<T> {
 
     pub(super) fn coordinated_drop_mark_ready(&mut self) -> Result<(), DropAbortReason> {
         let now = self.coordinated_drop_now();
-        let (operation, participant, targets, cut, held_at) = {
+        let (participant, targets, cut, held_at) = {
             let active = self
                 .coordinated_drop
                 .active
                 .as_ref()
                 .ok_or(DropAbortReason::ParticipantLost)?;
             (
-                active.operation,
                 active.local_participant,
                 active.targets.clone(),
                 active.cut.ok_or(DropAbortReason::MissingHistory)?,
@@ -3014,20 +3069,21 @@ impl<T: Config> P2PSession<T> {
             return Err(DropAbortReason::ConflictingHistory);
         }
         let digest = self.coordinated_drop_cut_digest(&targets, cut)?;
-        let report = DropReport {
-            operation,
-            participant,
-            stage: DropReportStage::Ready,
-            exposed_confirmed: Frame::NULL,
-            cut,
-            cut_digest: digest,
-            receipts: Vec::new(),
-        };
+        let active = self.coordinated_drop.active.as_ref();
+        let history = active.map_or(DropHistory::NONE, |it| self.removal_own_history(it, cut));
         let active = self
             .coordinated_drop
             .active
             .as_mut()
             .ok_or(DropAbortReason::ParticipantLost)?;
+        let shown = Shown {
+            cut,
+            history,
+            direct: true,
+        };
+        active.trust.shown.insert(participant, shown);
+        let stage = DropReportStage::Ready;
+        let report = Self::removal_vote_report(active, participant, stage, cut, digest);
         // A donor whose digest differs announced another history.
         active
             .donor_announcements
@@ -3051,7 +3107,7 @@ impl<T: Config> P2PSession<T> {
         &mut self,
         commit: DropCommit,
     ) -> Result<(), DropAbortReason> {
-        let (target_addr, targets, local_participant) = {
+        let (target_addr, targets, local_participant, history) = {
             let active = self
                 .coordinated_drop
                 .active
@@ -3077,6 +3133,11 @@ impl<T: Config> P2PSession<T> {
                 active.target_addr.clone(),
                 active.targets.clone(),
                 active.local_participant,
+                active
+                    .trust
+                    .shown
+                    .get(&active.local_participant)
+                    .map_or(DropHistory::NONE, |it| it.history),
             )
         };
         for target in &targets {
@@ -3164,8 +3225,8 @@ impl<T: Config> P2PSession<T> {
             self.sync_layer.set_frozen_value_at(handle, commit.cut);
         }
 
-        // The cut is the highest receipt of all survivors, so this one may have simulated
-        // it from a prediction. Re-simulate the cut itself: the state after it already
+        // Another survivor may have received more, so this one may have simulated the cut
+        // from a prediction. Re-simulate the cut itself: the state after it already
         // contains that (#473).
         self.arm_certified_cut_resimulation(self.sync_layer.current_frame(), commit.cut);
 
@@ -3175,6 +3236,7 @@ impl<T: Config> P2PSession<T> {
                 .membership_generations
                 .insert(handle, target.generation);
             self.coordinated_drop.certified_dropped.insert(handle);
+            self.coordinated_drop.handed_over.remove(&handle);
             self.coordinated_drop.committed.insert(
                 handle,
                 CoordinatedDropFence {
@@ -3208,6 +3270,7 @@ impl<T: Config> P2PSession<T> {
             exposed_confirmed: Frame::NULL,
             cut: commit.cut,
             cut_digest: commit.cut_digest,
+            history,
             receipts: Vec::new(),
         };
         self.coordinated_drop_broadcast(DropControlMessage::Report(committed_report), &targets);
@@ -3219,7 +3282,14 @@ impl<T: Config> P2PSession<T> {
 
         // Last: a failed application must never answer a retry with a certificate that is
         // not installed.
-        self.coordinated_drop_record_closed_commit(commit);
+        let proof = self.coordinated_drop.active.as_ref();
+        let proof = proof.and_then(|active| self.removal_proof(active, commit.cut));
+        self.coordinated_drop_record_closed_commit(ClosedCommit {
+            commit,
+            history,
+            proof,
+            committed: std::collections::BTreeSet::new(),
+        });
 
         Ok(())
     }
@@ -3509,14 +3579,14 @@ impl<T: Config> P2PSession<T> {
             let ready_reports: Vec<_> = active
                 .ready
                 .locked_transcripts()
-                .map(|(participant, cut, cut_digest)| DropReport {
-                    operation,
-                    participant,
-                    stage: DropReportStage::Ready,
-                    exposed_confirmed: Frame::NULL,
-                    cut,
-                    cut_digest,
-                    receipts: Vec::new(),
+                .map(|(participant, cut, cut_digest)| {
+                    Self::removal_vote_report(
+                        active,
+                        participant,
+                        DropReportStage::Ready,
+                        cut,
+                        cut_digest,
+                    )
                 })
                 .collect();
             let relayed_backfills: Vec<_> = active.relayed_backfill.values().cloned().collect();
@@ -3525,14 +3595,14 @@ impl<T: Config> P2PSession<T> {
                 .ready
                 .locked_transcripts()
                 .find(|(participant, _, _)| *participant == local_participant)
-                .map(|(participant, cut, cut_digest)| DropReport {
-                    operation,
-                    participant,
-                    stage: DropReportStage::Ready,
-                    exposed_confirmed: Frame::NULL,
-                    cut,
-                    cut_digest,
-                    receipts: Vec::new(),
+                .map(|(participant, cut, cut_digest)| {
+                    Self::removal_vote_report(
+                        active,
+                        participant,
+                        DropReportStage::Ready,
+                        cut,
+                        cut_digest,
+                    )
                 });
             let mut relay_journal = Vec::new();
             relay_journal.extend(
@@ -3548,15 +3618,13 @@ impl<T: Config> P2PSession<T> {
                     .locked_transcripts()
                     .filter(|(participant, _, _)| *participant != local_participant)
                     .map(|(participant, cut, cut_digest)| {
-                        DropControlMessage::Report(DropReport {
-                            operation,
+                        DropControlMessage::Report(Self::removal_vote_report(
+                            active,
                             participant,
-                            stage: DropReportStage::Ready,
-                            exposed_confirmed: Frame::NULL,
+                            DropReportStage::Ready,
                             cut,
                             cut_digest,
-                            receipts: Vec::new(),
-                        })
+                        ))
                     }),
             );
             relay_journal.extend(
@@ -3564,6 +3632,13 @@ impl<T: Config> P2PSession<T> {
                     .relayed_backfill
                     .values()
                     .map(|backfill| DropControlMessage::Backfill(backfill.clone())),
+            );
+            let own_vote = Self::removal_vote_report(
+                active,
+                local_participant,
+                DropReportStage::Ready,
+                cut.unwrap_or(Frame::NULL),
+                cut_digest.unwrap_or_default(),
             );
             let relay_start = self.coordinated_drop.journal_cursor;
             let participant_count = participants.len().max(1);
@@ -3599,6 +3674,7 @@ impl<T: Config> P2PSession<T> {
                                 cut,
                                 cut_digest: 0,
                                 receipts: Vec::new(),
+                                history: DropHistory::NONE,
                             }),
                             &targets,
                         );
@@ -3617,13 +3693,10 @@ impl<T: Config> P2PSession<T> {
                     if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
                         self.coordinated_drop_broadcast(
                             DropControlMessage::Report(DropReport {
-                                operation,
-                                participant: local_participant,
                                 stage: DropReportStage::Ready,
-                                exposed_confirmed: Frame::NULL,
                                 cut,
                                 cut_digest,
-                                receipts: Vec::new(),
+                                ..own_vote.clone()
                             }),
                             &targets,
                         );
@@ -3642,13 +3715,10 @@ impl<T: Config> P2PSession<T> {
                         );
                         self.coordinated_drop_broadcast(
                             DropControlMessage::Report(DropReport {
-                                operation,
-                                participant: local_participant,
                                 stage: DropReportStage::Committed,
-                                exposed_confirmed: Frame::NULL,
                                 cut,
                                 cut_digest,
-                                receipts: Vec::new(),
+                                ..own_vote
                             }),
                             &targets,
                         );
@@ -3669,13 +3739,10 @@ impl<T: Config> P2PSession<T> {
                         );
                         self.coordinated_drop_broadcast(
                             DropControlMessage::Report(DropReport {
-                                operation,
-                                participant: local_participant,
                                 stage: DropReportStage::Committed,
-                                exposed_confirmed: Frame::NULL,
                                 cut,
                                 cut_digest,
-                                receipts: Vec::new(),
+                                ..own_vote.clone()
                             }),
                             &targets,
                         );
@@ -3695,6 +3762,7 @@ impl<T: Config> P2PSession<T> {
                                 cut,
                                 cut_digest: 0,
                                 receipts: Vec::new(),
+                                history: DropHistory::NONE,
                             }),
                             &targets,
                         );
@@ -3704,13 +3772,10 @@ impl<T: Config> P2PSession<T> {
                     if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
                         self.coordinated_drop_broadcast(
                             DropControlMessage::Report(DropReport {
-                                operation,
-                                participant: local_participant,
                                 stage: DropReportStage::Ready,
-                                exposed_confirmed: Frame::NULL,
                                 cut,
                                 cut_digest,
-                                receipts: Vec::new(),
+                                ..own_vote
                             }),
                             &targets,
                         );
@@ -3743,7 +3808,15 @@ impl<T: Config> P2PSession<T> {
         if let Some((complete, operation)) = committed_resolution {
             if complete {
                 self.coordinated_drop_close_operation(operation);
-                self.coordinated_drop.active = None;
+                let closed = self.coordinated_drop.active.take();
+                let mut commits = self.coordinated_drop.closed_commits.iter_mut();
+                let commit = commits.find(|it| it.commit.operation == operation);
+                if let Some((commit, closed)) = commit.zip(closed) {
+                    // `committed_acks` may hold a relayed word, which may be forged.
+                    let spoke = closed.trust.spoke.iter();
+                    let spoke = spoke.filter(|it| it.1 == DropReportStage::Committed);
+                    commit.committed = spoke.map(|it| it.0).collect();
+                }
             } else {
                 self.removal_vouch();
                 self.removal_help_after_commit();
@@ -3791,23 +3864,9 @@ impl<T: Config> P2PSession<T> {
                 if agreed.is_some() {
                     return agreed;
                 }
-                let reports = attempt.reports.values();
-                let trusted = reports
-                    .filter(|report| !attempt.trust.distrusted.contains(&report.participant));
-                trusted
-                    .fold(None, |maximum, report| {
-                        let report_high = report
-                            .receipts
-                            .iter()
-                            .map(|receipt| receipt.contiguous_through)
-                            .fold(report.exposed_confirmed, std::cmp::max);
-                        Some(
-                            maximum
-                                .map_or(report_high, |current| std::cmp::max(current, report_high)),
-                        )
-                    })
+                Self::removal_shared_cut(attempt)
                     // Another survivor may have committed there already.
-                    .map(|cut| std::cmp::max(cut, Self::removal_proved_cut(attempt)))
+                    .map(|cut| std::cmp::max(cut, self.removal_proved_cut(attempt)))
             });
             if let (Some(active), Some(cut)) = (self.coordinated_drop.active.as_mut(), cut) {
                 active.cut = Some(cut);

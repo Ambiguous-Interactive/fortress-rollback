@@ -13,6 +13,10 @@ This document provides a formal specification of Fortress Rollback's core compon
 
 ## Changelog
 
+- **v1.16 (2026-12-31):** Added `RemovalHistoryAgreement.tla`: a Ready shows all
+  inputs that a survivor may have handed over, so one liar cannot give two
+  others different ones (SAFE-12c, #1317). With three or more survivors the cut
+  is the last frame that two claim to have.
 - **v1.15 (2026-12-29):** `RemovalCertificateAgreement.tla` has participants
   that say anything (`LIARS`, #1305). Three votes of four are safe with one of
   them. Two of three, and one of two, are not.
@@ -703,7 +707,7 @@ inside the unambiguous half range.
 
 The 1,200- and 1,472-byte rules are telemetry, not acceptance bounds: endpoints still queue a
 valid message, while diagnosing each threshold once per endpoint era. The stream prefix is a transport envelope and therefore does
-not alter the deterministic protocol-v6 message format.
+not alter the deterministic protocol-v7 message format.
 
 ### SAFE-2: No Invalid Frame Access
 
@@ -782,7 +786,7 @@ the conforming (non-folding) case (2 peers, 2 frames), and the five Kani
 harnesses on the extracted `ChecksumBasisTracker` cover the freeze transition,
 the fold, and the adopt/retained-token kernel (`src/sessions/checksum_basis.rs`).
 
-The equality above covers conforming v6 sessions that never fold. A host with
+The equality above covers conforming v7 sessions that never fold. A host with
 more simultaneously frozen slots than the wire event cap folds below-floor terms
 into the adopted `checksum_basis_base` (`record_checksum_freeze`), and
 `adopt_checksum_basis` cannot subtract an inherited folded term. A peer on that
@@ -853,11 +857,14 @@ does not model the rewrite.
 
 ### SAFE-12: Coordinated graceful-drop history immutability
 
-The protocol-v6 graceful-removal implementation under review is a distributed
+The protocol-v7 graceful-removal implementation under review is a distributed
 barrier, not an immediate local freeze. Each survivor first holds its
 exposed-confirmed high-water and reports that value plus every target's receipt
-and retained input range. The certified cut is the maximum over every reported
-exposed frame and every reported target receipt. Bounded, value-bearing
+and retained input range. The certified cut is no lower than any reported
+exposed frame. It is the maximum over every reported exposed frame and target
+receipt. With three or more survivors that all reported, it is the last frame
+that two of them claim (#1317, "The cut" in
+[Coordinated Removal](coordinated-removal.md)). Bounded, value-bearing
 backfill closes each receipt-to-cut gap before a survivor becomes ready. A
 commit is applied atomically at each survivor and is idempotent, relayed, and
 fenced by the exact target generation and operation ID.
@@ -1172,8 +1179,19 @@ again, because it leaves the operation only by committing or by halting for
 good. The model assumes the last rule for the shipped configuration;
 `a_participant_that_voted_never_votes_again` checks it in the code.
 
-**Limit.** The digest covers the target's input *at the cut frame only*. If the
-target equivocated below the cut, survivors can commit one certificate over
+**All inputs count (#1317).** The certificate names the input *at the cut frame
+only*, but a Ready also shows the inputs before it: a first frame, and a digest
+from there to the cut. A participant counts it only if it has the same inputs,
+and if none before that first frame came from another survivor. So a survivor
+that hands over false inputs cannot make two others commit different histories:
+
+```
+□(committed(p) ∧ committed(q) → cut(p) = cut(q) ∧ ∀f ≤ cut(p): input(p, f) = input(q, f))
+```
+
+**Limit.** This assumes that the target sent everybody the same inputs. If the
+target equivocated below the cut, before the first frame that a Ready shows,
+survivors can commit one certificate over
 different histories. That is ordinary equivocation (B1 in the
 [threat model](../threat-model.md)): the checksum exchange between the
 survivors can report it, if `DesyncDetection` is on and the application saves
@@ -1190,9 +1208,17 @@ that it passes on for a participant that is not heard, and a certificate that a
 liar who does not lead sends while the leader is silent. Two votes of three are safe without a liar
 (`_ThreeSurvivorsTwoVotes`), and not with one (`_ThreeSurvivorsTwoVotesLiar`).
 Of two survivors, both must vote (`_TwoSurvivors`, `_TwoSurvivorsOneVote`).
-On real sessions:
-`survivors_with_different_inputs_at_the_cut_never_commit_both` and
-`survivors_with_different_inputs_below_the_cut_report_a_desync`.
+On real sessions: `survivors_with_different_inputs_never_commit_both`.
+
+`specs/tla/RemovalHistoryAgreement.tla` checks the inputs before the cut: three
+or four participants of which some lack the last inputs, one liar that hands
+over anything, votes that arrive late, missing reports, and a second attempt
+after a hand-over. The old rule (`_LastInput`) is an enforced counterexample. So
+is a second attempt that claims handed-over inputs (`_HeldInventory`), and the
+limit that stays: votes in the name of a participant that is not heard
+(`_Forged`). It also checks the cut of an honest leader (`LeaderCutIsSafe`): it is
+no lower than what somebody confirmed, and with all reports an honest participant
+got all inputs up to it from the target.
 
 ## Constants
 
@@ -1243,7 +1269,7 @@ On real sessions:
 | Coordinated-drop split-view participant sets | TLA+ | ✅ Implemented (`specs/tla/CoordinatorSplitView.tla` + manual local-view demo-fail) |
 | Coordinated-drop terminal-epoch replay guard | Rust tests + Kani + exact-byte goldens | ✅ Implemented (`src/sessions/terminal_epoch.rs` five Kani kernels and table tests; integration tests in `src/sessions/p2p_session.rs`; `src/network/wire_golden_v3.rs`) |
 | Coordinated-drop provisional `Ready` digest gate | TLA+ + Kani + Rust tests | ✅ Bounded 3-participant/1-cut/2-digest model (`specs/tla/CoordinatedReadyDigest.tla`; `ProvisionalCounts` enforced expected-fail); `ReadyTranscripts` kernels in `src/sessions/ready_transcripts.rs` with three Kani proofs and module tests |
-| One certificate per removal | TLA+ + Rust tests | ✅ `specs/tla/RemovalCertificateAgreement.tla` (4 participants, 2 authorities; three weakened rules and the below-cut limit are enforced expected-fails) |
+| One certificate per removal | TLA+ + Rust tests | ✅ `specs/tla/RemovalCertificateAgreement.tla` (4 participants, 2 authorities; three weakened rules and the below-cut limit are enforced expected-fails); `specs/tla/RemovalHistoryAgreement.tla` (the inputs before the cut) |
 | Coordinated-drop state model and backfill plan | Kani + Rust tests | ✅ Extracted `src/sessions/coordinated_drop.rs`; three Kani kernels prove failover authority selection and inclusive chunk-grid coverage; session behavior stays pinned by the existing coordinated-drop tests |
 
 The complete Z3 classification, including the tautology and witness-only rows, is in the
@@ -1257,6 +1283,7 @@ and Kani harnesses named above are the production controls.
 
 | Version | Date       | Changes                                                      |
 | ------- | ---------- | ------------------------------------------------------------ |
+| 1.16    | 2026-12-31 | Added `RemovalHistoryAgreement.tla`: a Ready shows all inputs that were handed over (#1317) |
 | 1.15    | 2026-12-29 | `RemovalCertificateAgreement.tla` checks participants that lie (#1305) |
 | 1.14    | 2026-12-25 | Added SAFE-12c and `RemovalCertificateAgreement.tla`: one certificate per removal with two authorities, retries and an equivocating target (#573); the digest covers the cut frame only |
 | 1.13    | 2026-12-13 | Added SAFE-12b and `MembershipEpochChain.tla`: removal certificates need a strict majority of the pre-removal epoch, target included (#980); the survivor-only rule is an enforced expected-fail |

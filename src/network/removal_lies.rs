@@ -4,10 +4,11 @@
 //! kind does not compile until somebody says how to lie about it.
 
 use super::messages::{
-    DropAbort, DropAbortReason, DropBackfill, DropCommit, DropOperationId, DropPrepare,
-    DropReceipt, DropReport, DropReportStage, DropTarget, Message, MessageBody,
+    DropAbort, DropAbortReason, DropBackfill, DropCommit, DropHistory, DropOperationId,
+    DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, Message, MessageBody,
 };
 use crate::Frame;
+use std::hash::Hasher;
 
 /// A false version of one value, with its name.
 type Lies<T> = Vec<(String, T)>;
@@ -203,6 +204,7 @@ fn report(truth: &DropReport) -> Lies<DropReport> {
         exposed_confirmed,
         cut,
         cut_digest,
+        history,
         receipts: held,
     } = truth;
     let mut lies = within(truth, operation(*id), |it, lie| it.operation = lie);
@@ -224,6 +226,15 @@ fn report(truth: &DropReport) -> Lies<DropReport> {
         truth,
         number("cut_digest", *cut_digest, !*cut_digest, 0),
         |it, lie| it.cut_digest = lie,
+    ));
+    let DropHistory { start, digest } = *history;
+    lies.extend(within(truth, frame("history_start", start), |it, lie| {
+        it.history.start = lie;
+    }));
+    lies.extend(within(
+        truth,
+        number("history_digest", digest, !digest, 0),
+        |it, lie| it.history.digest = lie,
     ));
     lies.extend(within(truth, receipts(held), |it, lie| it.receipts = lie));
     lies
@@ -381,6 +392,7 @@ fn invented(truth: &DropPrepare) -> Lies<MessageBody> {
                     cut,
                     cut_digest: if announces { 0 } else { 42 },
                     receipts: Vec::new(),
+                    history: DropHistory::NONE,
                 };
                 // The same name for several messages: they are sent together.
                 let everybody = format!("{stage_name}@{name} by everybody");
@@ -404,6 +416,7 @@ fn invented(truth: &DropPrepare) -> Lies<MessageBody> {
                         contiguous_through: cut,
                     })
                     .collect(),
+                history: DropHistory::NONE,
             };
             let name = format!("holds@{name} by {participant}");
             lies.push((name, MessageBody::DropReport(claim)));
@@ -553,6 +566,103 @@ impl TwoCuts {
     }
 }
 
+/// Hands over a false input to one player, and the true ones to the others.
+///
+/// The false one is the first of several, so the last input is the same for all. Whatever the liar
+/// says to that player about its inputs fits the false ones.
+#[derive(Debug, Default)]
+pub struct TwoHistories {
+    /// The first frame that was handed over, and all inputs from there on.
+    told: Option<(Frame, usize, Vec<u8>)>,
+    targets: Vec<DropTarget>,
+}
+
+impl TwoHistories {
+    /// What the misled player gets instead of `message`.
+    #[must_use]
+    pub fn say(&mut self, message: &Message, liar: u16) -> Message {
+        let mut told = message.clone();
+        match &mut told.body {
+            MessageBody::DropPrepare(it) => self.targets.clone_from(&it.targets),
+            MessageBody::DropBackfill(it) if it.donor == liar && it.frame_count > 1 => {
+                if let Some(first) = it.bytes.first_mut() {
+                    *first ^= 1;
+                }
+                let frames = usize::from(it.frame_count);
+                self.told = Some((it.start_frame, frames, it.bytes.clone()));
+            },
+            MessageBody::DropReport(it) if it.participant == liar => match it.stage {
+                DropReportStage::Donor if it.exposed_confirmed.is_valid() => {
+                    if let Some(digest) = self.digest_from(it.cut) {
+                        it.cut_digest = digest;
+                    }
+                },
+                DropReportStage::Ready | DropReportStage::Committed => {
+                    let start = self.told.as_ref().map(|(start, ..)| *start);
+                    let digest = start.and_then(|start| self.digest_from(start));
+                    if let (Some(start), Some(digest)) = (start, digest) {
+                        it.history = DropHistory { start, digest };
+                    }
+                },
+                _ => {},
+            },
+            _ => {},
+        }
+        told
+    }
+
+    /// Whether it handed over false inputs.
+    #[must_use]
+    pub fn told(&self) -> bool {
+        self.told.is_some()
+    }
+
+    /// The digest of the false inputs from `start` on.
+    fn digest_from(&self, start: Frame) -> Option<u64> {
+        let (first, frames, bytes) = self.told.as_ref()?;
+        let skipped = usize::try_from(first.distance_to(start)?).ok()?;
+        let width = bytes
+            .len()
+            .checked_div(frames * self.targets.len().max(1))?;
+        let bytes = bytes.get(skipped * width * self.targets.len()..)?;
+        let mut hasher = crate::hash::DeterministicHasher::new();
+        for (target, input) in self.targets.iter().cycle().zip(bytes.chunks(width.max(1))) {
+            hasher.write(&target.handle.to_le_bytes());
+            hasher.write(input);
+        }
+        Some(hasher.finish())
+    }
+}
+
+/// Whether `message` is about a removal.
+#[must_use]
+pub fn is_about_a_removal(message: &Message) -> bool {
+    matches!(
+        message.body,
+        MessageBody::DropPrepare(_)
+            | MessageBody::DropReport(_)
+            | MessageBody::DropBackfill(_)
+            | MessageBody::DropCommit(_)
+            | MessageBody::DropAbort(_)
+    )
+}
+
+/// The same message, but if `player` tells which inputs it has, it has `more`, and confirmed them.
+#[must_use]
+pub fn with_more_inputs(message: &Message, player: u16, more: i32) -> Message {
+    let mut changed = message.clone();
+    if let MessageBody::DropReport(it) = &mut changed.body {
+        if it.stage == DropReportStage::Inventory && it.participant == player {
+            it.exposed_confirmed = it.exposed_confirmed.saturating_add(more);
+            for receipt in &mut it.receipts {
+                let through = &mut receipt.contiguous_through;
+                *through = through.saturating_add(more);
+            }
+        }
+    }
+    changed
+}
+
 /// The name of every lie. A lie that is the truth at some moment is not told at that moment.
 #[must_use]
 pub fn removal_lie_names() -> std::collections::BTreeSet<String> {
@@ -578,6 +688,7 @@ pub fn removal_lie_names() -> std::collections::BTreeSet<String> {
         cut: odd,
         cut_digest: 1,
         receipts,
+        history: DropHistory::NONE,
     };
     let held = DropReceipt {
         target: handle,

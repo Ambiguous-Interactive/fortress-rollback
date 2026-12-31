@@ -1753,6 +1753,7 @@ fn synchronizing_and_disconnected_admit_only_target_acks_and_sync_requests() {
         cut: Frame::new(10),
         cut_digest: 7,
         receipts: Vec::new(),
+        history: crate::network::messages::DropHistory::NONE,
     };
     let inventory = DropReport {
         stage: DropReportStage::Inventory,
@@ -1804,7 +1805,7 @@ fn synchronizing_endpoint_answers_sync_requests() {
 
 #[test]
 fn disconnected_endpoint_admits_only_committed_drop_reports() {
-    use crate::network::messages::{DropOperationId, DropReport, DropReportStage};
+    use crate::network::messages::{DropHistory, DropOperationId, DropReport, DropReportStage};
 
     let mut protocol: UdpProtocol<TestConfig> =
         create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
@@ -1826,6 +1827,7 @@ fn disconnected_endpoint_admits_only_committed_drop_reports() {
             cut: Frame::new(1),
             cut_digest: 0,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         }),
     };
 
@@ -1859,6 +1861,7 @@ fn disconnected_endpoint_admits_only_committed_drop_reports() {
             cut: Frame::new(1),
             cut_digest: 0,
             receipts: Vec::new(),
+            history: DropHistory::NONE,
         })
     );
 }
@@ -8820,7 +8823,7 @@ fn send_input_rejects_per_player_width_mismatch_even_when_aggregate_matches() {
 
 fn drop_control_messages() -> [DropControlMessage; 5] {
     use crate::network::messages::{
-        DropAbortReason, DropOperationId, DropReceipt, DropReportStage, DropTarget,
+        DropAbortReason, DropHistory, DropOperationId, DropReceipt, DropReportStage, DropTarget,
     };
 
     let operation = DropOperationId {
@@ -8852,6 +8855,7 @@ fn drop_control_messages() -> [DropControlMessage; 5] {
                 available_from: Frame::new(3),
                 contiguous_through: Frame::new(11),
             }],
+            history: DropHistory::NONE,
         }),
         DropControlMessage::Backfill(DropBackfill {
             operation,

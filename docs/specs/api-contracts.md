@@ -323,7 +323,7 @@ the notification delay is greater than the disconnect timeout.
 - `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - a
   player count, serialized input width, FPS, prediction window, desync
   interval, input-queue length, or pending-output limit cannot be represented
-  by the fixed protocol-v6 handshake
+  by the fixed protocol-v7 handshake
 
 **Panics:** Never
 
