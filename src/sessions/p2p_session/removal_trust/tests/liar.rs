@@ -1,5 +1,7 @@
 //! One player follows a script that lies. The others must never play on with different inputs of the
 //! crashed player (#1317).
+//!
+//! They play whole matches, up to hundreds in one test. Miri would need hours, so it skips them.
 
 use super::players::{Net, STEP};
 use super::*;
@@ -294,6 +296,7 @@ fn pairs() -> impl Iterator<Item = (u16, u16, &'static [Say])> {
 
 /// Two others hold a certificate, but it names only the last input. Both must have the same ones.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_certificate_for_other_inputs_does_not_count() {
     use Say::{Commit, Cut, Donate, Prepare, Vote};
     let mut plan = Plan::new(7).told(4, &FALSE).told(5, &FALSE);
@@ -306,6 +309,7 @@ fn a_certificate_for_other_inputs_does_not_count() {
 /// The first attempt hands over false inputs. In the second one, the session must not say that they
 /// are its own.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn inputs_from_an_earlier_attempt_stay_those_of_another_one() {
     use Say::{Cut, Donate, Has, Prepare, Vote, VoteTooEarly};
     for (right, wrong, commit) in pairs() {
@@ -342,6 +346,7 @@ fn inputs_from_an_earlier_attempt_stay_those_of_another_one() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_second_attempt_with_true_inputs_stops_nobody() {
     use Say::{Cut, Donate, Has, Prepare, VoteTooEarly};
     for players in [5, 6, 8] {
@@ -360,6 +365,7 @@ fn a_second_attempt_with_true_inputs_stops_nobody() {
 
 /// `Committed` is a vote too, also for one that started the removal later.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn one_that_starts_late_does_not_overlook_who_committed() {
     use Say::{Commit, Committed, CommittedOf, Cut, Donate, Prepare, Vote};
     for (early, late, commit) in pairs() {
@@ -379,6 +385,7 @@ fn one_that_starts_late_does_not_overlook_who_committed() {
 /// The liar says in the name of one that is not heard that it has all inputs from the player itself.
 /// Then its vote for false ones would look like a lie.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_forged_inventory_makes_no_honest_vote_look_like_a_lie() {
     use Say::{Commit, Cut, Donate, Has, HasOf, Prepare, Vote};
     for (right, wrong, commit) in pairs() {
@@ -398,6 +405,7 @@ fn a_forged_inventory_makes_no_honest_vote_look_like_a_lie() {
 /// One does not count another player, and the rest do. Neither sees the vote of the other. The liar votes
 /// for true inputs here and false ones there, so two votes of three must not be enough for either.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn two_votes_of_three_need_players_that_never_left() {
     use Say::{Committed, Cut, Donate, Prepare, Vote, VoteOf};
     // The other one joined again, or it crashed too and the liar votes in its name.
@@ -426,6 +434,7 @@ fn two_votes_of_three_need_players_that_never_left() {
 /// One stays in the first operation, the other one follows the liar to the second one. Each must know
 /// what the other one voted for.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_vote_under_another_number_is_not_overlooked() {
     for next_generation in [false, true] {
         for (right, wrong, _) in pairs() {
@@ -472,6 +481,7 @@ fn vote_under_another_number(right: u16, wrong: u16, next_generation: bool) {
 
 /// The same number, but the liar was silent to the second one until the first one had committed.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_session_that_committed_shows_the_input_of_its_cut() {
     use Say::{Commit, Committed, Donate, Vote};
     for (right, wrong, _) in pairs() {
@@ -488,6 +498,7 @@ fn a_session_that_committed_shows_the_input_of_its_cut() {
 /// The leader is honest, and has more than the others. The liar says the same to it, and less to the
 /// others. They must still take the inputs of the leader.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_two_faced_inventory_stops_nobody() {
     for players in 4..9 {
         let liar = players - 2;
@@ -505,6 +516,7 @@ fn a_two_faced_inventory_stops_nobody() {
 
 /// One confirmed the last frame, but its report is late. The liar says that it has less.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_low_inventory_does_not_cut_what_a_late_player_confirmed() {
     for players in [5, 6] {
         let (liar, late) = (players - 2, players - 3);
@@ -525,6 +537,7 @@ fn a_low_inventory_does_not_cut_what_a_late_player_confirmed() {
 /// All are honest. The first leader lacks the report of the last one, and the second one does not hear
 /// the first one.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_second_honest_leader_stops_nobody() {
     for players in [4, 5, 6] {
         for reports in [0, 550, 700, 900] {
@@ -551,6 +564,7 @@ fn a_second_honest_leader_stops_nobody() {
 /// If all reports are here, the removal ends with the last frame that two have. If one is late, the
 /// leader does not know who has it, and takes the last frame of all.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn honest_players_leave_out_the_inputs_that_only_one_has() {
     for players in [4, 5, 6, 8] {
         for alone in 0..players - 2 {
@@ -703,16 +717,19 @@ fn random_liars_split_nobody(players: u16) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn random_liars_split_no_match_of_four() {
     random_liars_split_nobody(4);
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn random_liars_split_no_match_of_five() {
     random_liars_split_nobody(5);
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn random_liars_split_no_match_of_seven() {
     random_liars_split_nobody(7);
 }

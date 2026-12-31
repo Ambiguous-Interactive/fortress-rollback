@@ -385,10 +385,7 @@ impl Removal {
 
 /// Which inputs a vote stands for, and which cut a leader chooses (#1317).
 mod history;
-// Hundreds of whole matches look for a split, not for undefined behavior. Miri would need hours.
-#[cfg(not(miri))]
 mod liar;
-#[cfg(not(miri))]
 mod players;
 
 #[test]
