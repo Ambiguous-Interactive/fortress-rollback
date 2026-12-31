@@ -265,6 +265,7 @@ class TestCodexDevcontainerConfiguration:
         config = yaml.safe_load(DEPENDABOT_CONFIG.read_text(encoding="utf-8"))
         expected_holds = {
             "bincode-next": {"version-update:semver-major"},
+            "smallvec": {"version-update:semver-major"},
             "serial_test": {"version-update:semver-major"},
             "parking_lot": {
                 "version-update:semver-minor",
