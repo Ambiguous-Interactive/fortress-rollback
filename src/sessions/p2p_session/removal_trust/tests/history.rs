@@ -576,6 +576,7 @@ fn a_leader_chooses_the_last_frame_that_two_claim() {
             |game| {
                 let report = game.active().reports.get_mut(&0).unwrap();
                 let mut second = report.receipts[0];
+                second.target += 1;
                 second.contiguous_through = frame(4);
                 report.receipts.push(second);
             },

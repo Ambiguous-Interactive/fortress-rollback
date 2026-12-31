@@ -858,7 +858,8 @@ which two can decide. `_Honest` and `_HonestMissingReports` have no liar, and ch
 is refused. All of them also check the cut that an honest leader chooses. `_LastInput` is the old
 rule and must fail. `_HeldInventory` must fail too: in a second attempt, a participant claims inputs that
 were handed over in the first one. So must `_Forged`: a liar also votes in the name of a participant that
-is not heard. `_Witness` shows that everybody can commit after a hand-over.
+is not heard. `_Witness` must fail too: it claims that they
+never all commit after a hand-over, and TLC finds a run in which they do.
 
 ### ChecksumExchange.tla
 

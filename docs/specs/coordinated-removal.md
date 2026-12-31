@@ -221,11 +221,13 @@ smaller epoch even if the coordinator committed.
 When both views have at least three members and differ by one slot, that window cannot split the
 membership. A prepare's participant set must equal the receiver's own derivation
 (`coordinated_drop_prepare_matches_current_membership`), so a peer on the other side discards it. A
-certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`),
-and strict majorities of two epochs that differ by one slot always share two participants, so at least one
-honest one. Two votes of three are no strict majority. They count only for a session that has been here
+certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`).
+The removed player does not vote. So if the two epochs differ by one slot, two such majorities for the same
+removal share two participants, and one of them is honest. Two votes of three are no strict majority. They count only for a session that has been here
 since the start and knows of no player that left or joined ("Two votes of three"). If a session missed two joins, the majorities may share only a liar, which
 can then split the match (#1317). The coordinator of both joins would have to hide them from that session.
+The same can happen to a connected player that was removed and does not know it yet, if another one crashes
+right after that. It then plays on alone with the liar.
 
 A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
 checks it. So a peer that may be in the window does not certify alone until the attempt closes
