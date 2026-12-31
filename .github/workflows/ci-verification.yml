@@ -112,7 +112,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Job budget must exceed the verification step plus Java/TLA setup.
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v7
@@ -149,15 +149,15 @@ jobs:
       # slow/failing spec can no longer starve the ones after it (previously a
       # liveness blow-up in one spec hit the step timeout and left three specs
       # unchecked). Each spec is independently wall-clock-capped inside the
-      # script (TLA_SPEC_TIMEOUT, default 900s) and runs multi-worker, so the
-      # whole suite completes in a few minutes. A single runaway spec is caught
+      # script (TLA_SPEC_TIMEOUT, default 900s) and runs multi-worker. The
+      # whole suite takes 30 to 40 minutes. A single runaway spec is caught
       # and attributed by its own per-spec cap while the rest still run; the
       # step timeout below is only a coarse backstop for the pathological case
       # of several specs regressing at once. The script exits non-zero if any
       # spec fails, failing the job.
       - name: Run TLA+ verification
         run: ./scripts/verification/verify-tla.sh
-        timeout-minutes: 35
+        timeout-minutes: 50
 
   # Z3 SMT Solver Verification
   z3-verification:

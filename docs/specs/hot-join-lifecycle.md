@@ -18,11 +18,12 @@ Source: `P2PSession::poll_hot_join_host` in `src/sessions/p2p_session/hot_join.r
 Force the host to re-simulate from the activation frame F so its
 prediction for the reactivated handle anchors at F.
 
-The host is paused at `current_frame = F + 1` (the snapshot is the
-saved state at `F = last_saved_frame`, which is `current_frame - 1`).
-Without this, the host's first input request for the reactivated
-handle is for `current_frame` (F+1), which creates a prediction
-anchored at F+1 and SKIPS frame F entirely. The joiner, however,
+The snapshot is the saved state at `F`, and the host is paused at a later
+`current_frame`: usually `F + 1`, and more under sparse saving, or while
+a removal is still due to be simulated again (see "Frames a 2-peer serve
+can still re-simulate"). Without this, the host's first input request for
+the reactivated handle is for `current_frame`, say F+1, which creates a
+prediction anchored at F+1 and SKIPS frame F entirely. The joiner, however,
 loads the snapshot at F and contributes its first real input for
 frame F. That input arrives "late" (after the host predicted past
 it) and is silently dropped by the input queue's prediction-frame
@@ -44,6 +45,92 @@ folds the rebuilt endpoint's default `{connected, NULL}` cache —
 NULL < F-1 < F, see "`N == 2` identity" in
 [Confirmed-Frame Fold](confirmed-frame-fold.md)), so no frame
 >= F is checksum-compared until reconciliation completes.
+
+## The rule for reopening a slot
+
+Source: `SyncLayer::reopen_player` in `src/sync_layer/freeze.rs`; `reopen_slot`, `try_open_npeer_serve` and
+`drive_npeer_host_serve` in `src/sessions/p2p_session/hot_join.rs`; `connect_status_nudge_needed` in
+`src/sessions/p2p_session/lifecycle.rs`; `recover_from` in `src/sessions/p2p_session/input_relay.rs`
+(#1338, #1282).
+
+When a player leaves, every survivor holds its inputs up to the cut, and the slot repeats the last one
+from then on. When another player joins, each survivor reopens the slot. This empties the slot's queue. But
+a survivor can still miss an input of a third player from before the cut, because that input is late, lost
+or withheld. Once it arrives, the survivor simulates those frames again, and the game reads them as final.
+Both need the slot's inputs from before the cut.
+
+1. **A reopen forgets nothing.** The session keeps how the slot looked in every earlier frame that its queue
+   still held, up to the length of the queue: the input, and whether the player was connected. It also
+   keeps in mind which of these frames were simulated with a wrong input and still have to be corrected.
+   A join that ends without success changes none of this, and the next reopen takes it over.
+2. **A reopen waits for no input.** A survivor needs no confirmed frame for it. It still waits until the
+   survivors agree on the cut and until its link to the joiner is up (see the next sections).
+3. **A host serves no frame before a cut.** The snapshot at `S` cannot describe a slot that is frozen after
+   `S`. So while a removed slot has its cut after the host's newest saved frame, the host opens no serve.
+   Rule 4 would end such a serve at once, but the others would stop for it first.
+4. **A serve without a snapshot ends at once if a later removal cuts after `S`.** Otherwise it could only
+   wait for its timeout, and the match stands still meanwhile. The next serve gets a later `S`.
+5. **A machine in a join keeps reporting.** The host stands still during a serve, so it has no new inputs, and
+   those carry its report that the player was removed. A survivor that missed the report would refuse to
+   reopen the slot. So the host repeats its reports until every survivor has answered, and a survivor
+   until it hears how the join ended.
+6. **A waiting host asks for what it misses.** It cannot send its snapshot before `S` is confirmed. If one
+   player withholds an input up to `S`, the host asks the others for copies, although it is not far
+   behind.
+
+The host still sends its snapshot only when `S` is confirmed and no earlier frame has to be corrected. So a
+join never ends before every survivor has reported all inputs up to `S`. A host of two machines has nobody
+to wait for, but it must not hand over a state that it still has to correct either: the joiner would
+keep it. So it serves the newest frame that is already right (`two_peer_activation_frame`). A removal has
+the frame of the cut simulated once more, but if the host had predicted that input rightly, the frame after
+the cut is right already, and a paused host that has saved it can serve it at once. If a frame up to the cut
+was predicted wrongly, no frame after the cut is right before the game has simulated them again. If the
+host was no further than the cut, or saves sparsely, it may not have saved a later frame yet. In these cases
+it opens no serve before it has advanced: by one frame, or with sparse saving by up to `max_prediction`.
+
+**Why not wait until the cut is confirmed?** That was the first idea (#1282). It is not enough. In 51 of 405
+failed matches the cut was confirmed before the reopen, but in the same poll. The session had not simulated
+the frame again, and the game had not read it. Waiting for that too is safe only if every machine saves every
+frame, because sparse saving can go back further. And then the slowest link decides when a join can go on,
+and a liar can make a link slow.
+
+**What a liar can still do.**
+
+- *Withhold its inputs.* The others pass them on, so the match goes on and the join ends. This has the
+  limits of [withheld inputs](protocol-review.md#withheld-inputs). When the player leaves, one holder of the
+  inputs is gone too. After it has left, one other machine must have them if three machines are left, and
+  two if more are. Otherwise the match stops with or without a join. With three players it always does,
+  because then only the liar has them.
+- *Never answer the host.* Then no join ends while the liar plays, and each try stops the match until the
+  serve times out (#1346). An honest survivor that the joiner cannot reach cannot answer either, and for
+  the host the two look the same. If the host went on without an answer, it could admit a joiner whose
+  inputs one honest survivor never gets, and then nobody could confirm a frame.
+- *Leave during each serve and join again.* Each removal can end a serve.
+- *Invent an input, with four machines.* The slot that opens does not count as a machine, so three are left,
+  and there a single copy is enough. If an honest player is late by more than 250 ms and a round trip
+  during a serve, the liar can forge its inputs up to `S`. See
+  [withheld inputs](protocol-review.md#withheld-inputs) on three machines.
+
+`specs/tla/ReopenHistory.tla` checks this with late and withheld inputs, corrections that are still due, a
+crash during the join and a liar:
+
+| Configuration | Result |
+| --- | --- |
+| `ReopenHistory`, `_Live`, `_LiveHost` | The rule: nothing is missing, no wrong state stays, and the join ends without a timeout. In `_LiveHost` the host is the victim |
+| `_Forget`, `_ForgetOnRetry`, `_ForgetDue` | Without a part of rule 1, an input is missing or a wrong state stays |
+| `_WaitConfirmed` | Waiting until the cut is confirmed is not enough |
+| `_WaitProcessed` | Waiting until the frames are simulated and read is enough if every machine saves every frame |
+| `_HopelessServe`, `_SilentHost`, `_PatientHost` | Without rule 4, 5 or 6, a serve hangs until its timeout |
+| `_EarlyServe` | So it does without rules 3 and 4. Without rule 3 alone it does not, because rule 4 ends it |
+| `_SilentLiar`, `_GoesAhead` | With today's messages: if the host waits for a silent survivor, a liar blocks the join. If not, an honest one can be left behind |
+| `_Witness` | A survivor can need the kept inputs even after a second reopen |
+
+`ReopenHistory`, `_Forget`, `_ForgetDue`, `_WaitConfirmed` and `_GoesAhead` have three honest machines and a
+liar, the others two. The model has one joining slot, no input values and no host of two machines, and an
+aborted join is heard at once. In the model a joiner also gets in after another player has crashed. In a real match it does not if
+that player crashes before their link is up (#1347). The unit tests cover the values and a slot whose joiner
+plays, leaves and is replaced. The simulation covers the rest: `tests/simulation/withheld_join.rs` plays the
+matches of #1338 and #1282, a part in each pull request and all of them each night.
 
 ## Freeze convergence before a serve opens
 
@@ -1208,13 +1295,16 @@ Caps a frame about to become final for spectators, the replay or the
 public confirmed accessors below the earliest frame a 2-peer hot-join
 serve could still activate a reserved slot at (#1037, #1046).
 
-Such a serve activates at `F = last_saved_frame` and the players then
+Such a serve activates at `F = two_peer_activation_frame`: the last
+saved frame, or an earlier one while some frames still have to be
+simulated again (#1338). The players then
 re-simulate `[F, ..)` with the joiner's inputs. The confirmation fold
 excludes the reserved slot, so it runs to the local slot's last frame:
 past `F` by the input delay, and past it by more under sparse saving,
 where `last_saved_frame` trails the current frame. Streaming or
 recording those frames with the slot's frozen value would disagree with
-the players. While the host runs solo, `last_saved_frame` falls only
+the players. While the host runs solo, `F` falls only when a removal has
+frames simulated again, which nothing past the cut has made final yet, or
 when an advance fails after saving and its save is dropped (#933); the
 serve gate then also refuses to activate at or below a recorded frame,
 so every later serve activates past every frame this made final. An N-peer serve
@@ -1224,7 +1314,7 @@ its commit, so it is left alone.
 The serve also never activates at or below a slot's last frame, the
 departed player's freeze after a graceful drop (`poll_hot_join_host`),
 so frames through that freeze are already final. The cap is therefore
-the lowest, over reserved slots, of `max(last_saved_frame - 1, freeze)`;
+the lowest, over reserved slots, of `max(F - 1, freeze)`;
 a never-occupied slot's freeze is NULL. The gate can only be stricter
 than this (it also defers at or below a recorded frame), so the cap
 never reaches a frame a serve could still re-simulate. The result is

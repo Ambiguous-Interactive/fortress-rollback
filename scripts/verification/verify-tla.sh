@@ -91,6 +91,7 @@ SPECS=(
     "MembershipEpochChain"
     "RemovalCertificateAgreement"
     "RemovalHistoryAgreement"
+    "ReopenHistory"
     "RelayDisengage"
 )
 
@@ -115,6 +116,17 @@ EXPECTED_FAILURE_CHECKS=(
     "RemovalHistoryAgreementHeldInventory"
     "RemovalHistoryAgreementForged"
     "RemovalHistoryAgreementWitness"
+    "ReopenHistoryForget"
+    "ReopenHistoryForgetOnRetry"
+    "ReopenHistoryWaitConfirmed"
+    "ReopenHistoryForgetDue"
+    "ReopenHistoryEarlyServe"
+    "ReopenHistoryHopelessServe"
+    "ReopenHistorySilentHost"
+    "ReopenHistoryPatientHost"
+    "ReopenHistorySilentLiar"
+    "ReopenHistoryGoesAhead"
+    "ReopenHistoryWitness"
     "RelayDisengageWitness"
     "RelayDisengageWitnessReengage"
     "RelayDisengageUncertifiedFreeze"
@@ -135,6 +147,9 @@ ADDITIONAL_CHECKS=(
     "RemovalHistoryAgreementThreeSurvivors"
     "RemovalHistoryAgreementHonest"
     "RemovalHistoryAgreementHonestMissingReports"
+    "ReopenHistoryLive"
+    "ReopenHistoryLiveHost"
+    "ReopenHistoryWaitProcessed"
     "RelayDisengageOff"
     "RelayDisengageMeshAgreedOnly"
 )
@@ -620,12 +635,14 @@ verify_checksum_basis_blind() {
     return 1
 }
 
-# Runs a config of any module that must stop on one named invariant with a trace.
+# Runs a config of any module that must break one named property with a trace. TLC reports an
+# invariant with exit code 12 and stops there. It reports a temporal property with exit code 13,
+# and here only after it has seen every state.
 verify_expected_violation() {
     local label="$1"
     local module="$2"
     local cfg_file="$3"
-    local expected_invariant="$4"
+    local expected="$4"
     local verbose="${5:-false}"
     local output_file
     output_file=$(mktemp)
@@ -637,6 +654,7 @@ verify_expected_violation() {
         -jar "$TLA_TOOLS_JAR"
         -deadlock
         -workers "$TLA_WORKERS"
+        -lncheck final
         -config "$TLA_DIR/$cfg_file"
         "$TLA_DIR/$module.tla"
     )
@@ -655,20 +673,29 @@ verify_expected_violation() {
         (cd "$TLA_DIR" && "${run_cmd[@]}") > "$output_file" 2>&1 || exit_code=$?
     fi
 
-    local expected_property="Error: Invariant $expected_invariant is violated."
-    if [[ $exit_code -eq 12 ]] \
-        && grep -Fq "$expected_property" "$output_file" \
-        && grep -Fq 'Error: The behavior up to this point is:' "$output_file" \
-        && grep -qE '^[1-9][0-9,]* states generated,.* distinct states found' "$output_file" \
+    local property trace states
+    if [[ $exit_code -eq 13 ]]; then
+        property="Error: Temporal property $expected was violated."
+        trace='Error: The following behavior constitutes a counter-example:'
+        states='^[1-9][0-9,]* states generated,.* distinct states found, 0 states left on queue'
+    else
+        property="Error: Invariant $expected is violated."
+        trace='Error: The behavior up to this point is:'
+        states='^[1-9][0-9,]* states generated,.* distinct states found'
+    fi
+    if [[ $exit_code -eq 12 || $exit_code -eq 13 ]] \
+        && grep -Fq "$property" "$output_file" \
+        && grep -Fq "$trace" "$output_file" \
+        && grep -qE "$states" "$output_file" \
         && ! grep -Eq 'Parsing or semantic analysis failed|Unable to access jarfile|Exception in thread|TLC threw' "$output_file"; then
-        echo -e "${GREEN}✓ $label produced the expected $expected_invariant counterexample${NC}"
+        echo -e "${GREEN}✓ $label produced the expected $expected counterexample${NC}"
         RESULTS[$label]="PASS"
         ((PASSED++))
         rm -f "$output_file"
         return 0
     fi
 
-    echo -e "${RED}✗ $label did not produce the required $expected_invariant counterexample${NC}"
+    echo -e "${RED}✗ $label did not produce the required $expected counterexample${NC}"
     echo "TLC output (last 20 lines):"
     tail -20 "$output_file"
     RESULTS[$label]="FAIL"
@@ -1091,6 +1118,108 @@ main() {
         if ! verify_expected_violation "RemovalHistoryAgreementWitness" \
             "RemovalHistoryAgreement" "RemovalHistoryAgreement_Witness.cfg" \
             "NobodyFinishes" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    # The #1338 gate: reopening a slot during a join loses no input, no wrong state stays, and the
+    # join ends without a timeout. Each part of the rule is needed. A survivor that never answers
+    # blocks the join, and going on without it can leave an honest one behind.
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "ReopenHistory" ]]; then
+        if ! verify_companion "ReopenHistoryLive" \
+            "ReopenHistory" "ReopenHistory_Live.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "ReopenHistoryLiveHost" \
+            "ReopenHistory" "ReopenHistory_LiveHost.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "ReopenHistoryWaitProcessed" \
+            "ReopenHistory" "ReopenHistory_WaitProcessed.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryForget" \
+            "ReopenHistory" "ReopenHistory_Forget.cfg" \
+            "NothingIsMissing" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryForgetOnRetry" \
+            "ReopenHistory" "ReopenHistory_ForgetOnRetry.cfg" \
+            "NothingIsMissing" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryWaitConfirmed" \
+            "ReopenHistory" "ReopenHistory_WaitConfirmed.cfg" \
+            "NothingIsMissing" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryForgetDue" \
+            "ReopenHistory" "ReopenHistory_ForgetDue.cfg" \
+            "NoWrongStateStays" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryEarlyServe" \
+            "ReopenHistory" "ReopenHistory_EarlyServe.cfg" \
+            "TheJoinerGetsIn" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryHopelessServe" \
+            "ReopenHistory" "ReopenHistory_HopelessServe.cfg" \
+            "TheJoinerGetsIn" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistorySilentHost" \
+            "ReopenHistory" "ReopenHistory_SilentHost.cfg" \
+            "TheJoinerGetsIn" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryPatientHost" \
+            "ReopenHistory" "ReopenHistory_PatientHost.cfg" \
+            "TheJoinerGetsIn" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistorySilentLiar" \
+            "ReopenHistory" "ReopenHistory_SilentLiar.cfg" \
+            "TheJoinerGetsIn" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryGoesAhead" \
+            "ReopenHistory" "ReopenHistory_GoesAhead.cfg" \
+            "EverybodyReopened" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "ReopenHistoryWitness" \
+            "ReopenHistory" "ReopenHistory_Witness.cfg" \
+            "NobodyNeedsTheHistoryTwice" "$verbose"; then
             any_failed=true
         fi
         echo ""

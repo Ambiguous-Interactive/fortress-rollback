@@ -185,8 +185,8 @@ impl<T: Config> P2PSession<T> {
     /// Host side of 2-peer hot-join. While a serve is open, [`advance_frame`](Self::advance_frame)
     /// pauses the host, which keeps the served frame in the prediction window.
     ///
-    /// 1. **Open.** For a requested reserved slot, capture the snapshot once at `F =
-    ///    last_saved_frame`. The slot stays frozen and disconnected.
+    /// 1. **Open.** For a requested reserved slot, capture the snapshot once at
+    ///    [`F`](Self::two_peer_activation_frame). The slot stays frozen and disconnected.
     /// 2. **Re-send** the cached snapshot every poll.
     /// 3. **Commit** when the joiner's ack matches `F`: reactivate the slot with `last_frame = F -
     ///    1`.
@@ -268,14 +268,15 @@ impl<T: Config> P2PSession<T> {
             }
 
             // The host pauses for the whole serve, so F stays in-window.
-            let activation_frame = self.sync_layer.last_saved_frame();
+            let activation_frame = self.two_peer_activation_frame(handle);
             if activation_frame.is_null() {
                 self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
             // Never activate at or below the departed player's last frame (#1037): the host already
             // confirmed, streamed and recorded inputs through it. Under sparse saving the last save
-            // can trail there, for at most `max_prediction` frames.
+            // can trail there, for at most `max_prediction` frames. A frame up to there can also be
+            // wrong until the next `advance_frame`.
             if self
                 .local_connect_status
                 .get(handle.as_usize())
@@ -432,10 +433,15 @@ impl<T: Config> P2PSession<T> {
             // `confirmed_frame` reports NULL from here until the joiner's first input lands,
             // because the freeze barrier folds the rebuilt endpoint's default `{connected, NULL}`
             // status; see "`N == 2` identity" in `docs/specs/confirmed-frame-fold.md`.
-            if let Err(e) = self
-                .sync_layer
-                .reactivate_player_at_frame(handle, activation_frame)
-            {
+            //
+            // The host is paused after F. Without a re-simulation from F, the joiner's real input
+            // for F would be dropped as late and the host would keep the stale frozen one. See
+            // "Re-simulation from the activation frame" in `docs/specs/hot-join-lifecycle.md`.
+            let frozen_bound = self
+                .local_connect_status
+                .get(handle.as_usize())
+                .map_or(Frame::NULL, |status| status.last_frame);
+            if let Err(e) = self.reopen_slot(handle, activation_frame, frozen_bound) {
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
@@ -458,14 +464,6 @@ impl<T: Config> P2PSession<T> {
                 continue;
             }
             self.record_committed_reactivation(handle, activation_frame);
-            // The host is paused at F + 1. Without a re-simulation from F, the joiner's real input
-            // for F would be dropped as late and the host would keep the stale frozen one. See
-            // "Re-simulation from the activation frame" in `docs/specs/hot-join-lifecycle.md`.
-            self.disconnect_frame = if self.disconnect_frame.is_null() {
-                activation_frame
-            } else {
-                std::cmp::min(self.disconnect_frame, activation_frame)
-            };
             // A freshly rearmed endpoint can commit before `advance_frame` queued the host's input
             // at F, and the joiner would reject a stream that starts at F+1. Only a vanished
             // endpoint, which the helper reports, can fail here.
@@ -608,6 +606,13 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
+        // The host can be behind the cut of a removed player. It could never send that snapshot, so
+        // the serve would only stop the others until it ends.
+        if self.a_slot_is_frozen_after(snapshot_frame) {
+            self.metrics.record_hot_join_serve_deferral();
+            return;
+        }
+
         // R3: `(handle, F)` must be unique per attempt, so stale lifecycle messages can be told
         // apart. The coordinator must advance past the last attempt's snapshot frame first.
         if !self.hot_join.npeer_next_serve_min_frame.is_null()
@@ -669,6 +674,70 @@ impl<T: Config> P2PSession<T> {
         });
 
         self.enqueue_event(FortressEvent::JoinRequested { handle, addr });
+    }
+
+    /// The frame at which a host of two machines can activate `handle` now: the newest one whose
+    /// saved state is right. A host that has paused since the removal still has to simulate some
+    /// frames again. It corrects itself later, but the joiner would keep the wrong state (#1338).
+    ///
+    /// A removal has the cut itself simulated again, in case another survivor had a different input
+    /// there. This host had only its own, and its queue tells whether it predicted that one wrongly.
+    /// So the frame after the cut can be right although the cut is due. That does not hold for a
+    /// joiner that left after one frame: the host may never have simulated its input.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn two_peer_activation_frame(&self, handle: PlayerHandle) -> Frame {
+        let last_saved = self.sync_layer.last_saved_frame();
+        let due = self
+            .sync_layer
+            .check_simulation_consistency(self.disconnect_frame);
+        if due.is_null() {
+            return last_saved;
+        }
+        let cut = self
+            .local_connect_status
+            .get(handle.as_usize())
+            .map_or(Frame::NULL, |status| status.last_frame);
+        let predicted_right = self
+            .sync_layer
+            .check_simulation_consistency(Frame::NULL)
+            .is_null();
+        let joined_at_the_cut = self.sync_layer.reactivation_floor_activation(handle) == Some(cut);
+        let first_wrong = if due == cut && predicted_right && !joined_at_the_cut {
+            cut.saturating_next()
+        } else {
+            due
+        };
+        last_saved.min(first_wrong)
+    }
+
+    /// Reopens a frozen slot for a joiner that plays from `activation_frame`, and has every frame
+    /// simulated again that is wrong now: those from there on, and earlier ones whose correction
+    /// was still due. See "The rule for reopening a slot" in `docs/specs/hot-join-lifecycle.md`.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn reopen_slot(
+        &mut self,
+        handle: PlayerHandle,
+        activation_frame: Frame,
+        frozen_bound: Frame,
+    ) -> Result<(), FortressError> {
+        let first_wrong = self
+            .sync_layer
+            .reopen_player(handle, activation_frame, frozen_bound)?;
+        self.disconnect_frame = if self.disconnect_frame.is_null() {
+            first_wrong
+        } else {
+            std::cmp::min(self.disconnect_frame, first_wrong)
+        };
+        Ok(())
+    }
+
+    /// Whether a removed player has inputs after `frame`. The snapshot at `frame` cannot hold them,
+    /// so the joiner would not know them.
+    #[cfg(feature = "hot-join")]
+    fn a_slot_is_frozen_after(&self, frame: Frame) -> bool {
+        self.local_connect_status
+            .iter()
+            .any(|status| status.disconnected && status.last_frame > frame)
     }
 
     /// Whether another host's join holds back a serve here. Forgets a join that ended without this
@@ -969,6 +1038,13 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
+        // A player was removed after the serve opened, and its last input is after `S`. Do not hold
+        // the match until the timeout: the next serve has a later `S`.
+        if serve.snapshot.is_none() && self.a_slot_is_frozen_after(serve.snapshot_frame) {
+            self.abort_npeer_serve(serve);
+            return;
+        }
+
         // R1: capture only a fully confirmed state at `S`. The paused `advance_frame` repairs a
         // pending misprediction. If delivery lag exceeds the prediction window, every attempt times
         // out below: a failed join, never a wrong `F`.
@@ -1079,11 +1155,9 @@ impl<T: Config> P2PSession<T> {
             .get(handle.as_usize())
             .map_or(Frame::NULL, |status| status.last_frame);
 
-        if let Err(e) = self
-            .sync_layer
-            .reactivate_player_at_frame(handle, activation_frame)
-        {
-            // Unreachable: the handle was validated at open. Abort rather than half-commit.
+        // The pause pinned `current == F`, so this simulates nothing again.
+        if let Err(e) = self.reopen_slot(handle, activation_frame, frozen_bound) {
+            // Only without memory: the handle was validated at open. Abort rather than half-commit.
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
@@ -1105,21 +1179,6 @@ impl<T: Config> P2PSession<T> {
             });
             return;
         }
-        // Defense in depth: the wait gate and the paused spectator flush already keep requests
-        // below `F` away.
-        if let Err(e) =
-            self.sync_layer
-                .set_reactivation_floor(handle, activation_frame, frozen_bound)
-        {
-            // Unreachable: `reactivate_player_at_frame` validated the same handle.
-            report_violation!(
-                ViolationSeverity::Error,
-                ViolationKind::InternalError,
-                "Failed to arm the reactivation floor for N-peer slot {}: {}",
-                handle,
-                e
-            );
-        }
         let seeded_last_frame =
             safe_frame_sub!(activation_frame, 1, "P2PSession::commit_npeer_serve");
         if !self.reopen_local_connect_status(handle, activation_frame, seeded_last_frame) {
@@ -1132,14 +1191,6 @@ impl<T: Config> P2PSession<T> {
         }
         self.record_committed_reactivation(handle, activation_frame);
         self.coordinated_drop.certified_dropped.remove(&handle);
-        // Anchor the slot's prediction at F, so the joiner's first real input is compared. The
-        // pause pinned `current == F`, so nothing is re-simulated.
-        self.disconnect_frame = if self.disconnect_frame.is_null() {
-            activation_frame
-        } else {
-            std::cmp::min(self.disconnect_frame, activation_frame)
-        };
-
         self.reset_reactivated_slot_gossip(
             handle,
             activation_frame,
@@ -2271,9 +2322,15 @@ impl<T: Config> P2PSession<T> {
             return;
         };
 
-        if let Err(e) = self.sync_layer.reactivate_player_at_frame(handle, frame) {
-            // Unreachable (validated with the directive). No closed-attempt frame is recorded: the
-            // open serve may legitimately retry the same `(h, F)`.
+        // Waits for no confirmed frame: the reopen keeps what the frames before `F` still need. See
+        // "The rule for reopening a slot" in `docs/specs/hot-join-lifecycle.md`.
+        //
+        // Unlike the paused coordinator, this survivor has typically simulated frames >= F with the
+        // frozen value. Without a re-simulation from F the joiner's real inputs would be stored but
+        // never compared: a silent desync.
+        if let Err(e) = self.reopen_slot(handle, frame, frozen_bound) {
+            // Only without memory (validated with the directive). No closed-attempt frame is
+            // recorded: the open serve may legitimately retry the same `(h, F)`.
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
@@ -2284,21 +2341,6 @@ impl<T: Config> P2PSession<T> {
             );
             self.hot_join.pending_reactivation = None;
             return;
-        }
-        // A late misprediction below F or a lagging spectator flush can still ask for
-        // pre-activation frames, which must present as before; see
-        // `SyncLayer::set_reactivation_floor`.
-        if let Err(e) = self
-            .sync_layer
-            .set_reactivation_floor(handle, frame, frozen_bound)
-        {
-            report_violation!(
-                ViolationSeverity::Error,
-                ViolationKind::InternalError,
-                "Failed to arm the reactivation floor for N-peer slot {}: {}",
-                handle,
-                e
-            );
         }
         let seeded_last_frame =
             safe_frame_sub!(frame, 1, "P2PSession::progress_pending_reactivation");
@@ -2311,14 +2353,6 @@ impl<T: Config> P2PSession<T> {
             );
         }
         self.hot_join.reserved_slots.remove(&handle);
-        // Unlike the paused coordinator, this survivor has typically simulated frames >= F with the
-        // frozen value. Without a re-simulation from F the joiner's real inputs would be stored but
-        // never compared: a silent desync.
-        self.disconnect_frame = if self.disconnect_frame.is_null() {
-            frame
-        } else {
-            std::cmp::min(self.disconnect_frame, frame)
-        };
         // A floor armed before the commit would, after an abort, filter the mesh's genuine drop
         // gossip forever and pin this survivor's confirmed frame at F - 1.
         self.reset_reactivated_slot_gossip(handle, frame, &joiner_addr, FloorArming::SeedOnly);
@@ -2449,8 +2483,8 @@ impl<T: Config> P2PSession<T> {
                 body.frame,
                 sender
             );
-            if let Err(e) = self.sync_layer.reactivate_player_at_frame(handle, frame) {
-                // Unreachable (handle validated); see `progress_pending_reactivation`.
+            if let Err(e) = self.reopen_slot(handle, frame, frozen_bound) {
+                // Only without memory; see `progress_pending_reactivation`.
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
@@ -2461,18 +2495,6 @@ impl<T: Config> P2PSession<T> {
                 );
                 self.hot_join.pending_reactivation = None;
                 return;
-            }
-            if let Err(e) = self
-                .sync_layer
-                .set_reactivation_floor(handle, frame, frozen_bound)
-            {
-                report_violation!(
-                    ViolationSeverity::Error,
-                    ViolationKind::InternalError,
-                    "Failed to arm the reactivation floor for N-peer slot {}: {}",
-                    handle,
-                    e
-                );
             }
             let seeded_last_frame = safe_frame_sub!(
                 frame,
@@ -2488,12 +2510,6 @@ impl<T: Config> P2PSession<T> {
                 );
             }
             self.hot_join.reserved_slots.remove(&handle);
-            // As in `progress_pending_reactivation`: frames >= F may hold frozen speculation.
-            self.disconnect_frame = if self.disconnect_frame.is_null() {
-                frame
-            } else {
-                std::cmp::min(self.disconnect_frame, frame)
-            };
             // A failed backfill is reported by the helper; refusing the commit now would add a
             // second divergence.
             let _window_covered = self.backfill_joiner_pending_inputs(&pending_joiner_addr, frame);

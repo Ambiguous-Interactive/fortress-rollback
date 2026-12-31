@@ -1551,10 +1551,16 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether every running endpoint must keep gossiping connect status even
     /// when input-idle (`UdpProtocol::set_connect_status_nudge`): while a remote
-    /// slot is locally disconnected but not mesh-agreed, or while
-    /// [`Self::gossip_holds_confirmation_below_receipts`] holds. Otherwise
-    /// capped, fully acked survivors are gossip-mute and never agree.
+    /// slot is locally disconnected but not mesh-agreed, while
+    /// [`Self::gossip_holds_confirmation_below_receipts`] holds, or during a
+    /// join. Otherwise capped, fully acked survivors are gossip-mute and never agree.
     pub(super) fn connect_status_nudge_needed(&mut self) -> bool {
+        // A host that waits for its survivors sends no new input. A survivor that has not heard of
+        // the removal yet would then refuse to reopen the slot until the serve times out (#1338).
+        #[cfg(feature = "hot-join")]
+        if self.hot_join.others_may_wait_for_a_report() {
+            return true;
+        }
         let drop_awaiting_agreement =
             self.local_connect_status
                 .iter()

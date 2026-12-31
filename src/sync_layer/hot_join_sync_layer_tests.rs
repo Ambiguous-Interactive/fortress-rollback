@@ -439,11 +439,8 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
         .freeze_player(slot, Frame::new(4))
         .expect("freeze the slot at f0");
     sync_layer
-        .reactivate_player_at_frame(slot, Frame::new(10))
+        .reopen_player(slot, Frame::new(10), Frame::new(4))
         .expect("reopen the slot at F");
-    sync_layer
-        .set_reactivation_floor(slot, Frame::new(10), Frame::new(4))
-        .expect("arm the floor");
     let frozen = sync_layer
         .input_queues
         .first()
@@ -484,7 +481,7 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
     assert_eq!(
         sync_layer.reactivation_floor_input(slot, Frame::new(4)),
         None,
-        "the slot's live era at or below f0 was discarded"
+        "a second drop cannot cut at or below f0"
     );
     assert_eq!(
         sync_layer.reactivation_floor_input(slot, Frame::new(10)),
@@ -532,7 +529,7 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
 /// empty window: `f0 == F - 1` (#968). The floor records how frame `f0` was
 /// first presented, the slot's real input as `Confirmed`, and serves exactly
 /// that to a re-simulation, a confirmed-input read, and a drop that cuts
-/// there. Frames below `f0` stay unservable.
+/// there.
 #[test]
 fn an_empty_reactivation_window_serves_its_bound_frame_as_first_presented() {
     let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
@@ -546,11 +543,8 @@ fn an_empty_reactivation_window_serves_its_bound_frame_as_first_presented() {
         .freeze_player(slot, Frame::new(4))
         .expect("freeze the slot at f0");
     sync_layer
-        .reactivate_player_at_frame(slot, Frame::new(5))
+        .reopen_player(slot, Frame::new(5), Frame::new(4))
         .expect("reopen the slot at F = f0 + 1");
-    sync_layer
-        .set_reactivation_floor(slot, Frame::new(5), Frame::new(4))
-        .expect("arm the floor");
     let live = TestInput { inp: 44 };
 
     assert_eq!(
@@ -565,7 +559,7 @@ fn an_empty_reactivation_window_serves_its_bound_frame_as_first_presented() {
     assert_eq!(
         sync_layer.reactivation_floor_input(slot, Frame::new(3)),
         None,
-        "the live era below f0 was discarded"
+        "a second drop cannot cut below f0"
     );
     assert_eq!(
         sync_layer.reactivation_floor_input(slot, Frame::new(5)),
@@ -587,17 +581,11 @@ fn an_empty_reactivation_window_serves_its_bound_frame_as_first_presented() {
         .confirmed_inputs(Frame::new(4), &connect_status)
         .expect("the bound frame is confirmed");
     assert_eq!(confirmed[0], PlayerInput::new(Frame::new(4), live));
-    sync_layer.current_frame = Frame::new(3);
-    assert!(
-        sync_layer.synchronized_inputs(&connect_status).is_none(),
-        "frames below f0 still fail closed"
-    );
-
     assert!(sync_layer.add_remote_input(slot, PlayerInput::new(Frame::new(5), live)));
     assert_eq!(
         sync_layer.oldest_servable_input_frame(&connect_status),
-        Frame::new(4),
-        "a rollback to f0 is servable, so it must not be raised to F"
+        Frame::new(0),
+        "a rollback to an earlier frame is servable, so it must not be raised to F"
     );
 
     sync_layer
@@ -635,20 +623,14 @@ fn an_empty_reactivation_window_inherits_or_withholds_its_bound_presentation() {
         .freeze_player(slot, Frame::new(2))
         .expect("freeze the slot at f0");
     sync_layer
-        .reactivate_player_at_frame(slot, Frame::new(6))
+        .reopen_player(slot, Frame::new(6), Frame::new(2))
         .expect("first reopen");
-    sync_layer
-        .set_reactivation_floor(slot, Frame::new(6), Frame::new(2))
-        .expect("arm the first floor");
     sync_layer
         .freeze_players_at_cuts(&[(slot, Frame::new(5))])
         .expect("the joiner died: cut at F - 1 inside the window");
     sync_layer
-        .reactivate_player_at_frame(slot, Frame::new(6))
+        .reopen_player(slot, Frame::new(6), Frame::new(5))
         .expect("second reopen at the same F");
-    sync_layer
-        .set_reactivation_floor(slot, Frame::new(6), Frame::new(5))
-        .expect("arm the empty-window floor");
 
     let frozen = TestInput { inp: 42 };
     assert_eq!(
@@ -674,4 +656,167 @@ fn an_empty_reactivation_window_inherits_or_withholds_its_bound_presentation() {
         None,
         "with no captured value the bound frame stays unservable"
     );
+}
+
+/// What slot 0 shows in each of `frames`, as a simulation sees it. The game must read the same.
+fn shown(
+    layer: &mut SyncLayer<TestConfig>,
+    frames: std::ops::Range<i32>,
+) -> Vec<(u8, InputStatus)> {
+    let connected = [ConnectionStatus::default(); 2];
+    let now = layer.current_frame;
+    let shown = frames
+        .map(|frame| {
+            layer.current_frame = Frame::new(frame);
+            let simulated = layer.synchronized_inputs(&connected).unwrap();
+            let read = layer
+                .confirmed_inputs(Frame::new(frame), &connected)
+                .unwrap();
+            assert_eq!(read[0].input, simulated[0].0, "frame {frame}");
+            (simulated[0].0.inp, simulated[0].1)
+        })
+        .collect();
+    layer.current_frame = now;
+    shown
+}
+
+/// Slot 0 has the inputs 40, 41, ... up to `last`, slot 1 has enough for every test. Then the player
+/// of slot 0 leaves.
+fn left_after(last: i32) -> SyncLayer<TestConfig> {
+    let mut layer = SyncLayer::<TestConfig>::new(2, 8);
+    for i in 0..=20 {
+        let input = PlayerInput::new(Frame::new(i), TestInput { inp: 40 + i as u8 });
+        if i <= last {
+            assert!(layer.add_remote_input(PlayerHandle::new(0), input));
+        }
+        assert!(layer.add_remote_input(PlayerHandle::new(1), input));
+    }
+    layer
+        .freeze_player(PlayerHandle::new(0), Frame::new(last))
+        .unwrap();
+    layer
+}
+
+const fn live(inp: u8) -> (u8, InputStatus) {
+    (inp, InputStatus::Confirmed)
+}
+
+const fn frozen(inp: u8) -> (u8, InputStatus) {
+    (inp, InputStatus::Disconnected)
+}
+
+/// An input of another player can still be missing when a slot is reopened. The session then
+/// simulates frames from before the cut once more (#1338).
+#[test]
+fn a_reopened_slot_still_shows_every_earlier_frame() {
+    let mut layer = left_after(2);
+    let slot = PlayerHandle::new(0);
+    let first = layer.reopen_player(slot, Frame::new(5), Frame::new(2));
+
+    assert_eq!(first, Ok(Frame::new(5)), "no earlier frame was wrong");
+    let before = [live(40), live(41), live(42), frozen(42), frozen(42)];
+    assert_eq!(shown(&mut layer, 0..5), before);
+    assert!(layer.add_remote_input(slot, PlayerInput::new(Frame::new(5), TestInput { inp: 7 })));
+    assert_eq!(shown(&mut layer, 0..6), [&before[..], &[live(7)]].concat());
+}
+
+/// A host can end a join and try again later. The queue is empty then, so only the first reopen saw
+/// the inputs of the player that left.
+#[test]
+fn a_second_reopen_keeps_what_the_first_one_kept() {
+    let mut layer = left_after(2);
+    let slot = PlayerHandle::new(0);
+    layer
+        .reopen_player(slot, Frame::new(4), Frame::new(2))
+        .unwrap();
+    // The joiner's inputs for a join that then ends.
+    assert!(layer.add_remote_input(slot, PlayerInput::new(Frame::new(4), TestInput { inp: 9 })));
+    layer
+        .refreeze_player_with_value(slot, Some(TestInput { inp: 42 }))
+        .unwrap();
+    layer
+        .reopen_player(slot, Frame::new(6), Frame::new(2))
+        .unwrap();
+    let before = [
+        live(40),
+        live(41),
+        live(42),
+        frozen(42),
+        frozen(42),
+        frozen(42),
+    ];
+    assert_eq!(shown(&mut layer, 0..6), before);
+
+    // This time the joiner plays, leaves too, and somebody else joins.
+    for frame in 6..=7 {
+        let input = PlayerInput::new(Frame::new(frame), TestInput { inp: frame as u8 });
+        assert!(layer.add_remote_input(slot, input));
+    }
+    layer.freeze_player(slot, Frame::new(7)).unwrap();
+    layer
+        .reopen_player(slot, Frame::new(9), Frame::new(7))
+        .unwrap();
+    let after = [live(6), live(7), frozen(7)];
+    assert_eq!(shown(&mut layer, 0..9), [&before[..], &after[..]].concat());
+}
+
+/// The queue knows that a frame was simulated with a wrong input. A reopen empties the queue, so the
+/// session has to take that over, or the wrong state stays and nobody notices.
+#[test]
+fn a_reopen_says_which_earlier_frame_is_still_wrong() {
+    for (right, first_wrong) in [(41, 5), (99, 1)] {
+        let mut layer = SyncLayer::<TestConfig>::new(2, 8);
+        let slot = PlayerHandle::new(0);
+        let input = |frame, inp| PlayerInput::new(Frame::new(frame), TestInput { inp });
+        assert!(layer.add_remote_input(slot, input(0, 41)));
+        for frame in 0..5 {
+            assert!(layer.add_remote_input(PlayerHandle::new(1), input(frame, 0)));
+            layer
+                .synchronized_inputs(&[ConnectionStatus::default(); 2])
+                .unwrap();
+            layer.advance_frame();
+        }
+        assert!(layer.add_remote_input(slot, input(1, right)));
+        assert!(layer.add_remote_input(slot, input(2, right)));
+        layer.freeze_player(slot, Frame::new(2)).unwrap();
+
+        let first = layer.reopen_player(slot, Frame::new(5), Frame::new(2));
+
+        assert_eq!(first, Ok(Frame::new(first_wrong)), "input {right}");
+    }
+}
+
+/// What the ring had lost before the reopen stays unknown, and so does everything before a gap.
+#[test]
+fn a_reopen_keeps_no_more_than_the_ring_held() {
+    let mut layer = left_after(20);
+    let slot = PlayerHandle::new(0);
+    layer
+        .reopen_player(slot, Frame::new(22), Frame::new(20))
+        .unwrap();
+    let ring = i32::try_from(layer.input_ring_slots()).unwrap();
+    assert!(ring > 21, "every input is in the ring");
+    assert_eq!(
+        layer.reactivation_floors[0].as_ref().unwrap().first(),
+        Frame::new(0)
+    );
+
+    let mut layer = SyncLayer::<TestConfig>::with_queue_length(2, 8, 16);
+    for i in 0..=30 {
+        layer.set_last_confirmed_frame(Frame::new((i - 4).max(-1)), SaveMode::EveryFrame);
+        for player in 0..2 {
+            let input = PlayerInput::new(Frame::new(i), TestInput { inp: i as u8 });
+            assert!(layer.add_remote_input(PlayerHandle::new(player), input));
+        }
+        layer.advance_frame();
+    }
+    layer.freeze_player(slot, Frame::new(30)).unwrap();
+    layer
+        .reopen_player(slot, Frame::new(32), Frame::new(30))
+        .unwrap();
+    let floor = layer.reactivation_floors[0].as_ref().unwrap();
+    assert_eq!((floor.history.len(), floor.first()), (16, Frame::new(15)));
+    let shown = [14, 15, 30].map(|frame| floor.presentation(Frame::new(frame)));
+    let kept = |inp| Some((TestInput { inp }, InputStatus::Confirmed));
+    assert_eq!(shown, [None, kept(15), kept(30)]);
 }

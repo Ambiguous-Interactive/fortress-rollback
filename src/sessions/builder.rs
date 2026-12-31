@@ -448,6 +448,12 @@ impl<T: Config> SessionBuilder<T> {
     /// shared its address with another slot (a couch co-op peer): a joiner fills exactly one slot,
     /// so the host turns it away.
     ///
+    /// With two machines, a host that pauses its game after a drop should first advance it by one
+    /// frame, or with [`SaveMode::Sparse`] by up to the
+    /// [prediction window](Self::with_max_prediction_window). It lets nobody in before it has saved
+    /// a correct state that is newer than the last input of the player who left, and that input can
+    /// prove a prediction wrong.
+    ///
     /// # Examples
     ///
     /// ```

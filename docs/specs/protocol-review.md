@@ -318,7 +318,8 @@ fault. So nobody is blamed or removed. Instead, the others pass the inputs on:
 
 1. A player is late with something if its packets arrive, but for 100 ms longer than a round trip they
    lack an input that others report, or a report about inputs that this session holds. It must also be
-   half a prediction window behind, so a paused game asks for nothing.
+   half a prediction window behind, so a paused game asks for nothing. A host that waits for these inputs
+   to serve a joiner asks without that.
 2. The session then asks all other machines for a copy (`InputRequest`). They answer with the inputs and
    with the last reports of that player (`RelayedInput`). After about a second of requests that
    brought nothing new, it asks only every 200 ms. That holds until a copy helps, or until 10 seconds
@@ -373,9 +374,10 @@ What still stops a match:
 - An author that sends each helper different inputs, because then no two copies agree. The input
   fingerprints report that.
 - Two liars that work together.
-- Often, a player that joins within about two seconds after the withholding began. The slot opens while
-  an input from before the removal is still missing, and a session then ends with an error. The relay
-  helps in most of these runs (300 of 480; without it, none).
+- With three machines, a player that leaves while the author withholds its inputs. Then only the author
+  has them. With more machines, the match goes on and the player can join again, also right after the
+  withholding began (#1338). For that, one other machine must have the inputs if three are left after the
+  player has gone, and two if more are left. See [the rule for reopening a slot](hot-join-lifecycle.md#the-rule-for-reopening-a-slot).
 
 While a machine is joining it cannot answer, so it does not count as another machine. With four machines
 the three-machine rule then holds until the join ends. An answer holds at most 3 KB. Above about 300 bytes
