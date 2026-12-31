@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798672478367,
+  "lastUpdate": 1798681694195,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "523d5f07f22aa3d3ae072ec13cef4abdac9f70b3",
-          "message": "fix(config): players on different network presets can play together (#1173) (#1179)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Item A1 of the API review #1173 (operator-approved\n2026-12-24): players on different network presets can play together.\n\n**Cause.** The handshake refuses player peers whose\n`pending_output_limit` or input-queue length differ, and the presets set\ndifferent values for both. A player on `with_high_latency_defaults`\ncould not join one on `with_lan_defaults` or `with_internet_defaults`.\n#1173 named only the limit; the new test showed the queue length as\nwell.\n\n**Fix.**\n\n- The default and every `ProtocolConfig` preset use one\n`pending_output_limit`, 256. It was 128 for `default` and `competitive`,\nand 64 for `debug`.\n- `with_high_latency_defaults` no longer changes the input queue.\n- The user guide's lossy-network recipe and the migration example no\nlonger set a 256-frame queue, which had the same problem.\n\n**Why 256 and not 128.** 128 would make mobile hosts drop a slow\nspectator sooner than today. Memory is used only while a link is behind.\n\n**What changes at runtime.**\n\n- Player links: almost nothing. With the default queue, prediction\nwindow plus input delay is at most 127, so lost inputs could reach the\nold limit only at the very edge and can no longer reach the new one.\n- A spectator that is alive but never acknowledges is dropped after\nabout 4.3 s at 60 FPS, not 2.1 s.\n- `with_high_latency_defaults` with a window plus delay above 127 now\nfails to start with a clear error, and needs the 256-frame queue set on\nevery player peer. The migration guide says so.\n\n**Evidence.** `every_pair_of_builder_presets_can_play_together` connects\nall 16 pairs. Before the fix it failed with `QueueLength { ours: 128,\ntheirs: 256 }`.\n\n**Boundary test.**\n`input_redundancy_window_recovers_at_limit_and_fails_closed_beyond`\nproves recovery at the limit and a clean failure one frame past it. It\nmoved to 256, which needs a 255-frame window and a 256-frame queue, so\nthe simulation harness now allows a window as long as its largest queue.\nIt steps 4 ms, not 8, to keep the outage under the disconnect timeout.\n\n**CAP:** PC/EC as before; no posture change. **Risk.** A peer on 0.16\npresets and one on this version refuse each other, with the reason in\nthe event. **Rollback.** Revert; no wire format change.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: ...`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:** the preset-pair test above; the boundary test;\nexact-value tests of the presets, now also asserting that all presets\nshare the default limit.\n\n**Checks run locally:** clippy (default and all features), rustdoc and\nits private-link check, `cargo tfull` (4,177 passed), nextest with\n`tokio,json,hot-join` (4,162 passed), doctests, script tests (3,675\npassed, 2 skipped), the bench listing, API census, model impact,\nchangelog, links and preflight all pass.\n\n**Nightly probes run locally,** because PR CI does not run them: all 8\nseed shards (seed base 20261224), the fleet and census probes, and both\nsweep matrices pass. One probe fails,\n`oversized_input_fragment_loss_is_bounded_and_recovers`; it fails the\nsame way on `main` (#1133). Not run: the four-million-frame soak, which\npins its own limit of 128, and the nightly real-UDP tests.\n\n**Review.** An independent review found no Critical or Major problem in\nthis change. Its three documentation findings are fixed.\n\n## Related Issues\n\nRelates to #1173, #1044.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-24T03:35:01Z",
-          "tree_id": "6ffb815ba484cdf15acfa0f2c2e740232d8cd16c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/523d5f07f22aa3d3ae072ec13cef4abdac9f70b3"
-        },
-        "date": 1798084309659,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 42348,
-            "range": "± 1417",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25505,
-            "range": "± 180",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 783,
-            "range": "± 107",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1012,
-            "range": "± 16",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7973,
-            "range": "± 112",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2941,
             "range": "± 258",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "16f4f2fcb8b02ac796094923e60fef02c30a4109",
+          "message": "fix(sessions): a false claim no longer stops a removal at the start, and every removal rule has a test (#1334) (#1336)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nCloses #1334. The mutation run\n[52840597691](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/52840597691)\nleft 69 surviving mutants in `removal_trust.rs`, the rules for whom to\nbelieve while a player is removed. Before #1322 the lane listed most of\nthem as timeouts.\n\n- 62 survivors are caught by new unit tests (48 tests, injected clock,\nno real waiting).\n- 7 are gone with their condition: four checks of\n`removal_follow_fallback` that other checks imply, and one that was a\nbug.\n- None is equivalent, so `.cargo/mutants.toml` does not change.\n\n### The bug\n\nThe removed player never sent an input, and one player falsely claims to\nhave its first one and sends nothing. The match ended for all honest\nplayers after about 2 s.\n\n- \"Nothing confirmed\" is reported as frame 0.\n`removal_drop_empty_claims` took that for a claim, so the coordinator\ndistrusted every honest player too and could not choose a cut again. Now\nonly a receipt is a claim.\n- The false claim still counted afterwards, so nobody wrote the default\ninput. Now the coordinator writes it and hands it over, if nobody it\nbelieves claims an input or voted (`removal_only_liars_hold`).\n\n## Root cause\n\n- **Class:** a rule that only simulations reach, so no test notices when\none of its conditions is wrong.\n- **Other places:** the other files of #1318 get their own mutation\nruns, and an issue if mutants survive.\n- **Guard:** the mutation lane shows survivors as missed since #1322.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `updated` — mapped symbols changed; the manifest lists the new\ntests, and the scope of `coordinated-barrier` names the default input\nthat the coordinator writes. The TLA+ model leaves the frame-0 default\nout, as before; Rust tests cover it.\n\n## Testing\n\n- `who_holds_no_input_claims_none_at_a_cut_of_0` failed before the fix:\ndistrusted `[1, 2, 3]` instead of `[1]`.\n`a_false_claim_at_the_start_of_a_match_does_not_stop_the_removal` also\nfails if either half of the fix is missing.\n- The mutation lane on the last commit (run 52870915727) shows 303\nmutants of the file: 238 caught, 65 that do not compile there, 0 missed\nand 0 timeouts. A local tool that accepts more of them (295 compile)\nalso finds none that survives.\n- Library tests with all features (2,908) and none (2,481), the removal\nand lie simulations, and the three nightly lie sweeps pass.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-31T01:32:44Z",
+          "tree_id": "d2b01bb6b2c031816d942394e04b982c501dacbd",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/16f4f2fcb8b02ac796094923e60fef02c30a4109"
+        },
+        "date": 1798681692410,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 26156,
+            "range": "± 1931",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 14399,
+            "range": "± 1209",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 488,
+            "range": "± 39",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 584,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5362,
+            "range": "± 293",
             "unit": "ns/iter"
           }
         ]
