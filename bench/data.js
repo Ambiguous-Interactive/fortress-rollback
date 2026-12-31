@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798745009009,
+  "lastUpdate": 1798756123109,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f7fd82665b62cffef9ee77495b97dd8bfbfea6af",
-          "message": "fix(hot-join): a halted host turns joiners away (#1175) (#1182)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: #1185, then this PR.** It contains #1185's commit until\nthat merges.\n\nFixes #1175. A host that failed closed never advances again, but it\nstill accepted hot-joins. The joiner was told it had joined a session\nthat was already dead. The path for 3 or more players had the same bug.\n\n**Host.** Once halted, it aborts an open join, opens no new one, and\nsends the joiner a Goodbye. A rebuilt joiner is turned away the same\nway. A join that committed before the halt is still announced.\n\n**Joiner.** Some joiners ignored that Goodbye and waited forever: those\nusing `ContinueWithout`, including in meshes of 3 or more. A joiner that\nhas not applied a snapshot now ends and reports `Disconnected` when its\nhost says goodbye, for any reason.\n\nThere is one exception. A joiner in a mesh of 3 or more may already have\nbeen committed by a coordinator that then left. The survivors count on\nthat joiner, and halt if it goes silent. So it waits up to 10 more polls\nfor the commit, and a commit wins over the Goodbye.\n\n**Not changed:** a `ContinueWithout` joiner that already applied its\nsnapshot, or whose Goodbye is lost, can still fail closed to\n`Synchronizing` without a `Disconnected` event.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: docs/specs/verification-manifest.toml` — two new tests\nare mapped to the five components that share `handle_event_inner`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: hand mutants, results in a comment\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Four tests cover a request and an ack that arrive after the halt, for\n2 players and for 3. All four failed before the fix; the table is on the\nissue.\n- `a_commit_outlives_a_goodbye_from_a_coordinator_that_left` covers a\nregression that review found in the first version. It failed on that\nversion.\n- Controls: an earlier commit is still announced, a live player's stray\nrequest does not disconnect it, a Goodbye from anyone but the host\nchanges nothing, and a snapshot that arrives with the Goodbye is not\napplied.\n\n**Manual testing performed:**\n\n- Full suite with `tokio,json,hot-join`: 4,179 passed, 78 skipped.\n\n## Related Issues\n\nFixes #1175\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-          "timestamp": "2026-12-24T17:57:46Z",
-          "tree_id": "720d826fedce20fa2f162077d6d2476ee80ba040",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f7fd82665b62cffef9ee77495b97dd8bfbfea6af"
-        },
-        "date": 1798135993752,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 63207,
-            "range": "± 2394",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 32392,
-            "range": "± 354",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1860,
-            "range": "± 95",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1580,
-            "range": "± 82",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3139,
-            "range": "± 178",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5372,
             "range": "± 217",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "7e8a458a0a5849a91203b4e7a8e4d1c6bae50216",
+          "message": "fix(hot-join): a join works while another player withholds its inputs (#1338, #1282) (#1349)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1338 and #1282. When a player leaves and another one joins the\nslot, every survivor reopened the slot and forgot the inputs of the\nplayer who had left. A survivor that still missed an input of a third\nplayer, because that one withholds it, needed the forgotten inputs to\nsimulate those frames again. Then its session ended with an error, or\nthe match stood still until the serve timed out.\n\nThe same seeds on main (88381bea) and with this change. One player\nwithholds its inputs in all rows but the last:\n\n| Matches | Main: fail | Now: fail | Now: joined |\n| --- | ---: | ---: | ---: |\n| 960 of #1338 (4 and 5 players) | 405 | **0** | 960 |\n| 480 of #1282 (3 to 5 players), ended by `SynchronizedInputsFailed` |\n26 | **0** | see below |\n| 1,920 joins without a liar | 0 | 0 | 1,920 |\n\n- The 405 failures were 144 ended sessions, 207 inputs that the game\ncould not read (`ConfirmedInputUnavailable`) and 54 joins that did not\nfinish. They share one cause.\n- Of the 480 matches of #1282, 123 still stop. All have 3 players: once\none has left, only the liar has the withheld inputs, and no rule can\nbring them back.\n- Joins without a liar take as long as before: the mean differs by less\nthan 0.1 step.\n\n### The rule\n\n1. **A reopen forgets nothing.** The session keeps how the slot looked\nin each earlier frame that its queue still held, and which of these\nframes still have to be corrected.\n2. **A reopen waits for no input.** Waiting until the cut is confirmed\nwas the first idea. It is not enough: in 51 of the 405 failures the cut\nwas confirmed in the same poll, before the game had read it.\n3. **A host serves no frame before a cut.**\n4. **A serve that can no longer get its snapshot ends at once** instead\nof after 5 seconds.\n5. **A machine in a join keeps reporting the removal.** The host stands\nstill during a serve, so its inputs do not carry the report, and a\nsurvivor that missed it refused to reopen.\n6. **A waiting host asks the others for the inputs it misses,** although\nit is not far behind.\n\nA host of two machines now serves the newest frame that is already\nright. Before, a game that paused right after a removal could hand over\na state that the host itself corrected later, and the match then\ndiffered. If no saved frame after the cut is right yet, it serves nobody\nuntil it has advanced (one frame, or with sparse saving up to the\nprediction window). The docs of `with_hot_join` say so.\n\n### What stays\n\n- **A player that never answers the host still blocks every join while\nit plays (#1346).** This is the same on main. An honest survivor that\nthe joiner cannot reach looks the same to the host, and with today's\nmessages neither choice is safe: the model has a counterexample for\nboth. So \"a liar cannot block joins forever\" holds for withheld inputs,\nnot for this lie.\n- A joiner ends its own session if the others remove another player\nbefore it is in (#1347), also on main.\n- A two-machine host stops if it removes a joiner before its first input\nhas arrived (#1348), also on main. After a pause that can now last\nlonger by the number of frames that the host was ahead.\n\n## Root cause\n\n- **Class:** a reset that also throws away what somebody still needs.\nThe reopen treated the slot as new, while frames before it were still\nopen.\n- **Other places:** all four callers of the reopen (two-machine host,\nN-peer host, survivor, late commit) now go through one function,\n`reopen_slot`, which also passes on the due correction.\n- **Guard:** `ReopenHistory.tla` in CI, 15 configurations, with each\npart of the rule taken away as an enforced counterexample; six\nsimulations in each pull request and all matches each night; unit tests\nfor each rule.\n\nAn independent review went through six rounds. It found that a due\ncorrection was lost in a second reopen, that a waiting host neither\nreported nor asked, and that my first fix for two machines let a paused\nhost wait forever. All are fixed and tested. On its last look it found\nnothing new. Its random two-machine test ran 4,500 matches with 17,493\njoins without a wrong state; on main 1,335 of the first 3,000 matches\nwent wrong.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 📚 Documentation\n- [x] 🔧 CI\n\n## Verification Impact\n\n- [x] `updated` — new model `ReopenHistory.tla` (4 configurations that\npass, 11 that must fail), component `slot-reopen` in the manifest. Not\nmodeled: input values, sparse saving, a host of two machines. Rust tests\ncover these.\n\n`verify-tla.sh` now also accepts a named temporal property as the\nexpected violation. The TLA+ step already took 25 to 32 of its 35\nminutes on main, so its limit is now 50 minutes and that of the job 60.\n\n## Testing\n\n- All six new pull request simulations fail on main. Each takes 1 to 4\nseconds here and plays at most 40 matches.\n- With each rule switched off, at least one test fails.\n- 4,537 tests with the multi-process network tests, 155 doc tests,\nclippy in four feature sets, and Miri on the new unit tests.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-31T22:12:41Z",
+          "tree_id": "af376945805b3ef2fde28276e8bf82b1537e7519",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7e8a458a0a5849a91203b4e7a8e4d1c6bae50216"
+        },
+        "date": 1798756120917,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39132,
+            "range": "± 716",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24021,
+            "range": "± 202",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2801,
+            "range": "± 191",
             "unit": "ns/iter"
           }
         ]
