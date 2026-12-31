@@ -409,7 +409,7 @@ impl<T: Config> P2PSession<T> {
         });
         let proved = vote.is_some_and(|vote| {
             backfill.donor == source
-                && Self::removal_is_same(backfill.operation, active.operation)
+                && Self::removal_is_same(&active.targets, active.operation, backfill.operation)
                 && Self::removal_digest(&active.targets, &backfill.bytes, 1) == Some(vote.digest)
         });
         if let (true, Some(active)) = (proved, self.coordinated_drop.active.as_mut()) {

@@ -9757,6 +9757,7 @@ fn closed_commit_answers_a_ready_retry_with_the_certificate() {
     session.coordinated_drop_close_operation(operation);
     let closed = ClosedCommit {
         commit,
+        targets,
         history: DropHistory::NONE,
         proof: None,
         committed: std::collections::BTreeSet::new(),

@@ -127,11 +127,19 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Whether both remove the same players, with the same participants. A coordinator can start the
-    /// removal again under another number.
-    pub(super) fn removal_is_same(left: DropOperationId, right: DropOperationId) -> bool {
-        (left.target_set_digest, left.participant_set_digest)
-            == (right.target_set_digest, right.participant_set_digest)
+    /// Whether `other` is the same removal as `operation`, which removes `targets`. A dishonest
+    /// coordinator can start it again under another number. It can also name the next generation of
+    /// the players, see [`Self::coordinated_drop_target_generation_acceptable`].
+    pub(super) fn removal_is_same(
+        targets: &[DropTarget],
+        operation: DropOperationId,
+        other: DropOperationId,
+    ) -> bool {
+        let named = |ahead| {
+            Self::coordinated_drop_target_digest_ahead(targets, ahead) == other.target_set_digest
+        };
+        operation.participant_set_digest == other.participant_set_digest
+            && [0, 1, u16::MAX].into_iter().any(named)
     }
 
     /// Notes a vote for the active removal under another operation number. It does not count here, but
@@ -139,7 +147,7 @@ impl<T: Config> P2PSession<T> {
     pub(super) fn removal_note_vote_elsewhere(&mut self, report: &DropReport, source: Option<u16>) {
         let elsewhere = self.coordinated_drop.active.as_ref().is_some_and(|active| {
             active.operation != report.operation
-                && Self::removal_is_same(active.operation, report.operation)
+                && Self::removal_is_same(&active.targets, active.operation, report.operation)
                 && active.participants.contains(&report.participant)
         });
         let votes = matches!(
@@ -183,7 +191,7 @@ impl<T: Config> P2PSession<T> {
         };
         let answers = report.stage == DropReportStage::Ready
             && source == Some(report.participant)
-            && Self::removal_is_same(active.operation, report.operation)
+            && Self::removal_is_same(&active.targets, active.operation, report.operation)
             && active.participants.contains(&report.participant)
             && active.ready.is_counted(active.local_participant);
         let cut = active.cut.filter(|it| answers && *it != report.cut);

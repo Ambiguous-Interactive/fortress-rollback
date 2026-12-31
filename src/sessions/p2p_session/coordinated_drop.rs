@@ -21,10 +21,15 @@ impl<T: Config> P2PSession<T> {
     }
 
     pub(super) fn coordinated_drop_target_digest(targets: &[DropTarget]) -> u64 {
+        Self::coordinated_drop_target_digest_ahead(targets, 0)
+    }
+
+    /// The digest of `targets` if every generation were `ahead` later.
+    pub(super) fn coordinated_drop_target_digest_ahead(targets: &[DropTarget], ahead: u16) -> u64 {
         let mut hasher = crate::hash::DeterministicHasher::new();
         for target in targets {
             hasher.write(&target.handle.to_le_bytes());
-            hasher.write(&target.generation.to_le_bytes());
+            hasher.write(&target.generation.wrapping_add(ahead).to_le_bytes());
         }
         hasher.finish()
     }
@@ -1995,6 +2000,15 @@ impl<T: Config> P2PSession<T> {
         ) {
             return false;
         }
+        // The players of one machine leave and join together. A mix would hide that two requests
+        // are about the same removal (`removal_is_same`).
+        let ahead = |target: &DropTarget| {
+            let handle = PlayerHandle::new(usize::from(target.handle));
+            self.local_coordinated_drop_generation(handle) != Some(target.generation)
+        };
+        if prepare.targets.iter().any(ahead) && !prepare.targets.iter().all(ahead) {
+            return false;
+        }
         prepare.targets.iter().all(|target| {
             let handle = PlayerHandle::new(usize::from(target.handle));
             self.local_connect_status
@@ -2440,13 +2454,16 @@ impl<T: Config> P2PSession<T> {
                 .iter()
                 // The operation number, the cut or the inputs may be others: a dishonest coordinator
                 // can tell each survivor something else (#1317).
-                .find(|it| Self::removal_is_same(it.commit.operation, report.operation))
+                .find(|it| {
+                    Self::removal_is_same(&it.targets, it.commit.operation, report.operation)
+                })
                 .cloned();
             if let Some(ClosedCommit {
                 commit,
                 history,
                 proof,
                 committed,
+                ..
             }) = commit
             {
                 let recipient = source.unwrap_or(report.participant);
@@ -3286,6 +3303,7 @@ impl<T: Config> P2PSession<T> {
         let proof = proof.and_then(|active| self.removal_proof(active, commit.cut));
         self.coordinated_drop_record_closed_commit(ClosedCommit {
             commit,
+            targets,
             history,
             proof,
             committed: std::collections::BTreeSet::new(),

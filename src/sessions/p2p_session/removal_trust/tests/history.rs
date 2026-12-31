@@ -1,4 +1,5 @@
 use super::*;
+use crate::network::messages::DropOperationId;
 
 const NOTHING: Frame = Frame::NULL;
 
@@ -934,5 +935,108 @@ fn a_hand_over_ends_where_the_player_itself_sent_more() {
         let from = game.session.removal_handed_over_from(&targets);
         assert_eq!(from, Some(frame(expected)), "{received}");
         assert_eq!(game.session.removal_handed_over_from(&[]), None);
+    }
+}
+
+#[test]
+fn a_removal_stays_the_same_under_another_number_or_the_next_generation() {
+    let target = |handle, generation| DropTarget { handle, generation };
+    let operation = |targets: &[DropTarget], participants: &[u16]| DropOperationId {
+        coordinator: 0,
+        coordinator_generation: 0,
+        sequence: 1,
+        target_set_digest: Session::coordinated_drop_target_digest(targets),
+        participant_set_digest: Session::coordinated_drop_participant_digest(participants),
+        terminal_epoch: 1,
+    };
+    let targets = [target(3, 4), target(4, 0)];
+    let first = operation(&targets, &[0, 1, 2]);
+    for (text, other, same) in [
+        ("the same", first, true),
+        (
+            "everything else differs",
+            DropOperationId {
+                coordinator: 1,
+                coordinator_generation: 1,
+                sequence: 2,
+                terminal_epoch: 2,
+                ..first
+            },
+            true,
+        ),
+        (
+            "the next generation",
+            operation(&[target(3, 5), target(4, 1)], &[0, 1, 2]),
+            true,
+        ),
+        (
+            "the one before",
+            operation(&[target(3, 3), target(4, u16::MAX)], &[0, 1, 2]),
+            true,
+        ),
+        (
+            "after it joined again",
+            operation(&[target(3, 6), target(4, 2)], &[0, 1, 2]),
+            false,
+        ),
+        (
+            "another player",
+            operation(&[target(3, 4)], &[0, 1, 2]),
+            false,
+        ),
+        ("other participants", operation(&targets, &[0, 1]), false),
+    ] {
+        assert_eq!(
+            Session::removal_is_same(&targets, first, other),
+            same,
+            "{text}"
+        );
+    }
+}
+
+/// Two players on one machine leave together. A request that names the next generation of only one
+/// of them would look like another removal (#1317).
+#[test]
+fn a_request_with_mixed_generations_is_refused() {
+    let shared = PlayerType::Remote(addr(3));
+    let mut session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(5)
+        .unwrap()
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .unwrap()
+        .add_player(PlayerType::Remote(addr(1)), PlayerHandle::new(1))
+        .unwrap()
+        .add_player(PlayerType::Remote(addr(2)), PlayerHandle::new(2))
+        .unwrap()
+        .add_player(shared, PlayerHandle::new(3))
+        .unwrap()
+        .add_player(shared, PlayerHandle::new(4))
+        .unwrap()
+        .start_p2p_session(Recorder(Sent::default()))
+        .unwrap();
+    session
+        .start_coordinated_drop(PlayerHandle::new(3), false)
+        .unwrap();
+    let active = session.coordinated_drop.active.take().unwrap();
+    for (generations, accepted) in [
+        ([0, 0], true),
+        ([1, 1], true),
+        ([0, 1], false),
+        ([1, 0], false),
+    ] {
+        let mut targets = active.targets.clone();
+        for (target, generation) in targets.iter_mut().zip(generations) {
+            target.generation = generation;
+        }
+        let prepare = DropPrepare {
+            operation: DropOperationId {
+                target_set_digest: Session::coordinated_drop_target_digest(&targets),
+                ..active.operation
+            },
+            targets,
+            participants: active.participants.clone(),
+        };
+        let actual = session.coordinated_drop_validate_prepare(&prepare);
+        assert_eq!(actual, accepted, "{generations:?}");
     }
 }

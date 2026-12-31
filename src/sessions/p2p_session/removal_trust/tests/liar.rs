@@ -51,6 +51,8 @@ struct Plan {
     lines: Vec<Line>,
     /// When the liar starts the removal once more, under the next number.
     again: Option<u64>,
+    /// Then it also names the next generation of the crashed player.
+    next_generation: bool,
     /// When the last packets of the crashed player get to this one.
     late_packets: Option<(u16, u64)>,
     dies: Option<(u16, u64)>,
@@ -70,6 +72,7 @@ impl Plan {
             told: vec![TRUE.to_vec(); survivors],
             lines: Vec::new(),
             again: None,
+            next_generation: false,
             late_packets: None,
             dies: None,
             blocks: Vec::new(),
@@ -231,6 +234,11 @@ impl Plan {
                 if self.again == Some(now) {
                     prepare.operation.sequence += 1;
                     prepare.operation.terminal_epoch += 1;
+                    if self.next_generation {
+                        prepare.targets[0].generation += 1;
+                        prepare.operation.target_set_digest =
+                            Session::coordinated_drop_target_digest(&prepare.targets);
+                    }
                     for to in (0..survivors).filter(|it| *it != liar) {
                         net.send(liar, to, MessageBody::DropPrepare(prepare.clone()));
                     }
@@ -370,36 +378,47 @@ fn a_forged_inventory_makes_no_honest_vote_look_like_a_lie() {
 /// what the other one voted for.
 #[test]
 fn a_vote_under_another_number_is_not_overlooked() {
+    for next_generation in [false, true] {
+        for (right, wrong, _) in pairs() {
+            vote_under_another_number(right, wrong, next_generation);
+        }
+    }
+}
+
+fn vote_under_another_number(right: u16, wrong: u16, next_generation: bool) {
     use Say::{Commit, Committed, Donate, Vote, VoteTooEarly};
-    for (right, wrong, _) in pairs() {
-        for again in [100, 290, 400] {
-            let mut plan = Plan::new(4).told(wrong, &FALSE);
+    for again in [100, 290, 400] {
+        for false_inputs in [&FALSE[..], &EARLIER] {
+            let mut plan = Plan::new(4).told(wrong, false_inputs);
             plan.again = Some(again);
+            plan.next_generation = next_generation;
             plan = plan
                 .tell(right, 0..ALWAYS, &[Donate, Committed])
                 .tell(wrong, 0..ALWAYS, &[Donate])
                 .tell(wrong, 1000..ALWAYS, &[Committed]);
             plan.stopped(&format!("{right} {wrong} {again}"));
         }
-
-        // The other one lacks the last input, so it cannot check the vote.
-        let mut plan = Plan::new(4).told(wrong, &EARLIER);
-        plan.again = Some(20);
-        plan = plan
-            .tell(right, 0..ALWAYS, &[Donate, Committed])
-            .tell(wrong, 0..ALWAYS, &[Donate])
-            .tell(wrong, 100..ALWAYS, &[Vote]);
-        plan.stopped(&format!("{right} {wrong}, an earlier cut"));
-
-        let mut plan = Plan::new(4).told(wrong, &EARLIER);
-        plan.again = Some(270);
-        plan.held[usize::from(right)] = 5;
-        plan = plan
-            .tell(right, 0..ALWAYS, &[Vote, Commit])
-            .tell(wrong, 0..ALWAYS, &[Donate, Committed])
-            .tell(wrong, 0..280, &[VoteTooEarly]);
-        plan.stopped(&format!("{right} {wrong}, an earlier cut later"));
     }
+
+    // The other one lacks the last input, so it cannot check the vote.
+    let mut plan = Plan::new(4).told(wrong, &EARLIER);
+    plan.again = Some(20);
+    plan.next_generation = next_generation;
+    plan = plan
+        .tell(right, 0..ALWAYS, &[Donate, Committed])
+        .tell(wrong, 0..ALWAYS, &[Donate])
+        .tell(wrong, 100..ALWAYS, &[Vote]);
+    plan.stopped(&format!("{right} {wrong}, an earlier cut"));
+
+    let mut plan = Plan::new(4).told(wrong, &EARLIER);
+    plan.again = Some(270);
+    plan.next_generation = next_generation;
+    plan.held[usize::from(right)] = 5;
+    plan = plan
+        .tell(right, 0..ALWAYS, &[Vote, Commit])
+        .tell(wrong, 0..ALWAYS, &[Donate, Committed])
+        .tell(wrong, 0..280, &[VoteTooEarly]);
+    plan.stopped(&format!("{right} {wrong}, an earlier cut later"));
 }
 
 /// The same number, but the liar was silent to the second one until the first one had committed.
@@ -571,6 +590,7 @@ impl Random {
         if liar == 0 && self.chance(35) {
             let at = 20 + self.moment();
             plan.again = Some(at);
+            plan.next_generation = self.chance(40);
             for to in 1..survivors {
                 if self.chance(80) {
                     plan = plan.tell(to, at..at + STEP, &[Say::VoteTooEarly]);

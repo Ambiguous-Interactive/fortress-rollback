@@ -197,6 +197,7 @@ pub(crate) struct CoordinatedDropFence {
 #[derive(Clone, Debug)]
 pub(crate) struct ClosedCommit {
     pub(crate) commit: DropCommit,
+    pub(crate) targets: Vec<DropTarget>,
     pub(crate) history: DropHistory,
     /// The input of the cut. One that lacks it cannot check the certificate (#1317).
     pub(crate) proof: Option<DropBackfill>,

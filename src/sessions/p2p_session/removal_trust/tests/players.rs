@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 pub(super) const STEP: u64 = 10;
 const TIMEOUT: u64 = 2000;
+/// More packets than this on their way mean that sessions answer each other without end.
+const MANY_PACKETS: usize = 20_000;
 
 pub(super) struct Player {
     pub(super) game: Removal,
@@ -207,6 +209,8 @@ impl Net {
         for (from, to, body) in sent {
             self.send(from, to, body);
         }
+        let flying = self.flying.len();
+        assert!(flying < MANY_PACKETS, "{flying} packets at {now} ms");
     }
 
     /// The different inputs of the crashed player that somebody plays on with.

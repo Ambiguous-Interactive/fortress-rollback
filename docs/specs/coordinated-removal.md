@@ -402,11 +402,14 @@ a word that does not fit is ignored:
    vote too. A certificate also needs the matching inputs of two others.
 9. **Handed-over inputs stay foreign.** If an attempt fails after a hand-over, the next inventory does not
    claim these inputs. An inventory that comes from the participant itself replaces a relayed one.
-10. **Two votes of three look at the third.** They are not enough if it voted for other inputs, also under
-    another number of the same removal. Only if it contradicts itself does its vote not matter: both sides
-    say that they got all inputs from the removed player, but its vote shows others. Who voted for
-    another cut sends the input there, so that the other side can check it. A session that has
-    already committed does the same.
+10. **Two votes of three look at the third.** They are not enough if it voted for other inputs. Only if
+    it contradicts itself does its vote not matter: both sides say that they got all inputs from the
+    removed player, but its vote shows others. Who voted for another cut is shown the input there, so
+    that it can check the vote. A session that has already committed shows its input too.
+11. **The number of a removal does not hide a vote.** A leader can start the removal again under another
+    number, or name the next generation of the removed players. A vote still counts as one against
+    another under rule 10 if the players and the participants are the same. A request that names the
+    next generation of only some players of a machine is refused.
 
 What one liar can still do depends on the number of players in the match, counted before the removal:
 

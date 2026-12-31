@@ -1110,7 +1110,7 @@ fn two_equal_votes_prove_their_inputs_if_nobody_may_have_forged_one() {
 fn inputs_prove_only_the_own_vote_for_exactly_them() {
     type Change = fn(&mut Removal, &mut DropBackfill);
     let next = CUT + 1;
-    let rows: [(&str, u16, Frame, Change, bool); 8] = [
+    let rows: [(&str, u16, Frame, Change, bool); 9] = [
         ("all fits", 2, next, |_, _| {}, true),
         (
             "somebody else says that it voted",
@@ -1139,6 +1139,17 @@ fn inputs_prove_only_the_own_vote_for_exactly_them() {
             2,
             next,
             |_, chunk| chunk.operation.sequence += 1,
+            true,
+        ),
+        (
+            "the next generation of the removed player",
+            2,
+            next,
+            |game, chunk| {
+                let targets = &game.active().targets;
+                chunk.operation.target_set_digest =
+                    Session::coordinated_drop_target_digest_ahead(targets, 1);
+            },
             true,
         ),
         (
