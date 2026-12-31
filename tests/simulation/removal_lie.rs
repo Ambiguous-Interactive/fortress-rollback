@@ -122,8 +122,9 @@ fn play_with_outage(
 }
 
 /// Every `step`th lie once, spread over the liars, their victims, the seeds, and whether the truth is
-/// sent too. Returns the lies that spoil the match, and why.
-fn play_lies(n_players: usize, step: usize) -> Vec<String> {
+/// sent too. In every second match one player misses inputs. `parts` are the halves to play: `0` where
+/// nobody does, and `1`. Returns the lies that spoil the match, and why.
+fn play_lies(n_players: usize, step: usize, parts: &[usize]) -> Vec<String> {
     let survivors = n_players - 1;
     let mut spoiled = Vec::new();
     let names = removal_lie_names().into_iter();
@@ -131,10 +132,10 @@ fn play_lies(n_players: usize, step: usize) -> Vec<String> {
     let silences = ["Prepare", "Report", "Backfill", "Commit", "Abort"];
     let silences = silences.into_iter().map(|kind| format!("Drop{kind}"));
     for (index, lie) in names.chain(silences).enumerate() {
-        if index % step != 0 {
+        let turn = index / step;
+        if index % step != 0 || !parts.contains(&(turn % 2)) {
             continue;
         }
-        let turn = index / step;
         let liar = turn % survivors;
         let honest: Vec<_> = (0..n_players).filter(|it| *it != liar).collect();
         let victims = match turn / survivors % 3 {
@@ -160,17 +161,28 @@ fn play_lies(n_players: usize, step: usize) -> Vec<String> {
     spoiled
 }
 
-/// A pull request plays a sample, and the nightly run all.
+/// A pull request plays a sample, and the nightly run all. Two tests share the sample: one alone took
+/// more than its 60 s on a slow runner.
 const SAMPLE: usize = 9;
 
 #[test]
 fn four_players_play_on_whatever_one_says() {
-    assert_eq!(play_lies(4, SAMPLE), [""; 0]);
+    assert_eq!(play_lies(4, SAMPLE, &[0]), [""; 0]);
+}
+
+#[test]
+fn four_players_play_on_whatever_one_says_if_inputs_are_missing() {
+    assert_eq!(play_lies(4, SAMPLE, &[1]), [""; 0]);
 }
 
 #[test]
 fn five_players_play_on_whatever_one_says() {
-    assert_eq!(play_lies(5, SAMPLE), [""; 0]);
+    assert_eq!(play_lies(5, SAMPLE, &[0]), [""; 0]);
+}
+
+#[test]
+fn five_players_play_on_whatever_one_says_if_inputs_are_missing() {
+    assert_eq!(play_lies(5, SAMPLE, &[1]), [""; 0]);
 }
 
 /// Nobody lies. The leader alone has the last inputs, and does not hear player 2 until it has chosen
@@ -209,13 +221,13 @@ fn four_players_play_on_if_one_is_silent_to_another_one() {
 #[test]
 #[ignore = "every lie; run nightly"]
 fn nightly_four_players_play_on_whatever_one_says() {
-    assert_eq!(play_lies(4, 1), [""; 0]);
+    assert_eq!(play_lies(4, 1, &[0, 1]), [""; 0]);
 }
 
 #[test]
 #[ignore = "every lie; run nightly"]
 fn nightly_five_players_play_on_whatever_one_says() {
-    assert_eq!(play_lies(5, 1), [""; 0]);
+    assert_eq!(play_lies(5, 1, &[0, 1]), [""; 0]);
 }
 
 /// Two survivors must both vote, so one can always block the removal. No rule can change that
@@ -223,7 +235,7 @@ fn nightly_five_players_play_on_whatever_one_says() {
 #[test]
 #[ignore = "every lie; run nightly"]
 fn nightly_three_players_never_split_and_most_lies_do_no_harm() {
-    let spoiled = play_lies(3, 1);
+    let spoiled = play_lies(3, 1, &[0, 1]);
     let split: Vec<_> = spoiled.iter().filter(|it| it.contains("SPLIT")).collect();
     assert_eq!(split, [""; 0]);
     // Lower it when fewer lies stop the match.
@@ -333,8 +345,12 @@ fn one_that_alone_has_the_last_inputs_splits_no_match_of_four() {
 
 #[test]
 fn one_that_alone_has_the_last_inputs_splits_no_match_of_five() {
-    let lies = [TWO_HISTORIES, OWN_CUT, OWN_CUT_LATE];
-    one_that_alone_has_the_last_inputs_splits_nobody(5, &lies);
+    one_that_alone_has_the_last_inputs_splits_nobody(5, &[TWO_HISTORIES, OWN_CUT]);
+}
+
+#[test]
+fn one_that_alone_has_the_last_inputs_and_removes_early_splits_no_match_of_five() {
+    one_that_alone_has_the_last_inputs_splits_nobody(5, &[OWN_CUT_LATE]);
 }
 
 #[test]
