@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 import subprocess
@@ -430,8 +431,8 @@ def test_miri_sessions_lane_is_split_without_coverage_gaps(platform: str) -> Non
         assert all(name.startswith("sessions::") for name in names)
         assert lane["skip_filter"].split() == slow
         dedicated += names
-    # The filters are substrings, so no name may contain another one.
-    assert not [(a, b) for a in dedicated for b in dedicated if a != b and a in b]
+    # The filters are substrings, so no name may be in another one, or be there twice.
+    assert not [(a, b) for a, b in itertools.permutations(dedicated, 2) if a in b]
     assert lane_b["test_filter"] == "sessions::"
     assert lane_b["skip_filter"].split() == slow + [
         word for name in dedicated for word in ("--skip", name)
