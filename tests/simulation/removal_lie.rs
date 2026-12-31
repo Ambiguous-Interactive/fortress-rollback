@@ -27,6 +27,12 @@ fn play(n_players: usize, seed: u64, lie: Option<RemovalLieOptions>, misses: &[u
     play_with_outage(n_players, seed, lie, misses, None)
 }
 
+/// Whether the honest players of a match stopped, and nothing else went wrong.
+fn only_stopped(trouble: &str) -> bool {
+    let worse = ["SPLIT", "unexpected"];
+    trouble.contains("stopped at") && !worse.iter().any(|it| trouble.contains(it))
+}
+
 /// The two honest players do not hear each other in the steps of `outage`.
 fn play_with_outage(
     n_players: usize,
@@ -263,8 +269,8 @@ fn one_that_hides_the_later_cut_from_one_player_splits_nobody() {
                     let text = format!("{n_players} players, {lie:?}");
                     let outcome = play(n_players, 1, Some(lie), &honest);
                     let trouble = outcome.trouble.unwrap_or_default();
-                    assert!(!trouble.contains("SPLIT"), "{text}: {trouble}");
-                    assert!(trouble.is_empty() || may_stop, "{text}: {trouble}");
+                    let stops = may_stop && only_stopped(&trouble);
+                    assert!(trouble.is_empty() || stops, "{text}: {trouble}");
                 }
             }
         }
@@ -312,10 +318,8 @@ fn one_that_alone_has_the_last_inputs_splits_nobody(n_players: usize, lies: &[&s
         // An honest leader asks nobody for what only one has. So a liar must choose the cut.
         assert_eq!(told > 0, lie != TWO_HISTORIES, "{text}");
         // One that chooses the cut can stop the match: each one that it reached has voted.
-        let may_stop = |it: &&String| {
-            let leads = lie != TWO_HISTORIES && it.starts_with("0 lies");
-            leads && it.contains("stopped at") && !it.contains("unexpected")
-        };
+        let leads = |it: &str| lie != TWO_HISTORIES && it.starts_with("0 lies");
+        let may_stop = |it: &&String| leads(it) && only_stopped(it);
         let unexpected = other.iter().find(|it| !may_stop(it));
         assert_eq!(unexpected, None, "{text}");
     }
