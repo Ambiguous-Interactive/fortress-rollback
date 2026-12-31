@@ -305,6 +305,43 @@ def test_a_mutant_has_time_for_all_tests() -> None:
     assert text.index(build) < text.index(baseline)
 
 
+@pytest.mark.parametrize("status", [0, 100, 124])
+def test_the_baseline_keeps_its_status_and_its_output(tmp_path: Path, status: int) -> None:
+    """GitHub runs a step without `pipefail`, so `tee` could hide a failed baseline."""
+    for name, source in (
+        ("timeout", 'shift; exec "$@"'),
+        ("cargo", f"echo 'PASS [ 1.000s]'; echo oops >&2; exit {status}"),
+    ):
+        program = tmp_path / name
+        program.write_text(f"#!/usr/bin/env bash\n{source}\n", encoding="utf-8")
+        program.chmod(0o755)
+    step = named_step(workflow_text(), "Run authoritative baseline")
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == status, result.stdout + result.stderr
+    assert ("::error::" in result.stdout) is (status == 124)
+    log = (tmp_path / "baseline-tests.log").read_text(encoding="utf-8")
+    assert log == "PASS [ 1.000s]\noops\n"
+
+
+def test_the_summary_gets_the_normal_time_of_each_test() -> None:
+    text = workflow_text()
+    assert "baseline-tests.log" in named_step(text, "Upload mutation plan")
+    assert "pattern: mutation-*" in named_step(text, "Download mutation shards and plan")
+    summary = named_step(text, "Aggregate mutation policy")
+    assert "--baseline-log mutation-artifacts/mutation-plan/baseline-tests.log" in summary
+
+
 def test_runtime_flags_are_reproducible_and_list_only_json() -> None:
     text = workflow_text()
     step = named_step(text, "Run bounded mutation shard")

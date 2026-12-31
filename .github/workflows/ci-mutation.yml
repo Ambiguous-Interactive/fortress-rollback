@@ -92,8 +92,11 @@ jobs:
       # They took from 196 s to about 330 s, depending on the runner.
       - name: Run authoritative baseline
         run: |
-          status=0
-          timeout 600 cargo nextest run --locked --all-targets --features tokio,json,hot-join,violation-census || status=$?
+          set +e
+          timeout 600 cargo nextest run --locked --all-targets --features tokio,json,hot-join,violation-census 2>&1 \
+            | tee baseline-tests.log
+          status="${PIPESTATUS[0]}"
+          set -e
           if [ "$status" -eq 124 ]; then
             echo "::error::the tests take more than 600 s; raise this limit and the time limit of a mutant, which must stay twice as long"
           fi
@@ -201,6 +204,7 @@ jobs:
           path: |
             mutation-list.json
             mutation-scope.diff
+            baseline-tests.log
           if-no-files-found: warn
           retention-days: 30
 
@@ -368,10 +372,11 @@ jobs:
         with:
           ref: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
 
-      - name: Download mutation shards
+      # The plan holds the output of the baseline, which shows the normal time of each test.
+      - name: Download mutation shards and plan
         uses: actions/download-artifact@v8
         with:
-          pattern: mutation-report-*
+          pattern: mutation-*
           path: mutation-artifacts
 
       - name: Aggregate mutation policy
@@ -386,6 +391,7 @@ jobs:
             --expected-mutants "$EXPECTED_MUTANTS" \
             --scope "$MUTATION_SCOPE" \
             --minimum-score 80 \
+            --baseline-log mutation-artifacts/mutation-plan/baseline-tests.log \
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Require successful baseline and shard jobs

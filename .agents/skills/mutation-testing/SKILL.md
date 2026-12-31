@@ -22,6 +22,7 @@ committed `additional_cargo_test_args` already selects the full oracle.
 | Outcome | Meaning | Action |
 |---------|---------|--------|
 | **Caught** | Test failed = mutant killed | Good coverage |
+| **Caught only by a test that ran out of time** | Only nextest's own limit per test (60 s) stopped it | Check by hand: a normally fast test hangs, which is a real catch; a normally slow one may prove nothing (#1341) |
 | **Missed** | Tests still pass = mutant survived | Improve tests |
 | **Timeout** | Test hung (usually infinite loop) | Not acceptable here: the CI aggregate fails closed. Bound the loop or add a test that observes the degenerate value; a watchdog is not a killing assertion |
 | **Unviable** | Doesn't compile | Inconclusive |
